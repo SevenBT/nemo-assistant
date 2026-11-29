@@ -81,7 +81,7 @@ High-risk tools should stay disabled by default in example configs unless a user
 - `run_python`
 - `save_file`
 
-Search providers that require API keys store those keys in keyring; if a configured key is missing, web search falls back to DuckDuckGo.
+Search providers that require API keys store those keys in keyring; if a configured key is missing, web search falls back to DuckDuckGo. When Keenable is selected, search queries are sent to Keenable and are logged under its default data policy, with or without a key; only an Enterprise zero-data-retention agreement differs (https://docs.keenable.ai/data-privacy).
 
 ## Contributor Checklist
 

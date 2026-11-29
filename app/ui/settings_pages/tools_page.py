@@ -31,6 +31,7 @@ _SEARCH_PROVIDERS = [
     ("tavily", "settings.tools.providerTavily"),
     ("brave", "settings.tools.providerBrave"),
     ("bocha", "settings.tools.providerBocha"),
+    ("keenable", "settings.tools.providerKeenable"),
 ]
 
 _KEY_HINT_KEYS = {
@@ -39,6 +40,7 @@ _KEY_HINT_KEYS = {
     "tavily": "settings.tools.keyHintTavily",
     "brave": "settings.tools.keyHintBrave",
     "bocha": "settings.tools.keyHintBocha",
+    "keenable": "settings.tools.keyHintKeenable",
 }
 
 
