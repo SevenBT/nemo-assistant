@@ -62,7 +62,7 @@ def test_keenable_without_a_key_falls_back_to_duckduckgo():
 
     def fake_post(url, **kwargs):
         captured.append(url)
-        return _FakeResp("<html></html>")
+        return httpx.Response(200, text="<html></html>")
 
     tool = WebSearchTool(provider="keenable", api_key="", timeout=5)
     with mock.patch("httpx.post", fake_post):
@@ -76,6 +76,6 @@ def test_keenable_without_a_key_falls_back_to_duckduckgo():
 def test_keenable_is_listed_and_the_default_provider_is_unchanged():
     from pathlib import Path
 
-    text = Path("app/config/config.py").read_text()
+    text = Path("app/config/config.py").read_text(encoding="utf-8")
     assert 'OptionsValidator(["ddg", "bing", "tavily", "brave", "bocha", "keenable"])' in text
     assert 'SearchProvider", "bocha"' in text
