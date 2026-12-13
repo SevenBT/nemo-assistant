@@ -81,7 +81,7 @@ legacy 工具可以继续加载以保持兼容，但它们属于 legacy/unreview
 - `run_python`
 - `save_file`
 
-需要 API Key 的搜索服务商会把 Key 存入 keyring；若配置的 Key 缺失，网页搜索会回退到 DuckDuckGo。
+需要 API Key 的搜索服务商会把 Key 存入 keyring；若配置的 Key 缺失，网页搜索会回退到 DuckDuckGo。当选择 Keenable 时，查询会发送给 Keenable，并按其默认数据政策记录（无论是否使用密钥）；仅企业零数据保留协议例外（https://docs.keenable.ai/data-privacy）。
 
 ## 贡献者检查清单
 

@@ -7,6 +7,7 @@
   - Tavily: 需要 Tavily API Key（AI 优化的搜索）
   - Brave Search: 需要 Brave API Key
   - 博查 AI 搜索: 需要博查 API Key（支持 AI 摘要、时间范围、站点过滤）
+  - Keenable: 需要 Keenable API Key
 
 搜索引擎选择逻辑：
   优先使用用户配置的引擎 + API Key，如果 Key 为空则回退到 DuckDuckGo。
@@ -96,6 +97,8 @@ class WebSearchTool(BuiltinTool):
                 results = self._search_brave(query, count, api_key)
             elif provider == "bocha" and api_key:
                 results = self._search_bocha(query, count, api_key, summary, freshness, include, exclude)
+            elif provider == "keenable" and api_key:
+                results = self._search_keenable(query, count, api_key)
             else:
                 # 无 Key 或未知引擎，回退到免费的 DuckDuckGo
                 results = self._search_ddg(query, count)
@@ -135,6 +138,30 @@ class WebSearchTool(BuiltinTool):
         data = resp.json()
         return [
             {"title": item.get("title", ""), "url": item.get("url", ""), "snippet": item.get("content", "")}
+            for item in data.get("results", [])[:count]
+        ]
+
+    def _search_keenable(self, query: str, count: int, api_key: str) -> list[dict]:
+        """Keenable Search API."""
+        import httpx
+        resp = httpx.post(
+            "https://api.keenable.ai/v1/search",
+            headers={
+                "X-API-Key": api_key,
+                "Content-Type": "application/json",
+                "X-Keenable-Title": "Nemo Assistant",
+            },
+            json={"query": query, "max_results": count},
+            timeout=self._timeout + 5,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return [
+            {
+                "title": item.get("title", ""),
+                "url": item.get("url", ""),
+                "snippet": item.get("snippet") or item.get("description", ""),
+            }
             for item in data.get("results", [])[:count]
         ]
 
