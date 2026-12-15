@@ -267,6 +267,85 @@ def test_filters_and_bulk_actions_use_shared_registry(desktop, notes):
     assert win._settings["color"] == "green"
 
 
+@pytest.mark.parametrize("selection", ["none", "other", "both"])
+def test_paper_color_menu_targets_the_right_clicked_sticky(desktop, notes, monkeypatch, selection):
+    from qfluentwidgets import RoundMenu
+
+    from app.i18n import t
+    from app.ui.notes_dialog import ContextMenu, _ROLE_ID, _ROLE_STICKY_COLOR
+    from app.ui.sticky_note_window import _note_palette
+
+    panel, controller = desktop
+    clicked = notes.create("Clicked", note_type="sticky")
+    other = notes.create("Other", note_type="sticky")
+    notes.set_sticky_settings(clicked.id, color="pink")
+    notes.set_sticky_settings(other.id, color="blue")
+    window = controller.show_note(clicked.id)
+    panel._pivot.setCurrentItem("sticky")
+    panel.refresh()
+    rows = {item.data(_ROLE_ID): item for item in (panel._list.item(i) for i in range(panel._list.count()))}
+    rows[clicked.id].setSelected(selection == "both")
+    rows[other.id].setSelected(selection in ("other", "both"))
+    previous_color = rows[clicked.id].data(_ROLE_STICKY_COLOR)
+
+    def choose_green(menu, _pos):
+        colors = next(child for child in menu.findChildren(RoundMenu)
+                      if child.title() == t("sticky.bulk.color"))
+        for row in range(colors.view.count()):
+            item = colors.view.item(row)
+            if item.data(Qt.ItemDataRole.UserRole).text() == t("sticky.color.green"):
+                colors.view.itemClicked.emit(item)
+                return
+        pytest.fail("Green paper color is missing from the context menu")
+
+    monkeypatch.setattr(ContextMenu, "exec", choose_green)
+    panel._list.customContextMenuRequested.emit(panel._list.visualItemRect(rows[clicked.id]).center())
+
+    assert notes.get_sticky_settings(clicked.id)["color"] == "green"
+    assert notes.get_sticky_settings(other.id)["color"] == ("green" if selection == "both" else "blue")
+    assert window._color == _note_palette()[1]
+    assert rows[clicked.id].data(_ROLE_STICKY_COLOR) != previous_color
+
+
+def test_sticky_markers_keep_contrast_when_the_theme_changes(desktop, notes, monkeypatch):
+    from PyQt6.QtCore import QRect
+    from PyQt6.QtGui import QColor, QPainter
+    from PyQt6.QtWidgets import QStyleOptionViewItem
+
+    from app.ui import notes_dialog, style
+
+    panel, _ = desktop
+    yellow = notes.create("Yellow", note_type="sticky")
+    pink = notes.create("Pink", note_type="sticky")
+    custom = notes.create("Custom", note_type="sticky")
+    for note, color in ((yellow, "yellow"), (pink, "pink"), (custom, "#FFF6EA")):
+        notes.set_sticky_settings(note.id, color=color)
+    panel._pivot.setCurrentItem("sticky")
+    panel.refresh()
+
+    def painted_marker(item, background):
+        option = QStyleOptionViewItem()
+        option.rect = QRect(0, 0, 180, 44)
+        image = QImage(option.rect.size(), QImage.Format.Format_RGB32)
+        image.fill(background)
+        painter = QPainter(image)
+        panel._delegate.paint(painter, option, panel._list.indexFromItem(item))
+        painter.end()
+        return image.pixelColor(14, option.rect.center().y() + 1)
+
+    for theme in ("almond", "warm_night"):
+        colors = style.get_theme(theme)
+        monkeypatch.setattr(notes_dialog, "get_current_theme", lambda: colors)
+        panel.refresh_theme()
+        background = QColor(colors["surface_solid"])
+        markers = [painted_marker(panel._list.item(row), background) for row in range(panel._list.count())]
+        assert len({marker.name() for marker in markers}) == 3
+        for marker in markers:
+            assert style._contrast_ratio(
+                style._relative_luminance(marker), style._relative_luminance(background),
+            ) >= 4.5
+
+
 def test_reminders_coalesce_persist_snooze_and_stop(notes, qapp):
     now = datetime(2026, 11, 13, 9, 0, tzinfo=timezone.utc)
     clock = [now]

@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QColorDialog, QFileDialog, QFontDialog, QMenu, QMess
 
 from app.config.config import NOTES_IMAGES_DIR
 from app.i18n import t
+from app.ui.fonts import LatinTextHighlighter
 
 _EXPLICIT_COLOR = int(QTextFormat.Property.UserProperty) + 1
 _COLOR_META = "nemo-sticky-colors"
@@ -29,6 +30,7 @@ class StickyEditor(QTextEdit):
         super().__init__(parent)
         self.images_dir = Path(images_dir or NOTES_IMAGES_DIR)
         self.document().setBaseUrl(QUrl.fromLocalFile(str(self.images_dir.parent) + "/"))
+        self._latin_highlighter = LatinTextHighlighter(self.document())
 
     def load_content(self, content):
         # QTextEdit retains the insertion format when replacing an empty/plain

@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from app.ui.main_window import MainWindow
 
 _RESIZE_BORDER = 12  # pixels from window edge that trigger resize
-_RESIZE_PRIORITY = 4  # outermost pixels always reserved for resize (even over scrollbar)
+_RESIZE_PRIORITY = 4  # outermost pixels always reserved for resize
 
 
 class ResizeFilter(QObject):
@@ -69,6 +69,15 @@ class ResizeFilter(QObject):
         w, h = self._win.width(), self._win.height()
         P = _RESIZE_PRIORITY
         return x < P or x > w - P or y < P or y > h - P
+
+    def _interactive_edge_at(self, local_pos, global_pos) -> bool:
+        """Give controls near the edge their clicks beyond the resize strip."""
+        if self._in_priority_zone(local_pos):
+            return False
+        widget = QApplication.widgetAt(global_pos)
+        return widget is not None and (
+            widget.property("windowCaptionButton") or self._is_scrollbar_widget(widget)
+        )
 
     # ── edge detection ────────────────────────────────────────────────
 
@@ -171,16 +180,8 @@ class ResizeFilter(QObject):
                 return True
             local = self._win.mapFromGlobal(gpos)
             edges = self._resize_edges(local) if self._win.rect().contains(local) else None
-            if edges is not None:
-                # Don't show resize cursor when hovering over a scrollbar
-                # (unless in the outermost priority zone reserved for resize)
-                widget_under = QApplication.widgetAt(gpos)
-                if (widget_under is not None
-                        and self._is_scrollbar_widget(widget_under)
-                        and not self._in_priority_zone(local)):
-                    self._clear_cursor()
-                else:
-                    self._apply_cursor(edges)
+            if edges is not None and not self._interactive_edge_at(local, gpos):
+                self._apply_cursor(edges)
             else:
                 self._clear_cursor()
 
@@ -189,14 +190,7 @@ class ResizeFilter(QObject):
                 gpos = event.globalPosition().toPoint()
                 local = self._win.mapFromGlobal(gpos)
                 edges = self._resize_edges(local) if self._win.rect().contains(local) else None
-                if edges is not None:
-                    # Don't intercept clicks on scrollbars
-                    # (unless in the outermost priority zone reserved for resize)
-                    widget_under = QApplication.widgetAt(gpos)
-                    if (widget_under is not None
-                            and self._is_scrollbar_widget(widget_under)
-                            and not self._in_priority_zone(local)):
-                        return False
+                if edges is not None and not self._interactive_edge_at(local, gpos):
                     self._active = True
                     self._edges_active = edges
                     self._start_geo = self._win.geometry()

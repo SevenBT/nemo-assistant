@@ -1,18 +1,18 @@
 """TitleBar widget for the frameless floating window.
 
-Uses Fluent Design components: SegmentedWidget for navigation,
-TransparentToolButton + FluentIcon for window controls.
+Uses Fluent Design components for navigation and compact window controls.
 Plain QWidget injected into FluentWindow via setTitleBar().
 """
 from __future__ import annotations
 
 import ctypes
 import sys
+from enum import Enum, auto
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QMouseEvent
-from PyQt6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QMouseEvent, QPainter, QPainterPath, QPalette, QPen
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 from qfluentwidgets import (
     FluentIcon,
     SearchLineEdit,
@@ -74,6 +74,56 @@ class _DummyBtn(QWidget):
         pass
 
 
+class _CaptionGlyph(Enum):
+    MINIMIZE = auto()
+    MAXIMIZE = auto()
+    RESTORE = auto()
+    CLOSE = auto()
+
+
+class _CaptionButton(QToolButton):
+    """Draw the caption glyph in logical pixels so it scales with the screen."""
+
+    def __init__(self, glyph: _CaptionGlyph):
+        super().__init__()
+        self._glyph = glyph
+        self.setProperty("windowCaptionButton", True)
+        self.setAutoRaise(True)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setFixedSize(46, 36)
+
+    def set_caption(self, glyph: _CaptionGlyph, label: str) -> None:
+        self._glyph = glyph
+        self.setToolTip(label)
+        self.setAccessibleName(label)
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(self.width() / 2, self.height() / 2)
+        painter.setPen(QPen(
+            self.palette().color(QPalette.ColorRole.ButtonText),
+            1.25, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap,
+        ))
+
+        if self._glyph is _CaptionGlyph.MINIMIZE:
+            painter.drawLine(QPointF(-5, 0), QPointF(5, 0))
+        elif self._glyph is _CaptionGlyph.MAXIMIZE:
+            painter.drawRoundedRect(QRectF(-4.4, -4.4, 8.8, 8.8), 1.3, 1.3)
+        elif self._glyph is _CaptionGlyph.RESTORE:
+            back = QPainterPath(QPointF(-2.3, -4.6))
+            back.lineTo(2.8, -4.6)
+            back.quadTo(4.6, -4.6, 4.6, -2.8)
+            back.lineTo(4.6, 2.3)
+            painter.drawPath(back)
+            painter.drawRoundedRect(QRectF(-4.6, -2.5, 7.1, 7.1), 1.3, 1.3)
+        else:
+            painter.drawLine(QPointF(-4.6, -4.6), QPointF(4.6, 4.6))
+            painter.drawLine(QPointF(4.6, -4.6), QPointF(-4.6, 4.6))
+
+
 class TitleBar(QWidget):
     session_search_changed = pyqtSignal(str)   # 聊天视图搜索
     notes_search_changed = pyqtSignal(str)     # 笔记视图搜索
@@ -95,25 +145,21 @@ class TitleBar(QWidget):
         top_row = QWidget()
         top_row.setObjectName("titleBarTop")
         top_layout = QHBoxLayout(top_row)
-        top_layout.setContentsMargins(8, 0, 4, 0)
+        top_layout.setContentsMargins(8, 0, 0, 0)
         top_layout.setSpacing(0)
         top_layout.addStretch()
 
-        self._min_btn = self._make_tool_btn(
-            FluentIcon.MINIMIZE, t("titlebar.minimize"), self._win._minimize
+        self._min_btn = self._make_caption_btn(
+            _CaptionGlyph.MINIMIZE, t("titlebar.minimize"), self._win._minimize
         )
-        top_layout.addWidget(self._min_btn)
-
-        self._max_btn = self._make_tool_btn(
-            FluentIcon.FULL_SCREEN, t("titlebar.maximize"), self._win._toggle_maximize
+        self._max_btn = self._make_caption_btn(
+            _CaptionGlyph.MAXIMIZE, t("titlebar.maximize"), self._win._toggle_maximize
         )
-        top_layout.addWidget(self._max_btn)
-
-
-        self._close_btn = self._make_tool_btn(
-            FluentIcon.CLOSE, t("titlebar.closeToTray"), self._win._hide_to_tray
+        self._close_btn = self._make_caption_btn(
+            _CaptionGlyph.CLOSE, t("titlebar.closeToTray"), self._win._hide_to_tray
         )
-        top_layout.addWidget(self._close_btn)
+        for button in (self._min_btn, self._max_btn, self._close_btn):
+            top_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignTop)
 
         root.addWidget(top_row)
 
@@ -166,6 +212,7 @@ class TitleBar(QWidget):
         nav_layout.addStretch()
 
         self._nav = SegmentedWidget()
+        self._nav.setFont(QApplication.font())
         self._nav.setFixedHeight(32)
         self._nav.setSizePolicy(
             QSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
@@ -190,14 +237,23 @@ class TitleBar(QWidget):
         self.maxBtn = _DummyBtn(self)
         self.closeBtn = _DummyBtn(self)
 
-    def _make_tool_btn(self, icon: FluentIcon, tooltip: str, slot) -> TransparentToolButton:
-        btn = TransparentToolButton(icon)
-        btn.setFixedSize(32, 32)
+    def _configure_button(self, btn: QToolButton, tooltip: str, slot) -> None:
         btn.setToolTip(tooltip)
         btn.installEventFilter(
             _BorderlessToolTipFilter(btn, showDelay=400, position=ToolTipPosition.BOTTOM)
         )
         btn.clicked.connect(slot)
+
+    def _make_caption_btn(self, glyph: _CaptionGlyph, tooltip: str, slot) -> _CaptionButton:
+        btn = _CaptionButton(glyph)
+        btn.setAccessibleName(tooltip)
+        self._configure_button(btn, tooltip, slot)
+        return btn
+
+    def _make_tool_btn(self, icon: FluentIcon, tooltip: str, slot) -> TransparentToolButton:
+        btn = TransparentToolButton(icon)
+        btn.setFixedSize(32, 32)
+        self._configure_button(btn, tooltip, slot)
         return btn
 
     def _make_search(self, placeholder: str, signal: pyqtSignal) -> SearchLineEdit:
@@ -264,11 +320,9 @@ class TitleBar(QWidget):
     def update_max_btn(self, is_maximized: bool):
         """Update the maximize/restore button icon and tooltip."""
         if is_maximized:
-            self._max_btn.setIcon(FluentIcon.BACK_TO_WINDOW)
-            self._max_btn.setToolTip(t("titlebar.restore"))
+            self._max_btn.set_caption(_CaptionGlyph.RESTORE, t("titlebar.restore"))
         else:
-            self._max_btn.setIcon(FluentIcon.FULL_SCREEN)
-            self._max_btn.setToolTip(t("titlebar.maximize"))
+            self._max_btn.set_caption(_CaptionGlyph.MAXIMIZE, t("titlebar.maximize"))
 
     def mouseDoubleClickEvent(self, e: QMouseEvent):
         """双击标题栏切换最大化/还原"""

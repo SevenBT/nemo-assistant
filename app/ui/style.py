@@ -804,8 +804,6 @@ _current_theme_name = DEFAULT_THEME
 def apply_theme(
     theme_name: str,
     opacity: float = 1.0,
-    content_font_size: int = 15,
-    editor_font_size: int = 15,
 ) -> str:
     """应用 Fluent 主题并返回应用特有元素的自定义 QSS。"""
     global _current_dark_mode, _filter_instance, _current_text_color, _current_accent, _current_surface, _current_bg, _current_theme_name
@@ -831,7 +829,7 @@ def apply_theme(
                 _style_primary_button(widget, theme)
     # 对所有已存在的顶层窗口应用深色标题栏
     _apply_dark_titlebar_to_all(dark)
-    return _build_custom_qss(theme, content_font_size, editor_font_size)
+    return _build_custom_qss(theme)
 
 
 def _apply_dark_titlebar_to_all(dark: bool) -> None:
@@ -1096,7 +1094,7 @@ def enable_mica(hwnd: int, dark: bool = False) -> bool:
 
 # ── 内部实现 ─────────────────────────────────────────────────────────
 
-def _build_custom_qss(theme: dict, content_font_size: int = 15, editor_font_size: int = 15) -> str:
+def _build_custom_qss(theme: dict) -> str:
     dark = theme["mode"] == Theme.DARK
     accent = theme["accent"]
     accent_light = theme["accent_light"]
@@ -1110,7 +1108,6 @@ def _build_custom_qss(theme: dict, content_font_size: int = 15, editor_font_size
     accent_ink = theme_text_color("accent", theme)
     dialog_btn_text = contrasting_text(accent)
 
-    code_size = max(content_font_size - 2, 10)
 
     return f"""
 {menu_stylesheet(theme)}
@@ -1155,6 +1152,21 @@ QLabel[themeTextRole="warning"] {{ color: {theme_text_color('warning', theme)}; 
 }}
 #titleBarTop {{
     background: transparent;
+}}
+#titleBarTop QToolButton {{
+    background: transparent;
+    color: {theme["text"] if dark else "#1F1F1F"};
+    border: none;
+    border-radius: 4px;
+}}
+#titleBarTop QToolButton:hover {{
+    background: {"rgba(255,255,255,0.10)" if dark else "rgba(0,0,0,0.06)"};
+}}
+#titleBarTop QToolButton:pressed {{
+    background: {"rgba(255,255,255,0.16)" if dark else "rgba(0,0,0,0.12)"};
+}}
+#titleBarTop QToolButton:focus {{
+    border: 1px solid {theme["border_solid"]};
 }}
 #titleBarNav {{
     background: transparent;
@@ -1297,7 +1309,6 @@ QSplitter::handle:hover {{ background: {accent}; }}
     border: 2px solid transparent;
     border-radius: 10px;
     padding: 8px 14px;
-    font-size: {editor_font_size}px;
     color: {theme["text"]};
 }}
 #inputWidget QTextEdit:focus {{
@@ -1412,7 +1423,8 @@ QSplitter::handle:hover {{ background: {accent}; }}
    Markdown rendered content in chat bubbles
    ═══════════════════════════════════════════════════════════════════ */
 #userBubble, #aiBubble {{
-    color: {theme["text"]}; font-size: {content_font_size}px; line-height: 1.65;
+    color: {theme["text"]};
+    font-weight: 400;
     background: transparent; border: none;
     selection-background-color: {accent_light};
 }}
@@ -1424,7 +1436,6 @@ QSplitter::handle:hover {{ background: {accent}; }}
     border-radius: 3px;
     padding: 1px 4px;
     font-family: "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
-    font-size: {code_size}px;
 }}
 #userBubble pre, #aiBubble pre {{
     background: {"rgba(0,0,0,0.04)" if not dark else "rgba(255,255,255,0.06)"};
@@ -1456,6 +1467,7 @@ QSplitter::handle:hover {{ background: {accent}; }}
 /* ═══════════════════════════════════════════════════════════════════
    Generic Overrides
    ═══════════════════════════════════════════════════════════════════ */
+QWidget {{ font-weight: 500; }}
 QLabel {{ background: transparent; }}
 QWidget#attachmentsContainer {{ background: transparent; }}
 QWidget#toolsContainer {{ background: transparent; }}

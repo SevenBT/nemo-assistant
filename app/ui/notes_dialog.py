@@ -39,6 +39,7 @@ from app.config.config import NOTES_IMAGES_DIR, cfg
 from app.i18n import t
 from app.storage.note_manager import NoteManager
 from app.models.note import Folder
+from app.ui.style import get_current_theme, readable_color
 from app.ui.components.markdown_editor import MarkdownEditor
 from app.ui.components.markdown_preview import MarkdownPreview
 from app.ui.components.context_menu import ContextMenu
@@ -62,6 +63,7 @@ _ROLE_DATE = Qt.ItemDataRole.UserRole + 4    # formatted date (notes only)
 _ROLE_COLOR = Qt.ItemDataRole.UserRole + 5   # dot color (notes only)
 _ROLE_INDENT = Qt.ItemDataRole.UserRole + 6  # bool: indented inside a folder
 _ROLE_EXPANDED = Qt.ItemDataRole.UserRole + 7  # bool: folder expanded
+_ROLE_STICKY_COLOR = Qt.ItemDataRole.UserRole + 8  # base color of the sticky marker
 
 
 # Palette for note color dots — cycles by note id
@@ -75,6 +77,17 @@ _NOTE_DOT_COLORS = [
     "#F472B6",  # pink
     "#2DD4BF",  # teal
 ]
+
+# Same order as the paper presets used to assign an automatic color by note ID.
+_STICKY_DOT_COLORS = {
+    "yellow": "#B78716",
+    "green": "#2C895B",
+    "blue": "#387BC4",
+    "pink": "#C54D83",
+    "purple": "#8E5CCA",
+    "peach": "#CB623C",
+}
+_STICKY_COLOR_NAMES = tuple(_STICKY_DOT_COLORS)
 
 
 def _note_color(note_id) -> str:
@@ -154,10 +167,12 @@ class NoteItemDelegate(ListItemDelegate):
         """Recompute cached fonts/metrics/pens for the current font size + theme."""
         fs = cfg.get(cfg.navigationFontSize)
         self._cached_fs = fs
-        self._title_font = QFont()
+        self._sticky_dot_background = get_current_theme()["surface_solid"]
+        self._sticky_dot_cache: dict[str, QColor] = {}
+        self._title_font = QFont(QApplication.font())
         self._title_font.setPixelSize(fs)
         self._title_font.setWeight(QFont.Weight.DemiBold)
-        self._date_font = QFont()
+        self._date_font = QFont(QApplication.font())
         self._date_font.setPixelSize(max(fs - 3, 9))
         self._title_fm = QFontMetrics(self._title_font)
         self._date_fm = QFontMetrics(self._date_font)
@@ -221,7 +236,9 @@ class NoteItemDelegate(ListItemDelegate):
     def _paint_note(self, painter, index, rect):
         indent = bool(index.data(_ROLE_INDENT))
         left = self._NOTE_INDENT if indent else self._NOTE_LEFT
-        color = index.data(_ROLE_COLOR) or "#60A5FA"
+        sticky_color = index.data(_ROLE_STICKY_COLOR)
+        color = (self._sticky_dot_color(sticky_color) if sticky_color
+                 else QColor(index.data(_ROLE_COLOR) or "#60A5FA"))
         title = index.data(_ROLE_TITLE) or ""
         date = index.data(_ROLE_DATE) or ""
 
@@ -229,7 +246,7 @@ class NoteItemDelegate(ListItemDelegate):
         dot_x = rect.left() + left
         dot_y = rect.center().y() - self._DOT // 2 + 1
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(color))
+        painter.setBrush(color)
         painter.drawRoundedRect(dot_x, dot_y, self._DOT, self._DOT,
                                 self._DOT / 2, self._DOT / 2)
 
@@ -249,6 +266,11 @@ class NoteItemDelegate(ListItemDelegate):
         painter.setPen(self._muted_pen)
         painter.drawText(QRect(text_x, top + self._title_h + self._LINE_GAP, text_w, self._date_h),
                          Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, date)
+
+    def _sticky_dot_color(self, color: str) -> QColor:
+        if color not in self._sticky_dot_cache:
+            self._sticky_dot_cache[color] = QColor(readable_color(color, self._sticky_dot_background))
+        return self._sticky_dot_cache[color]
 
     def _paint_folder(self, painter, index, rect):
         expanded = bool(index.data(_ROLE_EXPANDED))
@@ -413,17 +435,10 @@ class NotesPanel(QWidget):
         self._title_edit.setPlaceholderText(t("notes.title.placeholder"))
         right_layout.addWidget(self._title_edit)
 
-        # Apply note editor font size from config
-        _note_font_size = cfg.get(cfg.editorFontSize)
-        from PyQt6.QtGui import QFont
-        _editor_font = QFont()
-        _editor_font.setPointSize(_note_font_size)
-
         # Markdown editor (for note type)
         self._md_editor = MarkdownEditor(images_dir=NOTES_IMAGES_DIR)
         self._md_editor.setObjectName("noteMarkdownEditor")
         self._md_editor.setPlaceholderText(t("notes.md.placeholder"))
-        self._md_editor.setFont(_editor_font)
         self._md_editor.wiki_link_activated.connect(self._on_wiki_link_clicked)
         right_layout.addWidget(self._md_editor, 1)
 
@@ -438,7 +453,6 @@ class NotesPanel(QWidget):
         self._sticky_edit = StickyEditor()
         self._sticky_edit.setObjectName("noteStickyEdit")
         self._sticky_edit.setPlaceholderText(t("notes.sticky.placeholder"))
-        self._sticky_edit.setFont(_editor_font)
         # qfluentwidgets' built-in TextEditMenu fails to restore the selection
         # (its _onItemClicked builds a cursor but never setTextCursor), so
         # Cut/Copy/Paste silently no-op once the popup steals focus. Use our own
@@ -459,8 +473,12 @@ class NotesPanel(QWidget):
         self._apply_list_font_size()
         cfg.navigationFontSize.valueChanged.connect(self._apply_list_font_size)
 
-        # Live editor font size update
-        cfg.editorFontSize.valueChanged.connect(self._apply_editor_font_size)
+        self._apply_editor_font_size()
+        self._editor_font_timer = QTimer(self)
+        self._editor_font_timer.setSingleShot(True)
+        self._editor_font_timer.setInterval(120)
+        self._editor_font_timer.timeout.connect(self._apply_editor_font_size)
+        cfg.editorFontSize.valueChanged.connect(self._schedule_editor_font_update)
 
         # Restore splitter sizes from config
         list_width = cfg.get(cfg.noteListWidth)
@@ -659,14 +677,14 @@ class NotesPanel(QWidget):
         return True
 
     def _set_sticky_item_metadata(self, item, note):
-        from app.ui.sticky_note_window import _note_palette
         settings = self._mgr.get_sticky_settings(note.id)
-        names = ("yellow", "green", "blue", "pink", "purple", "peach")
         key = settings["color"]
-        palette = _note_palette()
-        color = palette[names.index(key)] if key in names else palette[note.id % len(palette)] if key == "auto" else key
-        if QColor(color).isValid():
-            item.setData(_ROLE_COLOR, color)
+        if key == "auto":
+            key = _STICKY_COLOR_NAMES[note.id % len(_STICKY_COLOR_NAMES)]
+        color = _STICKY_DOT_COLORS.get(key, key)
+        if not QColor(color).isValid():
+            color = _STICKY_DOT_COLORS["yellow"]
+        item.setData(_ROLE_STICKY_COLOR, color)
         date_str = datetime.fromisoformat(note.updated_at).strftime("%m-%d %H:%M")
         parts = [note.title, date_str]
         reminder = self._mgr.get_sticky_reminder(note.id)
@@ -690,25 +708,30 @@ class NotesPanel(QWidget):
             self._list.takeItem(index)
         self._list.viewport().update()
 
-    def _bulk_sticky(self, operation, color=None):
+    def _bulk_sticky(self, operation, color=None, *, note_ids=None):
         self._flush_current()
-        ids = [item.data(_ROLE_ID) for item in self._list.selectedItems() if item.data(_ROLE_KIND) == "note"]
-        for note_id in ids:
+        if note_ids is None:
+            note_ids = [item.data(_ROLE_ID) for item in self._list.selectedItems()
+                        if item.data(_ROLE_KIND) == "note"]
+        for note_id in note_ids:
             note = self._mgr.get(note_id)
             if not note or note.note_type != "sticky":
                 continue
             if operation == "color":
-                self._mgr.set_sticky_settings(note.id, color=color)
+                settings = self._mgr.set_sticky_settings(note.id, color=color)
                 if self._sticky_controller and note.id in self._sticky_controller._by_id:
                     win = self._sticky_controller._by_id[note.id]
-                    win._settings = self._mgr.get_sticky_settings(note.id)
+                    win._settings = settings
                     win._apply_settings()
             elif self._sticky_controller:
                 if operation == "show":
                     self._sticky_controller.show_note(note.id)
                 else:
                     self._sticky_controller.hide_note(note.id)
-        self.refresh()
+        if operation == "color":
+            self._refresh_sticky_metadata()
+        else:
+            self.refresh()
 
     def _on_new_folder(self):
         from PyQt6.QtWidgets import QInputDialog
@@ -874,13 +897,16 @@ class NotesPanel(QWidget):
     def _apply_list_font_size(self, _value=None):
         self._load()
 
-    def _apply_editor_font_size(self, _value=None):
-        from PyQt6.QtGui import QFont
+    def _schedule_editor_font_update(self, _size: int) -> None:
+        self._editor_font_timer.start()
+
+    def _apply_editor_font_size(self) -> None:
         size = cfg.get(cfg.editorFontSize)
         font = QFont()
         font.setPointSize(size)
-        self._md_editor.setFont(font)
-        self._sticky_edit.setFont(font)
+        for editor in (self._md_editor, self._sticky_edit):
+            if editor.font().pointSize() != size:
+                editor.setFont(font)
 
     def _set_editor_enabled(self, enabled: bool):
         self._title_edit.setEnabled(enabled)
@@ -1125,10 +1151,18 @@ class NotesPanel(QWidget):
                                           triggered=lambda: self._bulk_sticky("show")))
                     menu.addAction(Action(FluentIcon.UNPIN, t("sticky.bulk.hide"),
                                           triggered=lambda: self._bulk_sticky("hide")))
-                    colors = RoundMenu(t("sticky.bulk.color"), menu)
-                    for key in ("yellow", "green", "blue", "pink", "purple", "peach"):
-                        colors.addAction(Action(t("sticky.color." + key), triggered=lambda checked=False, k=key: self._bulk_sticky("color", k)))
-                    menu.addMenu(colors)
+                # A right-click can open the menu without selecting the row.
+                color_targets = (note_id,)
+                if item.isSelected():
+                    color_targets = tuple(selected.data(_ROLE_ID) for selected in self._list.selectedItems()
+                                          if selected.data(_ROLE_KIND) == "note")
+                colors = RoundMenu(t("sticky.bulk.color"), menu)
+                for key in _STICKY_COLOR_NAMES:
+                    colors.addAction(Action(
+                        t("sticky.color." + key),
+                        triggered=lambda checked=False, k=key: self._bulk_sticky("color", k, note_ids=color_targets),
+                    ))
+                menu.addMenu(colors)
 
             menu.addAction(Action(FluentIcon.COPY, t("notes.menu.copyContent"),
                                   triggered=lambda: self._copy_note_content(note_id)))

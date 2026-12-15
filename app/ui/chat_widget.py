@@ -2,6 +2,7 @@ import re
 
 import markdown as _md
 
+from app.config.config import cfg
 from app.i18n import t as _t
 
 from PyQt6.QtCore import (
@@ -13,6 +14,7 @@ from PyQt6.QtCore import (
     QTimer,
     pyqtSignal,
 )
+from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -27,6 +29,7 @@ from app.models.message import Message, MessageRole
 from app.ui.anchor_rail import AnchorRail, _AnchorPanel
 from app.ui.tool_card import ToolSummaryWidget
 from app.ui.file_card_widget import FileCardWidget
+from app.ui.fonts import LatinTextHighlighter
 from app.ui.image_preview_widget import ImagePreviewWidget
 
 
@@ -80,6 +83,18 @@ class _MessageText(QTextBrowser):
                 QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
             )
         self.document().setDocumentMargin(2)
+        self.document().setDefaultStyleSheet(
+            "p, li { line-height: 155%; } code { font-family: Consolas, monospace; }"
+        )
+        self._latin_highlighter = LatinTextHighlighter(self.document())
+        self.set_font_size(cfg.get(cfg.contentFontSize))
+
+    def set_font_size(self, size: int) -> None:
+        font = QFont()
+        font.setPixelSize(size)
+        font.setWeight(QFont.Weight.Normal)
+        self.setFont(font)
+        self._fit()
 
     def set_text(self, text: str):
         if text:
@@ -345,6 +360,9 @@ class MessageBubble(QFrame):
         if self._tool_summary:
             self._tool_summary.refresh_theme()
 
+    def set_content_font_size(self, size: int) -> None:
+        self._content.set_font_size(size)
+
     def clear_text(self) -> None:
         """清空并隐藏文本区域（工具调用开始时调用）。"""
         if self._is_user:
@@ -416,6 +434,11 @@ class ChatWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._bubbles: list[MessageBubble] = []
+        self._font_resize_timer = QTimer(self)
+        self._font_resize_timer.setSingleShot(True)
+        self._font_resize_timer.setInterval(120)
+        self._font_resize_timer.timeout.connect(self._apply_content_font_size)
+        cfg.contentFontSize.valueChanged.connect(self._schedule_content_font_resize)
         # 流式输出默认跟随底部；用户滚轮/拖动滚动条/点锚点后暂停，
         # 直到用户自己回到底部或开始新的会话轮次。
         self._auto_follow_stream = True
@@ -652,6 +675,15 @@ class ChatWidget(QWidget):
     def refresh_theme(self) -> None:
         for bubble in self._bubbles:
             bubble.refresh_theme()
+
+    def _schedule_content_font_resize(self, _size: int) -> None:
+        # Let slider drags settle before relaying out the conversation.
+        self._font_resize_timer.start()
+
+    def _apply_content_font_size(self) -> None:
+        size = cfg.get(cfg.contentFontSize)
+        for bubble in self._bubbles:
+            bubble.set_content_font_size(size)
 
     def clear(self):
         for b in self._bubbles:

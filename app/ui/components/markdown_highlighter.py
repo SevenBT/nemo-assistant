@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import re
 from PyQt6.QtGui import (
-    QSyntaxHighlighter, QTextCharFormat, QColor, QFont, QTextDocument,
+    QTextCharFormat, QColor, QFont, QTextDocument,
 )
 
+from app.ui.fonts import LatinTextHighlighter
 
-class MarkdownHighlighter(QSyntaxHighlighter):
+
+class MarkdownHighlighter(LatinTextHighlighter):
     """
     Markdown syntax highlighter for QPlainTextEdit.
     Adapted from noteration (MIT). Uses block states for fenced code blocks.
@@ -169,6 +171,10 @@ class MarkdownHighlighter(QSyntaxHighlighter):
     # ── highlightBlock ────────────────────────────────────────────────
 
     def highlightBlock(self, text: str) -> None:
+        self._highlight_markdown(text)
+        super().highlightBlock(text)
+
+    def _highlight_markdown(self, text: str) -> None:
         prev_state = self.previousBlockState()
 
         # Apply default text color as baseline (syntax rules override on top)
