@@ -212,7 +212,11 @@ class ScreenshotController(QObject):
     # ── Pin / Save ─────────────────────────────────────────────────────
 
     def _pin_screenshot(self, pixmap: QPixmap, pos: QPoint):
-        win = PinWindow(pixmap, pos=pos)
+        win = PinWindow(
+            pixmap,
+            pos=pos,
+            ocr_engine_service=self._ocr_engine_service,
+        )
         win.show()
         win.activateWindow()
         self._pin_windows.append(win)

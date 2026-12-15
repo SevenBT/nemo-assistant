@@ -174,6 +174,7 @@ EN: dict[str, str] = {
 
     # ── Pin window (pinned screenshot) ──
     "pin.copy": "📋 Copy",
+    "pin.copyText": "Copy selected text",
     "pin.saveAs": "💾 Save as...",
     "pin.zoomHint": "🔍 Scroll to resize",
     "pin.opacityHint": "💫 Ctrl+scroll for opacity",
@@ -554,7 +555,9 @@ EN: dict[str, str] = {
     "screenshot.cancel": "✕",
     "screenshot.ai": "AI",
     "screenshot.localOcrTooltip": "Local text recognition",
+    "screenshot.selectText.tooltip": "Select text from screenshot",
     "screenshot.aiTooltip": "AI vision",
+    "screenshot.tool.shape": "Shape",
     "screenshot.tool.rectangle": "Rectangle",
     "screenshot.tool.ellipse": "Ellipse",
     "screenshot.tool.arrow": "Arrow",
@@ -574,6 +577,11 @@ EN: dict[str, str] = {
     "screenshot.ocr.empty": "[No text recognized]",
     "screenshot.ocr.panelTitle": "OCR result (editable)",
     "screenshot.ocr.copyAndClose": "Copy & Close",
+    "screenshot.selectText.recognizing": "[Recognizing screenshot text...]",
+    "screenshot.selectText.panelTitle": "Select text from screenshot",
+    "screenshot.selectText.placeholder": "Drag across screenshot text to select it",
+    "screenshot.selectText.empty": "No selectable text was recognized",
+    "screenshot.selectText.copyAndClose": "Copy selection & close",
     "screenshot.saveDialogTitle": "Save Screenshot",
 
     # ── Selection controller (rewrite/note feedback) ──

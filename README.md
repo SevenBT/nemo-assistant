@@ -67,6 +67,7 @@ The bar stays icon-only, with names on hover. Put buttons on the bar, in **More*
 Press `Ctrl+Alt+A` to select an area of the screen, then recognize text, pin the image, or send it to AI:
 
 - Recognize text locally with RapidOCR / ONNX Runtime.
+- Drag across detected text to select and copy words or multi-line excerpts directly from the screenshot.
 - Pin screenshots on the desktop as temporary visual references.
 - Send screenshots directly to vision-capable models.
 - Use the screenshot button in the top-right corner of the chat window; the entry point matches the main chat interface.

@@ -12,6 +12,7 @@ from PyQt6.QtCore import (
     QPoint,
     QPointF,
     QRect,
+    QRectF,
     QSize,
     Qt,
     QTimer,
@@ -24,14 +25,14 @@ from PyQt6.QtGui import (
     QCursor,
     QFont,
     QIcon,
+    QImage,
     QKeyEvent,
+    QKeySequence,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
-    QTransform,
-    QTextCursor,
 )
 from PyQt6.QtWidgets import (
     QAbstractButton,
@@ -55,6 +56,14 @@ from app.desktop.hotkey_actions import get_hotkey_actions, normalize_combo, read
 from app.i18n import t
 from app.ui import style
 from app.ui.screenshot_annotations import ScreenshotAnnotation, ScreenshotTool
+from app.ui.screenshot_toolbar_icons import TOOLBAR_ICON_SIZE, toolbar_icon
+from app.ui.screenshot_text_selection import (
+    SelectableTextBox,
+    map_ocr_boxes,
+    normalize_ocr_entries,
+    reconstruct_ocr_layout as _reconstruct_layout,
+    select_text_between,
+)
 
 OVERLAY_ALPHA = 80
 BORDER_WIDTH = 2
@@ -68,6 +77,7 @@ ANNOTATION_COLORS = (
     "#FFFFFF",
 )
 ANNOTATION_WIDTHS = (2.0, 4.0, 7.0)
+_SHAPE_TOOLS = (ScreenshotTool.RECTANGLE, ScreenshotTool.ELLIPSE)
 RESIZE_MARGIN = 8  # pixels from edge that trigger resize cursor
 
 
@@ -81,9 +91,14 @@ def _toolbar_style(theme: dict) -> str:
         border: 1px solid {theme["border_solid"]};
     }}
     #snipToolbar {{
-        background: rgba(18, 20, 23, 0.97);
+        background: #1B1B1B;
         border: 1px solid #3388FF;
-        border-radius: 4px;
+        border-radius: 5px;
+    }}
+    #snipToolbarAccent {{
+        background: #3388FF;
+        border-top-left-radius: 4px;
+        border-bottom-left-radius: 4px;
     }}
     #snipProperties {{
         background: rgba(18, 20, 23, 0.98);
@@ -109,9 +124,11 @@ def _toolbar_style(theme: dict) -> str:
         color: #F5F7FA;
         padding: 4px;
     }}
+    #snipToolbar QToolButton {{ padding: 3px; }}
     #snipToolbar QToolButton:hover, #snipProperties QToolButton:hover {{
         background: rgba(255, 255, 255, 0.10);
     }}
+    #snipToolbar QToolButton::menu-indicator {{ image: none; width: 0px; }}
     #snipToolbar QToolButton:checked {{
         background: #3388FF;
     }}
@@ -181,118 +198,6 @@ _SNIP_CHROME = {
 }
 
 
-# ── OCR layout reconstruction ──────────────────────────────────────────
-#
-# RapidOCR returns a list of [box, text, score] where *box* is four
-# (x, y) corner points.  The engine emits one entry per detected text
-# box, NOT per visual line — a single on-screen line is often split into
-# several boxes.  Joining everything with "\n" therefore breaks lines
-# apart.  We rebuild the original layout from box geometry: group boxes
-# into rows by vertical overlap, order each row left→right, and infer
-# inter-word spacing and leading indentation from horizontal gaps.
-
-# A box joins a row if its vertical center sits within this fraction of
-# the row's mean glyph height. Larger merges adjacent lines; smaller
-# over-splits. 0.5 keeps a comfortable margin for the common case.
-_ROW_OVERLAP_RATIO = 0.5
-# If the gap between two boxes on the same row exceeds this fraction of
-# the mean glyph height, insert a space. Below it the boxes are treated
-# as touching (no space) — important for CJK where boxes abut tightly.
-_WORD_GAP_RATIO = 0.4
-# Leading whitespace: one space per this many "glyph widths" of left
-# offset relative to the leftmost box in the block. Approximates indent.
-_INDENT_GAP_RATIO = 0.9
-
-
-def _box_metrics(box) -> dict:
-    """Extract geometry from a RapidOCR 4-point box."""
-    xs = [float(p[0]) for p in box]
-    ys = [float(p[1]) for p in box]
-    left, right = min(xs), max(xs)
-    top, bottom = min(ys), max(ys)
-    return {
-        "left": left,
-        "right": right,
-        "cy": (top + bottom) / 2.0,
-        "height": max(bottom - top, 1.0),
-    }
-
-
-def _reconstruct_layout(result) -> str:
-    """Rebuild text preserving the visual row/column structure of the image."""
-    items = []
-    for entry in result:
-        # entry is [box, text, score]; tolerate score-less variants
-        box, text = entry[0], entry[1]
-        if not text:
-            continue
-        m = _box_metrics(box)
-        m["text"] = text
-        items.append(m)
-
-    if not items:
-        return ""
-
-    # Order top→bottom so rows form in reading order.
-    items.sort(key=lambda it: it["cy"])
-
-    rows: list[list[dict]] = []
-    for it in items:
-        placed = False
-        for row in rows:
-            avg_cy = sum(b["cy"] for b in row) / len(row)
-            avg_h = sum(b["height"] for b in row) / len(row)
-            if abs(it["cy"] - avg_cy) <= avg_h * _ROW_OVERLAP_RATIO:
-                row.append(it)
-                placed = True
-                break
-        if not placed:
-            rows.append([it])
-
-    # Common left anchor + glyph width estimate for indentation.
-    block_left = min(it["left"] for it in items)
-    avg_glyph_w = _estimate_glyph_width(items)
-
-    lines = []
-    for row in rows:
-        row.sort(key=lambda b: b["left"])
-        lines.append(_assemble_row(row, block_left, avg_glyph_w))
-    return "\n".join(lines)
-
-
-def _estimate_glyph_width(items) -> float:
-    """Rough mean glyph width: box width divided by character count."""
-    widths = []
-    for it in items:
-        n = max(len(it["text"]), 1)
-        widths.append((it["right"] - it["left"]) / n)
-    widths = [w for w in widths if w > 0]
-    return sum(widths) / len(widths) if widths else 1.0
-
-
-def _assemble_row(row: list[dict], block_left: float, glyph_w: float) -> str:
-    """Join one row's boxes, inferring indentation and inter-box spacing."""
-    parts = []
-
-    # Leading indentation relative to the block's left edge.
-    indent = round((row[0]["left"] - block_left) / (glyph_w * _INDENT_GAP_RATIO))
-    if indent > 0:
-        parts.append(" " * indent)
-
-    prev_right = None
-    for b in row:
-        if prev_right is not None:
-            gap = b["left"] - prev_right
-            if gap > b["height"] * _WORD_GAP_RATIO:
-                # Scale spaces with gap size so wide columns stay separated.
-                spaces = max(1, round(gap / (glyph_w * _INDENT_GAP_RATIO)))
-                parts.append(" " * spaces)
-        parts.append(b["text"])
-        prev_right = b["right"]
-
-    return "".join(parts)
-
-
 class ScreenshotOverlay(QWidget):
     """Fullscreen region-selection overlay.
 
@@ -302,7 +207,7 @@ class ScreenshotOverlay(QWidget):
 
     captured = pyqtSignal(QPixmap, str, str, QPoint)  # (pixmap, action, ocr_text, capture_pos)
     closed = pyqtSignal()
-    _ocr_done = pyqtSignal(str)  # internal signal for thread-safe OCR result delivery
+    _ocr_done = pyqtSignal(int, object, str)
 
     def __init__(
         self,
@@ -317,7 +222,7 @@ class ScreenshotOverlay(QWidget):
         self._toolbar_qss = _toolbar_style(self._theme)
         self._start = QPoint()
         self._end = QPoint()
-        self._state = "IDLE"  # IDLE | DRAGGING | SELECTED | RESIZING | OCR_EDIT
+        self._state = "IDLE"
         self._guide_opacity = 0.0
         self._guide_fade = QVariantAnimation(self)
         self._guide_fade.setDuration(240)
@@ -332,7 +237,16 @@ class ScreenshotOverlay(QWidget):
         self._property_bar: QFrame | None = None
         self._ocr_panel: QFrame | None = None
         self._ocr_edit: QTextEdit | None = None
+        self._ocr_confirm_btn: QPushButton | None = None
+        self._ocr_request = 0
+        self._text_boxes: list[SelectableTextBox] = []
+        self._text_selection: dict[int, tuple[int, int]] = {}
+        self._text_drag_anchor: QPointF | None = None
         self._tool_buttons: dict[ScreenshotTool, QToolButton] = {}
+        self._shape_button: QToolButton | None = None
+        self._shape_buttons: dict[ScreenshotTool, QToolButton] = {}
+        self._shape_tool = ScreenshotTool.RECTANGLE
+        self._shape_separator: QFrame | None = None
         self._color_buttons: dict[str, QToolButton] = {}
         self._width_buttons: dict[float, QToolButton] = {}
         self._font_size_label: QLabel | None = None
@@ -366,7 +280,7 @@ class ScreenshotOverlay(QWidget):
         self._install_action_shortcuts()
 
     def _install_action_shortcuts(self):
-        from PyQt6.QtGui import QKeySequence, QShortcut
+        from PyQt6.QtGui import QShortcut
         bindings = read_hotkeys()
         self._action_shortcuts = []
         seen = set()
@@ -402,6 +316,7 @@ class ScreenshotOverlay(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.CrossCursor)
 
         screens = QApplication.screens()
@@ -586,18 +501,27 @@ class ScreenshotOverlay(QWidget):
         self._toolbar.setStyleSheet(self._toolbar_qss)
         self._toolbar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
 
-        root = QVBoxLayout(self._toolbar)
-        root.setContentsMargins(6, 4, 6, 4)
-        root.setSpacing(4)
+        root = QHBoxLayout(self._toolbar)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        accent = QFrame(self._toolbar)
+        accent.setObjectName("snipToolbarAccent")
+        accent.setFixedWidth(12)
+        root.addWidget(accent)
 
         main_row = QHBoxLayout()
-        main_row.setContentsMargins(0, 0, 0, 0)
-        main_row.setSpacing(2)
+        main_row.setContentsMargins(3, 2, 4, 2)
+        main_row.setSpacing(1)
         root.addLayout(main_row)
 
+        self._shape_button = self._make_tool_button("shape", t("screenshot.tool.shape"))
+        self._shape_button.setObjectName("snipShapeButton")
+        self._shape_button.setCheckable(True)
+        self._shape_button.clicked.connect(lambda: self._on_tool_clicked(self._shape_tool))
+        main_row.addWidget(self._shape_button)
+
         tool_specs = (
-            (ScreenshotTool.RECTANGLE, t("screenshot.tool.rectangle"), "R"),
-            (ScreenshotTool.ELLIPSE, t("screenshot.tool.ellipse"), "O"),
             (ScreenshotTool.ARROW, t("screenshot.tool.arrow"), "A"),
             (ScreenshotTool.PEN, t("screenshot.tool.pen"), "P"),
             (ScreenshotTool.HIGHLIGHTER, t("screenshot.tool.highlighter"), "H"),
@@ -624,6 +548,13 @@ class ScreenshotOverlay(QWidget):
         )
         ocr_btn.clicked.connect(lambda: self._on_action("ocr"))
         main_row.addWidget(ocr_btn)
+
+        select_text_btn = self._make_tool_button(
+            "text_select",
+            t("screenshot.selectText.tooltip"),
+        )
+        select_text_btn.clicked.connect(lambda: self._on_action("select_text"))
+        main_row.addWidget(select_text_btn)
 
         ai_btn = self._make_tool_button(
             "ai",
@@ -690,6 +621,23 @@ class ScreenshotOverlay(QWidget):
         property_row = QHBoxLayout(self._property_bar)
         property_row.setContentsMargins(7, 4, 7, 4)
         property_row.setSpacing(5)
+        for tool, shortcut in zip(_SHAPE_TOOLS, ("R", "O"), strict=True):
+            label = t(f"screenshot.tool.{tool.value}")
+            btn = QToolButton(self._property_bar)
+            btn.setCheckable(True)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setFixedSize(30, 30)
+            btn.setToolTip(f"{label} ({shortcut})")
+            btn.setAccessibleName(label)
+            btn.setIcon(self._toolbar_icon(tool.value))
+            btn.setIconSize(QSize(24, 24))
+            btn.clicked.connect(
+                lambda _checked=False, current=tool: self._on_tool_clicked(current, toggle=False)
+            )
+            self._shape_buttons[tool] = btn
+            property_row.addWidget(btn)
+        self._shape_separator = self._separator(self._property_bar)
+        property_row.addWidget(self._shape_separator)
         for color in ANNOTATION_COLORS:
             btn = QToolButton(self._property_bar)
             btn.setCheckable(True)
@@ -751,8 +699,9 @@ class ScreenshotOverlay(QWidget):
     ) -> QToolButton:
         button = QToolButton(self._toolbar)
         button.setIcon(self._toolbar_icon(icon_name))
-        button.setIconSize(QSize(22, 22))
+        button.setIconSize(QSize(TOOLBAR_ICON_SIZE, TOOLBAR_ICON_SIZE))
         button.setToolTip(tooltip)
+        button.setAccessibleName(tooltip)
         button.setAutoRaise(True)
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         if text_beside:
@@ -760,170 +709,13 @@ class ScreenshotOverlay(QWidget):
             button.setToolButtonStyle(
                 Qt.ToolButtonStyle.ToolButtonTextBesideIcon
             )
-            button.setMinimumWidth(60)
-            button.setFixedHeight(36)
+            button.setMinimumWidth(50)
+            button.setFixedHeight(30)
         else:
-            button.setFixedSize(34, 36)
+            button.setFixedSize(30, 30)
         return button
 
-    @staticmethod
-    def _toolbar_icon(name: str) -> QIcon:
-        pixpin_action = name in ("undo", "redo", "pin")
-        # Keep these thin outlines sharp on scaled Windows displays.
-        scale = 3 if pixpin_action else 1
-        pixmap = QPixmap(24 * scale, 24 * scale)
-        pixmap.setDevicePixelRatio(scale)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        p = QPainter(pixmap)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        path = QPainterPath()
-        glyph = ""
-        p.setBrush(Qt.BrushStyle.NoBrush)
-
-        if name == "rectangle":
-            path.addRect(4, 5, 16, 14)
-        elif name == "ellipse":
-            path.addEllipse(4, 5, 16, 14)
-        elif name == "arrow":
-            path.moveTo(5, 19)
-            path.lineTo(19, 5)
-            path.lineTo(12, 6)
-            path.moveTo(19, 5)
-            path.lineTo(18, 12)
-        elif name == "pen":
-            path.moveTo(4, 19)
-            path.lineTo(7, 14)
-            path.lineTo(17, 4)
-            path.lineTo(21, 8)
-            path.lineTo(11, 18)
-            path.closeSubpath()
-            path.moveTo(7, 14)
-            path.lineTo(11, 18)
-        elif name == "highlighter":
-            path.moveTo(5, 15)
-            path.lineTo(14, 6)
-            path.lineTo(19, 11)
-            path.lineTo(10, 20)
-            path.lineTo(5, 19)
-            path.closeSubpath()
-            path.moveTo(8, 18)
-            path.lineTo(16, 10)
-        elif name == "text":
-            glyph = "T"
-        elif name == "number":
-            path.addEllipse(3, 3, 18, 18)
-            glyph = "1"
-        elif name in ("undo", "redo"):
-            path.arcMoveTo(4, 4, 16, 16, 145)
-            path.arcTo(4, 4, 16, 16, 145, -280)
-            path.moveTo(5, 3.5)
-            path.lineTo(5, 8)
-            path.lineTo(9.5, 8)
-            if name == "redo":
-                mirrored = QTransform()
-                mirrored.translate(24, 0)
-                mirrored.scale(-1, 1)
-                path = mirrored.map(path)
-        elif name == "ocr":
-            path.addRect(4, 5, 16, 14)
-            glyph = "T"
-        elif name == "ai":
-            path.moveTo(12, 3)
-            path.lineTo(12, 9)
-            path.moveTo(12, 15)
-            path.lineTo(12, 21)
-            path.moveTo(3, 12)
-            path.lineTo(9, 12)
-            path.moveTo(15, 12)
-            path.lineTo(21, 12)
-            path.moveTo(6, 6)
-            path.lineTo(9, 9)
-            path.moveTo(15, 15)
-            path.lineTo(18, 18)
-            path.moveTo(18, 6)
-            path.lineTo(15, 9)
-            path.moveTo(9, 15)
-            path.lineTo(6, 18)
-        elif name == "pin":
-            path.moveTo(15, 3)
-            path.lineTo(21, 9)
-            path.lineTo(18, 9)
-            path.lineTo(14, 16)
-            path.lineTo(14.5, 20)
-            path.lineTo(10.5, 16.5)
-            path.lineTo(3, 22)
-            path.lineTo(8, 14)
-            path.lineTo(4.5, 10)
-            path.lineTo(8.5, 10.5)
-            path.lineTo(15, 6)
-            path.closeSubpath()
-        elif name == "copy":
-            path.addRect(4, 4, 11, 11)
-            path.addRect(9, 9, 11, 11)
-        elif name == "save":
-            path.moveTo(12, 3)
-            path.lineTo(12, 15)
-            path.moveTo(8, 11)
-            path.lineTo(12, 15)
-            path.lineTo(16, 11)
-            path.moveTo(4, 16)
-            path.lineTo(4, 20)
-            path.lineTo(20, 20)
-            path.lineTo(20, 16)
-        elif name == "close":
-            path.moveTo(5, 5)
-            path.lineTo(19, 19)
-            path.moveTo(19, 5)
-            path.lineTo(5, 19)
-
-        glow = QPen(QColor(110, 183, 255, 30), 2.8)
-        glow.setCapStyle(Qt.PenCapStyle.RoundCap)
-        glow.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        p.setPen(glow)
-        if name == "ocr":
-            glow.setStyle(Qt.PenStyle.DashLine)
-            p.setPen(glow)
-        if not pixpin_action:
-            p.drawPath(path)
-
-        stroke = QPen(QColor("#ECECEC" if pixpin_action else "#F4F8FF"), 1.65)
-        stroke.setCapStyle(
-            Qt.PenCapStyle.SquareCap if pixpin_action else Qt.PenCapStyle.RoundCap
-        )
-        stroke.setJoinStyle(
-            Qt.PenJoinStyle.MiterJoin if pixpin_action else Qt.PenJoinStyle.RoundJoin
-        )
-        if name == "ocr":
-            stroke.setStyle(Qt.PenStyle.DashLine)
-        p.setPen(stroke)
-        p.drawPath(path)
-
-        if glyph:
-            font = QFont()
-            font.setPixelSize(17 if name == "text" else 11)
-            font.setBold(True)
-            p.setFont(font)
-            p.setPen(QColor("#F4F8FF"))
-            p.drawText(
-                QRect(3, 2, 18, 20),
-                Qt.AlignmentFlag.AlignCenter,
-                glyph,
-            )
-        p.end()
-        icon = QIcon(pixmap)
-        if name in ("undo", "redo"):
-            disabled = QPixmap(pixmap.size())
-            disabled.setDevicePixelRatio(scale)
-            disabled.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(disabled)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            stroke.setColor(QColor("#858585"))
-            painter.setPen(stroke)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(path)
-            painter.end()
-            icon.addPixmap(disabled, QIcon.Mode.Disabled)
-        return icon
+    _toolbar_icon = staticmethod(toolbar_icon)
 
     @staticmethod
     def _color_icon(color: str) -> QIcon:
@@ -964,19 +756,21 @@ class ScreenshotOverlay(QWidget):
         hint = self._toolbar.sizeHint()
         self._toolbar.setFixedSize(
             max(hint.width(), 200),
-            max(hint.height(), 44),
+            hint.height(),
         )
         if self._property_bar is not None:
             self._property_bar.adjustSize()
 
-    def _on_tool_clicked(self, tool: ScreenshotTool) -> None:
-        if self._active_tool is tool:
+    def _on_tool_clicked(self, tool: ScreenshotTool, *, toggle: bool = True) -> None:
+        if toggle and self._active_tool is tool:
             self._deactivate_tool()
             return
         self._finish_text_edit()
         self._guide_fade.stop()
         self._set_guide_opacity(0.0)
         self._active_tool = tool
+        if tool in _SHAPE_TOOLS:
+            self._shape_tool = tool
         for current, button in self._tool_buttons.items():
             button.setChecked(current is tool)
         if self._property_bar is not None:
@@ -993,6 +787,7 @@ class ScreenshotOverlay(QWidget):
         self._draft_annotation = None
         for button in self._tool_buttons.values():
             button.setChecked(False)
+        self._update_shape_buttons()
         if self._property_bar is not None:
             self._property_bar.hide()
         self._resize_toolbar()
@@ -1000,7 +795,18 @@ class ScreenshotOverlay(QWidget):
         self.update()
         QTimer.singleShot(0, self._position_toolbar)
 
+    def _update_shape_buttons(self) -> None:
+        show_shapes = self._active_tool in _SHAPE_TOOLS
+        if self._shape_button is not None:
+            self._shape_button.setChecked(show_shapes)
+        for tool, button in self._shape_buttons.items():
+            button.setVisible(show_shapes)
+            button.setChecked(self._active_tool is tool)
+        if self._shape_separator is not None:
+            self._shape_separator.setVisible(show_shapes)
+
     def _update_annotation_property_buttons(self) -> None:
+        self._update_shape_buttons()
         for color, button in self._color_buttons.items():
             button.setChecked(
                 QColor(color).rgb() == self._annotation_color.rgb()
@@ -1229,18 +1035,19 @@ class ScreenshotOverlay(QWidget):
             y = r.top() - th - margin
         if y < 0:
             y = r.bottom() + margin
-        if x < margin:
-            x = margin
-        if x + tw > self.width():
-            x = self.width() - tw - margin
 
-        panel.move(int(x), int(y))
+        x = max(0, min(max(margin, x), self.width() - tw - margin))
+        y = max(0, min(y, self.height() - th - margin))
+        panel.move(x, y)
 
     def _hide_toolbar(self):
         self._finish_text_edit()
         self._active_tool = None
         self._draft_annotation = None
         self._tool_buttons.clear()
+        self._shape_button = None
+        self._shape_buttons.clear()
+        self._shape_separator = None
         self._color_buttons.clear()
         self._width_buttons.clear()
         self._undo_btn = None
@@ -1273,8 +1080,8 @@ class ScreenshotOverlay(QWidget):
         if not r.isValid():
             return
 
-        if action == "ocr":
-            self._do_ocr()
+        if action in ("ocr", "select_text"):
+            self._do_ocr(select_text=action == "select_text")
             return
 
         # pin / copy / save / vision:* — crop the frozen snapshot & emit.
@@ -1291,60 +1098,84 @@ class ScreenshotOverlay(QWidget):
 
     # ── OCR ────────────────────────────────────────────────────────────
 
-    def _do_ocr(self):
+    def _do_ocr(self, *, select_text: bool = False):
         import numpy as np
+        from PyQt6 import sip
 
         self._clear_resize_cursor()
+        self._hide_ocr_panel()
+        request = self._ocr_request
         r = self._normalized_rect()
         # Crop from the frozen snapshot — no need to hide/re-grab the live screen.
         pixmap = self._crop_frozen(r)
 
-        # Extract pixel data in main thread (Qt objects can't cross threads)
-        img = pixmap.toImage()
-        ptr = img.bits()
-        ptr.setsize(img.sizeInBytes())
-        arr = np.frombuffer(ptr.asstring(), dtype=np.uint8).reshape(
-            img.height(), img.width(), 4
-        )
-        bgr = arr[:, :, :3][:, :, ::-1].copy()
-
         self._hide_toolbar()
-        self._state = "OCR_EDIT"
+        self._state = "OCR_SELECTING" if select_text else "OCR_EDIT"
         self.setCursor(Qt.CursorShape.ArrowCursor)
-        self._show_ocr_panel(t("screenshot.ocr.recognizing"))
+        panel_text = t(
+            "screenshot.selectText.recognizing"
+            if select_text else "screenshot.ocr.recognizing"
+        )
+        self._show_ocr_panel(panel_text, select_text=select_text)
+        self.update()
+
+        img = pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+        if img.isNull():
+            self._on_ocr_ready(request, None, t("screenshot.ocr.empty"))
+            return
+        ptr = img.constBits()
+        ptr.setsize(img.sizeInBytes())
+        rgba = np.frombuffer(ptr, dtype=np.uint8).reshape(img.height(), img.width(), 4)
+        bgr = rgba[:, :, 2::-1].copy()
 
         def _worker():
+            boxes = None
             try:
-                text = self._run_ocr_from_array(bgr)
-            except Exception as e:
-                text = t("screenshot.ocr.error", error=e)
-            self._ocr_done.emit(text)
+                if select_text:
+                    engine = self._ocr_engine_service.get_engine()
+                    result, _ = engine(bgr)
+                    boxes = (normalize_ocr_entries(result), bgr.shape[1], bgr.shape[0])
+                    text = ""
+                else:
+                    text = self._run_ocr_from_array(bgr)
+            except Exception as exc:
+                text = t("screenshot.ocr.error", error=exc)
+            if not sip.isdeleted(self):
+                self._ocr_done.emit(request, boxes, text)
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _run_ocr_from_array(self, bgr) -> str:
-        """Run OCR on a BGR numpy array. Safe to call from any thread."""
-        try:
-            engine = self._ocr_engine_service.get_engine()
-            result, _ = engine(bgr)
-            if result:
-                return _reconstruct_layout(result).strip() or t("screenshot.ocr.empty")
-            return t("screenshot.ocr.empty")
-        except Exception as e:
-            return t("screenshot.ocr.error", error=e)
+        engine = self._ocr_engine_service.get_engine()
+        result, _ = engine(bgr)
+        return _reconstruct_layout(result).strip() or t("screenshot.ocr.empty")
 
-    def _on_ocr_ready(self, text: str):
-        if self._ocr_edit is not None:
-            self._ocr_edit.setPlainText(text)
-            self._ocr_edit.moveCursor(QTextCursor.MoveOperation.Start)
-            self._ocr_edit.moveCursor(
-                QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor
-            )
+    def _on_ocr_ready(self, request: int, boxes: tuple | None, text: str):
+        editor = self._ocr_edit
+        if request != self._ocr_request or editor is None:
+            return
+        if boxes is None:
+            editor.setPlainText(text)
+            editor.selectAll()
+            return
+
+        entries, width, height = boxes
+        self._text_boxes = map_ocr_boxes(
+            entries, width, height, self._normalized_rect_local().toRectF()
+        )
+        self._state = "OCR_SELECT"
+        self._ocr_edit.setPlaceholderText(
+            t("screenshot.selectText.empty")
+            if not self._text_boxes else t("screenshot.selectText.placeholder")
+        )
+        self._ocr_edit.clear()
+        self.setFocus()
+        self.update()
 
 
     # ── OCR editor panel ───────────────────────────────────────────────
 
-    def _show_ocr_panel(self, text: str):
+    def _show_ocr_panel(self, text: str, *, select_text: bool = False):
         if self._ocr_panel:
             return
 
@@ -1360,7 +1191,10 @@ class ScreenshotOverlay(QWidget):
 
         # Header
         header = QHBoxLayout()
-        title = QLabel(t("screenshot.ocr.panelTitle"))
+        title = QLabel(t(
+            "screenshot.selectText.panelTitle"
+            if select_text else "screenshot.ocr.panelTitle"
+        ))
         title.setStyleSheet(
             f"color: {self._theme['text_secondary']}; font-size: 12px;"
             "background: transparent; border: none;"
@@ -1371,13 +1205,14 @@ class ScreenshotOverlay(QWidget):
         cancel_btn = QPushButton(t("screenshot.cancel"))
         cancel_btn.setObjectName("snipCloseBtn")
         cancel_btn.setFixedSize(28, 28)
-        cancel_btn.clicked.connect(lambda: (self.captured.emit(QPixmap(), "cancel", "", QPoint()), self.close()))
+        cancel_btn.clicked.connect(self._cancel_capture)
         header.addWidget(cancel_btn)
         root.addLayout(header)
 
         # Text editor
         self._ocr_edit = QTextEdit()
         self._ocr_edit.setPlainText(text)
+        self._ocr_edit.setReadOnly(select_text)
         self._ocr_edit.setMinimumSize(340, 120)
         self._ocr_edit.setMaximumHeight(300)
         self._ocr_edit.setStyleSheet(f"""
@@ -1397,29 +1232,45 @@ class ScreenshotOverlay(QWidget):
         footer.addStretch()
         close_btn = QPushButton(t("common.close"))
         close_btn.setObjectName("ocrCloseBtn")
-        close_btn.clicked.connect(lambda: (self.captured.emit(QPixmap(), "cancel", "", QPoint()), self.close()))
+        close_btn.clicked.connect(self._cancel_capture)
         footer.addWidget(close_btn)
         confirm_btn = QPushButton(t("screenshot.ocr.copyAndClose"))
+        if select_text:
+            confirm_btn.setText(t("screenshot.selectText.copyAndClose"))
+            confirm_btn.setEnabled(False)
+            self._ocr_edit.textChanged.connect(self._update_text_copy_button)
         confirm_btn.setObjectName("ocrConfirmBtn")
         confirm_btn.clicked.connect(self._on_ocr_confirm)
         footer.addWidget(confirm_btn)
         root.addLayout(footer)
+        self._ocr_confirm_btn = confirm_btn
 
         self._ocr_panel.adjustSize()
         sh = self._ocr_panel.sizeHint()
         self._ocr_panel.setFixedSize(max(sh.width(), 400), max(sh.height(), 200))
         self._ocr_panel.installEventFilter(self)
+        self._position_panel(self._ocr_panel)
         self._ocr_panel.show()
         self._ocr_panel.raise_()
-        self._ocr_edit.setFocus()
-        # Select all for easy replacement
-        self._ocr_edit.moveCursor(QTextCursor.MoveOperation.Start)
-        self._ocr_edit.moveCursor(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+        if not select_text:
+            self._ocr_edit.setFocus()
+            self._ocr_edit.selectAll()
 
-        QTimer.singleShot(0, lambda: self._position_panel(self._ocr_panel))
+    def _update_text_copy_button(self):
+        if self._ocr_edit is not None and self._ocr_confirm_btn is not None:
+            self._ocr_confirm_btn.setEnabled(
+                self._state == "OCR_SELECT" and bool(self._ocr_edit.toPlainText().strip())
+            )
 
     def _on_ocr_confirm(self):
+        if self._ocr_edit is None:
+            return
         text = self._ocr_edit.toPlainText().strip()
+        if self._state != "OCR_EDIT" and (
+            self._state != "OCR_SELECT" or not text
+        ):
+            return
+        self.hide()
         self.captured.emit(QPixmap(), "ocr", text, QPoint())
         self.close()
 
@@ -1428,6 +1279,56 @@ class ScreenshotOverlay(QWidget):
             self._ocr_panel.hide()
             self._ocr_panel.deleteLater()
             self._ocr_panel = None
+        self._ocr_edit = None
+        self._ocr_confirm_btn = None
+        self._ocr_request += 1
+        self._dragging_panel = False
+        self._text_drag_anchor = None
+        self._text_boxes.clear()
+        self._text_selection.clear()
+
+    def _is_near_text_box(self, pos: QPoint) -> bool:
+        point = QPointF(pos)
+        return any(
+            box.bounds.adjusted(-12, -12, 12, 12).contains(point)
+            for box in self._text_boxes
+        )
+
+    def _update_text_selection(self, focus: QPointF) -> None:
+        if self._text_drag_anchor is None:
+            return
+        result = select_text_between(self._text_boxes, self._text_drag_anchor, focus)
+        if result is None:
+            self._text_selection = {}
+            text = ""
+        else:
+            text, self._text_selection = result
+        if self._ocr_edit is not None:
+            if text != self._ocr_edit.toPlainText():
+                self._ocr_edit.setPlainText(text)
+            self._ocr_edit.setReadOnly(not text)
+        self.update()
+
+    def _draw_text_selection(self, painter: QPainter, clip_rect: QRect) -> None:
+        painter.save()
+        painter.setClipRect(clip_rect)
+        for index, box in enumerate(self._text_boxes):
+            bounds = box.bounds
+            selected = self._text_selection.get(index)
+            if selected is None:
+                painter.setPen(QPen(QColor(107, 181, 255, 150), 1, Qt.PenStyle.DashLine))
+                painter.setBrush(QColor(51, 136, 255, 22))
+                painter.drawRect(bounds)
+                continue
+
+            first, last = selected
+            left = bounds.left() + bounds.width() * box.boundaries[first]
+            right = bounds.left() + bounds.width() * box.boundaries[last]
+            painter.fillRect(
+                QRectF(left, bounds.top(), max(1.0, right - left), bounds.height()),
+                QColor(51, 136, 255, 105),
+            )
+        painter.restore()
 
     # ── Paint ──────────────────────────────────────────────────────────
 
@@ -1443,8 +1344,8 @@ class ScreenshotOverlay(QWidget):
 
         r_local = self._normalized_rect_local()
 
-        if self._state in ("IDLE", "OCR_EDIT"):
-            if self._state == "OCR_EDIT":
+        if self._state in ("IDLE", "OCR_EDIT", "OCR_SELECTING"):
+            if self._state in ("OCR_EDIT", "OCR_SELECTING"):
                 # Show a lighter overlay during OCR editing
                 p.fillRect(self.rect(), QColor(0, 0, 0, OVERLAY_ALPHA))
                 if r_local.isValid():
@@ -1474,6 +1375,10 @@ class ScreenshotOverlay(QWidget):
             cutout = QPainterPath()
             cutout.addRect(r_local.toRectF())
             p.fillPath(full.subtracted(cutout), overlay)
+
+            if self._state == "OCR_SELECT":
+                self._draw_text_selection(p, r_local)
+                return
 
             is_dragging = self._state == "DRAGGING"
             if self._state in ("DRAGGING", "RESIZING") or (
@@ -1635,6 +1540,14 @@ class ScreenshotOverlay(QWidget):
                 else:
                     super().mousePressEvent(event)
                 return
+            if self._state == "OCR_SELECTING":
+                return
+            if self._state == "OCR_SELECT":
+                self.setFocus()
+                if self._is_near_text_box(pos):
+                    self._text_drag_anchor = event.position()
+                    self._update_text_selection(event.position())
+                return
             if self._state == "OCR_EDIT":
                 return  # Block new selection during OCR editing
 
@@ -1702,6 +1615,17 @@ class ScreenshotOverlay(QWidget):
             self._ocr_panel.move(x, y)
             return
 
+        if self._state == "OCR_SELECT":
+            if self._text_drag_anchor is not None:
+                self._update_text_selection(event.position())
+            cursor = (
+                Qt.CursorShape.IBeamCursor
+                if self._is_near_text_box(event.position().toPoint())
+                else Qt.CursorShape.ArrowCursor
+            )
+            self.setCursor(cursor)
+            return
+
         if self._state == "RESIZING":
             self._do_resize(event.globalPosition().toPoint())
             return
@@ -1751,6 +1675,10 @@ class ScreenshotOverlay(QWidget):
 
     def mouseReleaseEvent(self, event: QMouseEvent):
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._state == "OCR_SELECT" and self._text_drag_anchor is not None:
+                self._update_text_selection(event.position())
+                self._text_drag_anchor = None
+                return
             if self._draft_annotation is not None:
                 self._finish_annotation_drag()
                 return
@@ -1784,6 +1712,16 @@ class ScreenshotOverlay(QWidget):
 
     def keyPressEvent(self, event: QKeyEvent):
         modifiers = event.modifiers()
+        if (
+            self._state == "OCR_SELECT"
+            and event.matches(QKeySequence.StandardKey.Copy)
+            and self._ocr_edit is not None
+        ):
+            text = self._ocr_edit.toPlainText().strip()
+            if text:
+                QApplication.clipboard().setText(text)
+            return
+
         if modifiers & Qt.KeyboardModifier.ControlModifier:
             if event.key() == Qt.Key.Key_Z:
                 if modifiers & Qt.KeyboardModifier.ShiftModifier:
@@ -1826,5 +1764,6 @@ class ScreenshotOverlay(QWidget):
     def closeEvent(self, event):
         self._guide_fade.stop()
         self._clear_resize_cursor()
+        self._hide_ocr_panel()
         self.closed.emit()
         super().closeEvent(event)

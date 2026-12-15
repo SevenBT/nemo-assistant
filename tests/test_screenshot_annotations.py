@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 
 import pytest
-from PyQt6.QtCore import QPoint, QRect
+from PyQt6.QtCore import QPoint, QRect, QSize
 from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication
 
@@ -91,6 +91,7 @@ def test_undo_and_redo_move_annotations_between_stacks():
 
 def test_all_toolbar_icons_are_generated():
     for name in (
+        "shape",
         "rectangle",
         "ellipse",
         "arrow",
@@ -99,6 +100,7 @@ def test_all_toolbar_icons_are_generated():
         "text",
         "number",
         "ocr",
+        "text_select",
         "ai",
         "undo",
         "redo",
@@ -107,7 +109,14 @@ def test_all_toolbar_icons_are_generated():
         "save",
         "close",
     ):
-        assert not ScreenshotOverlay._toolbar_icon(name).isNull()
+        icon = ScreenshotOverlay._toolbar_icon(name)
+        assert not icon.isNull(), name
+        image = icon.pixmap(QSize(32, 32)).toImage()
+        assert any(
+            image.pixelColor(x, y).alpha()
+            for y in range(image.height())
+            for x in range(image.width())
+        ), name
 
 
 def test_annotations_are_baked_at_export_resolution():
