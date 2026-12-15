@@ -27,6 +27,7 @@ The following license values were read from installed package metadata during th
 | Markdown | BSD-3-Clause |
 | Pygments | BSD-2-Clause |
 | html2text | GPL-3.0-or-later |
+| webrouter | Apache-2.0 |
 
 LiteLLM and the OpenAI SDK were removed from runtime requirements and both lockfiles on 2026-11-12. Regenerate the complete transitive inventory for each binary release.
 

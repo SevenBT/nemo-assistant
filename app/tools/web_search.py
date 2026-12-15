@@ -99,6 +99,9 @@ class WebSearchTool(BuiltinTool):
                 results = self._search_bocha(query, count, api_key, summary, freshness, include, exclude)
             elif provider == "keenable" and api_key:
                 results = self._search_keenable(query, count, api_key)
+            elif provider == "webrouter":
+                # WebRouter 无需 Key
+                results = self._search_webrouter(query, count)
             else:
                 # 无 Key 或未知引擎，回退到免费的 DuckDuckGo
                 results = self._search_ddg(query, count)
@@ -164,6 +167,34 @@ class WebSearchTool(BuiltinTool):
             }
             for item in data.get("results", [])[:count]
         ]
+
+    def _search_webrouter(self, query: str, count: int) -> list[dict]:
+        """WebRouter keyless search (tries several providers in turn).
+
+        Built with ``use_environment=False``: it never reads provider API keys
+        from the environment or .env files, so no account is used or billed.
+        """
+        try:
+            from web_router import WebRouter
+        except ImportError:
+            raise Exception(t("tool.web_search.msg.install_webrouter")) from None
+        with WebRouter(use_environment=False) as router:
+            response = router.search(
+                query,
+                max_results=count,
+                timeout=self._timeout + 5,
+                data_apis=False,
+            )
+        results = []
+        for item in response.results:
+            if not item.title or not item.url:
+                continue
+            results.append({
+                "title": item.title,
+                "url": item.url,
+                "snippet": (item.description or item.content or "")[:500],
+            })
+        return results[:count]
 
     def _search_brave(self, query: str, count: int, api_key: str) -> list[dict]:
         """Brave Search API。"""
