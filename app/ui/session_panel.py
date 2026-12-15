@@ -1,6 +1,8 @@
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QFrame,
     QHBoxLayout,
     QListWidgetItem,
@@ -60,9 +62,8 @@ class SessionPanel(QFrame):
 
     def _apply_font_size(self, _value=None):
         from app.config.config import cfg
-        from PyQt6.QtGui import QFont
         size = cfg.get(cfg.navigationFontSize)
-        font = self._list.font()
+        font = QFont(QApplication.font())
         font.setPixelSize(size)
         self._list.setFont(font)
 
@@ -76,6 +77,7 @@ class SessionPanel(QFrame):
         header.setSpacing(6)
         title = CaptionLabel(t("session.title"))
         title.setObjectName("panelTitle")
+        title.setFont(QApplication.font())
         header.addWidget(title)
         header.addStretch()
 
@@ -93,6 +95,7 @@ class SessionPanel(QFrame):
 
         # 来源 Tab：我的会话（手动） / 划词速记（划词气泡续聊）
         self._pivot = SegmentedWidget()
+        self._pivot.setFont(QApplication.font())
         self._pivot.addItem(SOURCE_MANUAL, t("session.tab.mine"))
         self._pivot.addItem(SOURCE_READING, t("session.tab.quick"))
         self._pivot.setCurrentItem(SOURCE_MANUAL)

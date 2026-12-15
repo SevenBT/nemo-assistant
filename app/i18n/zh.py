@@ -174,6 +174,7 @@ ZH: dict[str, str] = {
 
     # ── 贴图窗口（钉住的截图）──
     "pin.copy": "📋 复制",
+    "pin.copyText": "复制选中的文字",
     "pin.saveAs": "💾 另存为...",
     "pin.zoomHint": "🔍 滚轮缩放大小",
     "pin.opacityHint": "💫 Ctrl+滚轮调节透明度",
@@ -553,7 +554,9 @@ ZH: dict[str, str] = {
     "screenshot.cancel": "✕",
     "screenshot.ai": "AI",
     "screenshot.localOcrTooltip": "本地文字识别",
+    "screenshot.selectText.tooltip": "截图选字",
     "screenshot.aiTooltip": "AI 识图",
+    "screenshot.tool.shape": "形状",
     "screenshot.tool.rectangle": "矩形",
     "screenshot.tool.ellipse": "椭圆",
     "screenshot.tool.arrow": "箭头",
@@ -573,6 +576,11 @@ ZH: dict[str, str] = {
     "screenshot.ocr.empty": "[未识别到文字]",
     "screenshot.ocr.panelTitle": "OCR 识别结果（可编辑）",
     "screenshot.ocr.copyAndClose": "复制并关闭",
+    "screenshot.selectText.recognizing": "[正在识别截图文字...]",
+    "screenshot.selectText.panelTitle": "拖拽选择截图文字",
+    "screenshot.selectText.placeholder": "在截图文字上拖动鼠标进行选择",
+    "screenshot.selectText.empty": "未识别到可选文字",
+    "screenshot.selectText.copyAndClose": "复制选中文字并关闭",
     "screenshot.saveDialogTitle": "保存截图",
 
     # ── 划词控制器（改写/笔记反馈）──

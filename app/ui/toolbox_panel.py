@@ -397,15 +397,17 @@ class ToolboxPanel(QWidget):
 
         from app.config.config import cfg
         from app.ui.components.font_delegate import FontAwareListDelegate
+        from PyQt6.QtWidgets import QApplication
         self._list.setItemDelegate(FontAwareListDelegate(self._list))
         self._apply_font_size()
         cfg.navigationFontSize.valueChanged.connect(self._apply_font_size)
 
     def _apply_font_size(self, _value: object = None) -> None:
         from app.config.config import cfg
-        from PyQt6.QtGui import QFont  # noqa: F401
+        from PyQt6.QtGui import QFont
+        from PyQt6.QtWidgets import QApplication
         size = cfg.get(cfg.navigationFontSize)
-        font = self._list.font()
+        font = QFont(QApplication.font())
         font.setPixelSize(size)
         self._list.setFont(font)
 

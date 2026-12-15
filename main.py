@@ -153,7 +153,7 @@ def main():
     icon = QIcon(str(icon_path))
     app.setWindowIcon(icon)
 
-    custom_qss = apply_theme(cfg.get(cfg.theme), content_font_size=cfg.get(cfg.contentFontSize), editor_font_size=cfg.get(cfg.editorFontSize))
+    custom_qss = apply_theme(cfg.get(cfg.theme))
     app.setStyleSheet(custom_qss)
     sessions = SessionManager()
     notes = NoteManager()
@@ -163,7 +163,7 @@ def main():
     window = MainWindow(sessions, scheduler, notes)
     window.setWindowIcon(icon)
     # FluentWindow 构造函数会重置内部样式，需要重新应用主题
-    custom_qss = apply_theme(cfg.get(cfg.theme), content_font_size=cfg.get(cfg.contentFontSize), editor_font_size=cfg.get(cfg.editorFontSize))
+    custom_qss = apply_theme(cfg.get(cfg.theme))
     app.setStyleSheet(custom_qss)
     window.show()
     # All model providers use HTTP; only local OCR needs background warmup.

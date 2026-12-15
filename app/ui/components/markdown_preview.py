@@ -13,6 +13,8 @@ from PyQt6.QtCore import QUrl, pyqtSignal
 from PyQt6.QtGui import QFont, QTextBlockFormat, QTextCursor
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QSizePolicy, QTextBrowser
 
+from app.ui.fonts import LatinTextHighlighter
+
 try:
     import markdown as _markdown_lib
     _HAS_MARKDOWN = True
@@ -49,7 +51,6 @@ _MD = _build_markdown()
 
 _SIMPLE_CSS = """
 body {
-  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
   font-size: 14pt;
   line-height: 1.4;
   color: #24292e;
@@ -71,7 +72,6 @@ a.wikilink { background-color: #EEEDFE; color: #534AB7; }
 
 _SIMPLE_CSS_DARK = """
 body {
-  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
   font-size: 14pt;
   line-height: 1.4;
   color: #d4d4d4;
@@ -191,6 +191,7 @@ class MarkdownPreview(QWidget):
         _font = QFont()
         _font.setPointSize(14)
         self._tb.setFont(_font)
+        self._latin_highlighter = LatinTextHighlighter(self._tb.document())
         layout.addWidget(self._tb)
 
     def _on_anchor_click(self, url: QUrl) -> None:

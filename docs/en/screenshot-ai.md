@@ -15,6 +15,8 @@ Typical use:
 3. Choose OCR from the screenshot actions.
 4. Use or copy the recognized text.
 
+Choose **Select text from screenshot** to recognize text locally and mark selectable regions. Drag across the text in the screenshot to select a passage. The panel previews the result before copying and closing. Multi-line selections follow the detected reading order. Use the regular OCR action when you need to edit the full recognized text.
+
 ## Vision Model Analysis
 
 Vision analysis is used when the user wants the selected model to inspect the image itself. This requires:

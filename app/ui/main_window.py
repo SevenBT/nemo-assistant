@@ -183,10 +183,6 @@ class MainWindow(FluentWindow):
         self._setup_hotkeys()
         self._restore_pinned_notes()
 
-        # 实时字体大小：内容/编辑器字号变化时重新应用主题 QSS
-        cfg.contentFontSize.valueChanged.connect(self._on_font_size_changed)
-        cfg.editorFontSize.valueChanged.connect(self._on_font_size_changed)
-
         # 启动时应用主题（palette + QSS + DWM 标题栏）
         self._reapply_theme()
 
@@ -707,7 +703,6 @@ class MainWindow(FluentWindow):
 
     # ──────────────────────────────────────────── 对话框 / 窗口操作
     def _open_settings(self):
-        old_theme = cfg.get(cfg.theme)
         dlg = SettingsWindow(
             hotkey_mgr=self._hotkey_mgr,
             registry=self._registry,
@@ -718,27 +713,24 @@ class MainWindow(FluentWindow):
             trace_store=self._trace_store,
             parent=self,
         )
-        if dlg.exec():
+        result = dlg.exec()
+        dlg.deleteLater()
+        if result:
             if self._snap_mgr is not None:
                 self._snap_mgr.set_enabled(cfg.get(cfg.edgeSnap))
             if self._selection_monitor is not None:
                 self._selection_monitor.set_enabled(
                     cfg.get(cfg.selectionFloatEnabled)
                 )
-            self._reapply_theme()
+            if cfg.get(cfg.theme) != self._applied_theme:
+                self._reapply_theme()
             if not self.isVisible():
                 self.show()
 
-    def _on_font_size_changed(self, _value=None):
-        self._reapply_theme()
-
     def _reapply_theme(self):
         theme_name = cfg.get(cfg.theme)
-        custom_qss = apply_theme(
-            theme_name,
-            content_font_size=cfg.get(cfg.contentFontSize),
-            editor_font_size=cfg.get(cfg.editorFontSize),
-        )
+        custom_qss = apply_theme(theme_name)
+        self._applied_theme = theme_name
         self.setStyleSheet(custom_qss)
         # 笔记列表 delegate 缓存了主题色，需显式刷新，否则切换深浅后
         # 列表/便签文字色不变，必须点一下文件夹才更新。

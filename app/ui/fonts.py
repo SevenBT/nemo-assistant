@@ -2,7 +2,7 @@
 应用字体加载。
 
 启动时扫描 assets/fonts/ 下的字体文件并注册到 QFontDatabase，
-然后把全局应用字体设为首选中文字体（MiSans），带回退链。
+然后为全局应用字体配置首选字体和字形回退顺序。
 
 字体文件随应用打包（onefile 下由 PyInstaller 解压到 _MEIPASS），
 若字体文件缺失则回退到系统已安装的同名字体或微软雅黑，不会报错。
@@ -12,9 +12,10 @@ then set the global UI font to the preferred family with a fallback chain.
 """
 
 import logging
-from pathlib import Path
+import sys
 
-from PyQt6.QtGui import QFont, QFontDatabase
+from PyQt6.QtCore import QRegularExpression
+from PyQt6.QtGui import QFont, QFontDatabase, QSyntaxHighlighter, QTextCharFormat, QTextFormat
 from PyQt6.QtWidgets import QApplication
 
 from app.config.config import ASSETS_DIR
@@ -23,11 +24,66 @@ logger = logging.getLogger(__name__)
 
 FONTS_DIR = ASSETS_DIR / "fonts"
 
-# 首选字体族，按优先级回退。第一个可用的即被采用。
-# MiSans 随应用打包；后两者是 Windows 系统兜底。
-PREFERRED_FAMILIES = ["MiSans", "Microsoft YaHei UI", "Microsoft YaHei"]
+# Segoe UI covers Latin text. An explicit CJK fallback keeps Windows Qt
+# from substituting SimSun for Chinese glyphs in mixed-language text.
+PREFERRED_FAMILIES = [
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "MiSans",
+]
 
 _FONT_SUFFIXES = {".ttf", ".otf", ".ttc"}
+
+
+class LatinTextHighlighter(QSyntaxHighlighter):
+    """Apply a medium Latin weight without changing the document's formatting."""
+
+    _LATIN = QRegularExpression(r"(?:\p{Latin}\p{M}*)+")
+
+    def __init__(self, document):
+        super().__init__(document)
+        self._latin_format = QTextCharFormat()
+        if (
+            hasattr(QTextCharFormat, "setFontVariableAxes")
+            and QFontDatabase.styles("Segoe UI Variable Text")
+        ):
+            self._latin_format.setFontFamilies(["Segoe UI Variable Text"])
+            self._latin_format.setFontVariableAxes({
+                QFont.Tag.fromString("wght"): float(QFont.Weight.Medium),
+            })
+
+    def highlightBlock(self, _text: str) -> None:
+        if self._latin_format.isEmpty():
+            return
+        block = self.currentBlock()
+        fragments = block.begin()
+        while not fragments.atEnd():
+            fragment = fragments.fragment()
+            original = fragment.charFormat()
+            if (
+                original.fontWeight() <= QFont.Weight.Medium
+                and not original.hasProperty(QTextFormat.Property.FontFamilies)
+            ):
+                start = fragment.position() - block.position()
+                matches = self._LATIN.globalMatch(fragment.text())
+                while matches.hasNext():
+                    match = matches.next()
+                    self._apply_latin_weight(
+                        start + match.capturedStart(), start + match.capturedEnd()
+                    )
+            fragments += 1
+
+    def _apply_latin_weight(self, start: int, end: int) -> None:
+        while start < end:
+            syntax_format = self.format(start)
+            next_start = start + 1
+            while next_start < end and self.format(next_start) == syntax_format:
+                next_start += 1
+            if syntax_format.fontWeight() <= QFont.Weight.Medium:
+                syntax_format.merge(self._latin_format)
+                self.setFormat(start, next_start - start, syntax_format)
+            start = next_start
 
 
 def _register_bundled_fonts() -> set[str]:
@@ -48,13 +104,10 @@ def _register_bundled_fonts() -> set[str]:
     return registered
 
 
-def _pick_family(available: set[str]) -> str | None:
-    """从首选列表中选出第一个可用的字体族。"""
-    installed = set(QFontDatabase.families())
-    for fam in PREFERRED_FAMILIES:
-        if fam in available or fam in installed:
-            return fam
-    return None
+def _available_families(bundled: set[str]) -> list[str]:
+    """按优先级返回可用字体，供 Qt 为每个字形选择字体。"""
+    available = bundled | set(QFontDatabase.families())
+    return [family for family in PREFERRED_FAMILIES if family in available]
 
 
 def apply_app_font() -> str | None:
@@ -62,14 +115,21 @@ def apply_app_font() -> str | None:
     app = QApplication.instance()
     if app is None:
         return None
-    bundled = _register_bundled_fonts()
-    family = _pick_family(bundled)
-    font = QFont(family) if family else QFont(app.font())
-    # Full hinting snaps both axes to pixels and distorts small CJK glyphs at
-    # fractional scale factors. Keep glyphs aligned vertically, but allow natural
-    # horizontal positioning; prefer scalable outlines over bitmap strikes.
+    preferred = _available_families(_register_bundled_fonts())
+    font = QFont(app.font())
+    if preferred:
+        font.setFamilies(preferred)
+    if font.weight() < QFont.Weight.Medium:
+        font.setWeight(QFont.Weight.Medium)
+    # Make CJK fallback choose a UI sans family when a widget does not have
+    # its own explicit font family (for example, delegate-painted list rows).
+    font.setStyleHint(QFont.StyleHint.SansSerif)
+    # At fractional Windows DPI, vertical hinting can break up fine CJK strokes.
     font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.PreferOutline)
-    font.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
+    hinting = QFont.HintingPreference
+    font.setHintingPreference(
+        hinting.PreferNoHinting if sys.platform == "win32" else hinting.PreferVerticalHinting
+    )
     app.setFont(font)
 
     # Fluent widgets construct their own QFont from qconfig rather than using
@@ -79,5 +139,10 @@ def apply_app_font() -> str | None:
     from qfluentwidgets import qconfig
     families = list(dict.fromkeys(font.families() + qconfig.get(qconfig.fontFamilies)))
     qconfig.set(qconfig.fontFamilies, families, save=False)
-    logger.info("全局字体已设为: %s（垂直 hinting、轮廓抗锯齿）", font.family())
-    return family
+    logger.info(
+        "全局字体已设为: %s（字重 %d、%s、轮廓抗锯齿）",
+        ", ".join(font.families()),
+        font.weight(),
+        font.hintingPreference().name,
+    )
+    return preferred[0] if preferred else None

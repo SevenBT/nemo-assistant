@@ -5,7 +5,6 @@ from unittest.mock import Mock
 
 import pytest
 from PyQt6.QtGui import QCloseEvent
-from PyQt6.QtWidgets import QApplication, QWidget
 
 from app.config.config import DEFAULT_HOTKEYS
 import app.ui.settings_window as settings_window
@@ -55,18 +54,6 @@ def settings(qapp, monkeypatch):
     registrations = []
     manager.reload = lambda: registrations.append(config.get(config.hotkeyScreenshot))
 
-    def create_pages(window):
-        # Keep the actual hotkey page and adapter; unrelated pages need no services.
-        window._api_page = SimpleNamespace(save=Mock())
-        window._selection_page = SimpleNamespace(save=Mock())
-        for _ in range(4):
-            window._stack.addWidget(QWidget(window))
-        window._hotkeys_page = hotkeys_page.HotkeysPage(manager, window)
-        window._stack.addWidget(window._hotkeys_page)
-        for _ in range(len(window._PAGES) - 5):
-            window._stack.addWidget(QWidget(window))
-
-    monkeypatch.setattr(settings_window.SettingsWindow, "_create_pages", create_pages)
     window = settings_window.SettingsWindow(hotkey_mgr=manager)
     yield window, config, registrations
     window.deleteLater()
@@ -77,7 +64,8 @@ def settings(qapp, monkeypatch):
 @pytest.mark.parametrize("reset", [False, True], ids=["record", "restore-default"])
 def test_hotkeys_saved_without_switching_pages(settings, exit_action, reset):
     window, config, registrations = settings
-    widget = window._hotkeys_page._widget
+    assert window._stack.count() == 1
+    widget = window._stack.currentWidget()._widget
     row = widget._rows[0]
     if reset:
         widget._reset_defaults()
@@ -98,13 +86,20 @@ def test_hotkeys_saved_without_switching_pages(settings, exit_action, reset):
     assert config.get(config.hotkeyScreenshot) == expected
     assert config.saved[config.hotkeyScreenshot] == expected
     assert registrations[-1] == expected
+    assert window._stack.count() == 1
 
 
 def test_switching_pages_still_applies_hotkeys(settings):
     window, config, registrations = settings
-    window._hotkeys_page._widget._rows[0].reset_combo("ctrl+shift+f9")
+    hotkey_page = window._stack.currentWidget()
+    hotkey_page._widget._rows[0].reset_combo("ctrl+shift+f9")
 
     window._nav.setCurrentRow(0)
 
     assert config.get(config.hotkeyScreenshot) == "ctrl+shift+f9"
     assert registrations[-1] == "ctrl+shift+f9"
+
+    window._nav.setCurrentRow(4)
+
+    assert window._stack.count() == 2
+    assert window._stack.currentWidget() is hotkey_page

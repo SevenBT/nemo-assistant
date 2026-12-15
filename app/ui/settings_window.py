@@ -2,8 +2,8 @@
 Settings window — PyCharm-style left nav + right stacked pages.
 """
 
-from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
+    QApplication,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
@@ -54,6 +54,7 @@ class SettingsWindow(QDialog):
         self._note_mgr = note_mgr
         self._on_notes_changed = on_notes_changed
         self._trace_store = trace_store
+        self._pages: dict[str, QWidget] = {}
         self.setWindowTitle(t("settings.title"))
         self.setMinimumSize(640, 480)
         self.resize(cfg.get(cfg.settingsWidth), cfg.get(cfg.settingsHeight))
@@ -66,6 +67,7 @@ class SettingsWindow(QDialog):
 
         # Left nav
         self._nav = QListWidget()
+        self._nav.setFont(QApplication.font())
         self._nav.setFixedWidth(140)
         self._nav.setSpacing(2)
         for label, _ in self._PAGES:
@@ -73,12 +75,10 @@ class SettingsWindow(QDialog):
             item.setSizeHint(item.sizeHint().__class__(140, 36))
             self._nav.addItem(item)
 
-        self._nav.currentRowChanged.connect(self._on_nav_changed)
         body.addWidget(self._nav)
 
         # Right content
         self._stack = QStackedWidget()
-        self._create_pages()
         body.addWidget(self._stack)
 
         root.addLayout(body)
@@ -93,57 +93,81 @@ class SettingsWindow(QDialog):
         root.addWidget(btns)
 
         # Select last used page
+        self._nav.currentRowChanged.connect(self._on_nav_changed)
         self._nav.setCurrentRow(min(max(0, cfg.get(cfg.settingsPage)), len(self._PAGES) - 1))
 
-    def _create_pages(self):
-        from app.ui.settings_pages.appearance_page import AppearancePage
-        from app.ui.settings_pages.editor_page import EditorPage
-        from app.ui.settings_pages.api_page import ApiPage
-        from app.ui.settings_pages.tools_page import ToolsPage
-        from app.ui.settings_pages.hotkeys_page import HotkeysPage
-        from app.ui.settings_pages.window_page import WindowPage
-        from app.ui.settings_pages.selection_page import SelectionPage
-        from app.ui.settings_pages.archived_page import ArchivedPage
-        from app.ui.settings_pages.trash_page import TrashPage
-        from app.ui.settings_pages.trace_page import TracePage
+    def _create_page(self, page_id: str) -> QWidget:
+        match page_id:
+            case "appearance":
+                from app.ui.settings_pages.appearance_page import AppearancePage
 
-        self._stack.addWidget(AppearancePage(self))
-        self._stack.addWidget(EditorPage(self))
-        self._api_page = ApiPage(self)
-        self._stack.addWidget(self._api_page)
-        self._stack.addWidget(ToolsPage(self._registry, self))
-        self._hotkeys_page = HotkeysPage(self._hotkey_mgr, self)
-        self._stack.addWidget(self._hotkeys_page)
-        self._stack.addWidget(WindowPage(self))
-        self._selection_page = SelectionPage(self)
-        self._stack.addWidget(self._selection_page)
-        self._stack.addWidget(
-            ArchivedPage(self._session_mgr, self._on_sessions_changed, self)
-        )
-        self._stack.addWidget(
-            TrashPage(self._note_mgr, self._on_notes_changed, self)
-        )
-        self._stack.addWidget(TracePage(self._trace_store, self._session_mgr, self))
+                return AppearancePage(self)
+            case "editor":
+                from app.ui.settings_pages.editor_page import EditorPage
+
+                return EditorPage(self)
+            case "api":
+                from app.ui.settings_pages.api_page import ApiPage
+
+                return ApiPage(self)
+            case "tools":
+                from app.ui.settings_pages.tools_page import ToolsPage
+
+                return ToolsPage(self._registry, self)
+            case "hotkeys":
+                from app.ui.settings_pages.hotkeys_page import HotkeysPage
+
+                return HotkeysPage(self._hotkey_mgr, self)
+            case "window":
+                from app.ui.settings_pages.window_page import WindowPage
+
+                return WindowPage(self)
+            case "selection":
+                from app.ui.settings_pages.selection_page import SelectionPage
+
+                return SelectionPage(self)
+            case "archived":
+                from app.ui.settings_pages.archived_page import ArchivedPage
+
+                return ArchivedPage(self._session_mgr, self._on_sessions_changed, self)
+            case "trash":
+                from app.ui.settings_pages.trash_page import TrashPage
+
+                return TrashPage(self._note_mgr, self._on_notes_changed, self)
+            case "trace":
+                from app.ui.settings_pages.trace_page import TracePage
+
+                return TracePage(self._trace_store, self._session_mgr, self)
+        raise ValueError(f"Unknown settings page: {page_id}")
+
+    @staticmethod
+    def _save_page(page: QWidget | None):
+        save = getattr(page, "save", None)
+        if callable(save):
+            save()
+
     def _on_nav_changed(self, index: int):
-        # 切换页面前保存当前页的设置
-        current_index = self._stack.currentIndex()
-        if current_index >= 0:
-            current_widget = self._stack.widget(current_index)
-            if hasattr(current_widget, 'save'):
-                current_widget.save()
-        self._stack.setCurrentIndex(index)
+        if index < 0:
+            return
+        self._save_page(self._stack.currentWidget())
+        page_id = self._PAGES[index][1]
+        if page_id not in self._pages:
+            page = self._create_page(page_id)
+            self._stack.addWidget(page)
+            self._pages[page_id] = page
+        self._stack.setCurrentWidget(self._pages[page_id])
+
+    def _save_pages(self):
+        for page_id in ("api", "selection", "hotkeys"):
+            self._save_page(self._pages.get(page_id))
 
     def accept(self):
-        self._api_page.save()
-        self._selection_page.save()
-        self._hotkeys_page.save()
+        self._save_pages()
         cfg.save()
         super().accept()
 
     def closeEvent(self, event):
-        self._api_page.save()
-        self._selection_page.save()
-        self._hotkeys_page.save()
+        self._save_pages()
         cfg.set(cfg.settingsWidth, self.width())
         cfg.set(cfg.settingsHeight, self.height())
         cfg.set(cfg.settingsPage, self._nav.currentRow())

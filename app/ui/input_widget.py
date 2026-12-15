@@ -1,5 +1,5 @@
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QKeyEvent, QTextCharFormat, QTextCursor
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QKeyEvent, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -16,6 +16,7 @@ from qfluentwidgets import (
     TransparentToolButton,
 )
 
+from app.config.config import cfg
 from app.ui.style import (
     get_text_color,
     get_accent_text_color,
@@ -48,6 +49,22 @@ class InputWidget(QWidget):
         self._draft_attachments: list = []
         self._has_draft_snapshot = False
         self._build()
+        self._apply_editor_font_size()
+        self._editor_font_timer = QTimer(self)
+        self._editor_font_timer.setSingleShot(True)
+        self._editor_font_timer.setInterval(120)
+        self._editor_font_timer.timeout.connect(self._apply_editor_font_size)
+        cfg.editorFontSize.valueChanged.connect(self._schedule_editor_font_update)
+
+    def _schedule_editor_font_update(self, _size: int) -> None:
+        self._editor_font_timer.start()
+
+    def _apply_editor_font_size(self) -> None:
+        size = cfg.get(cfg.editorFontSize)
+        if self._edit.font().pixelSize() != size:
+            font = QFont()
+            font.setPixelSize(size)
+            self._edit.setFont(font)
 
     def _build(self):
         self._root = QVBoxLayout(self)
