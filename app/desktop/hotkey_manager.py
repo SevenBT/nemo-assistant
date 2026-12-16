@@ -4,8 +4,11 @@
 使用 keyboard 库注册系统级热键，回调通过 PyQt6 信号自动
 从 keyboard hook 线程 marshal 回 Qt 主线程。
 """
+import ctypes
 import logging
+import sys
 import time
+from collections.abc import Callable
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
@@ -17,7 +20,55 @@ try:
 except ImportError:
     _KB_OK = False
 
-from app.desktop.hotkey_actions import DEFAULT_HOTKEYS, get_hotkey_actions, normalize_combo, read_hotkeys
+from app.desktop.hotkey_actions import get_hotkey_actions, normalize_combo, read_hotkeys
+
+_get_async_key_state = ctypes.windll.user32.GetAsyncKeyState if sys.platform == "win32" else None
+_map_virtual_key = ctypes.windll.user32.MapVirtualKeyW if sys.platform == "win32" else None
+_MAPVK_VSC_TO_VK_EX = 3
+_USE_DIRECT_HOTKEY_HOOK = sys.platform == "win32" and _get_async_key_state is not None
+_MODIFIER_VKS = {
+    "ctrl": (0x11,),     # VK_CONTROL
+    "alt": (0x12,),      # VK_MENU
+    "shift": (0x10,),    # VK_SHIFT
+    "win": (0x5B, 0x5C),  # VK_LWIN, VK_RWIN
+}
+
+
+def _physical_modifiers() -> set[str] | None:
+    """Return modifiers physically held on Windows, or None if unavailable."""
+    if _get_async_key_state is None:
+        return None
+
+    try:
+        return {
+            name
+            for name, virtual_keys in _MODIFIER_VKS.items()
+            if any(_get_async_key_state(vk) & 0x8000 for vk in virtual_keys)
+        }
+    except Exception:
+        logger.debug("Could not read physical modifier state", exc_info=True)
+        return None
+
+
+def _main_key_virtual_keys(key: str) -> tuple[int, ...]:
+    """Map a keyboard-library key name to Windows virtual-key candidates."""
+    if _map_virtual_key is None or not _KB_OK:
+        return ()
+
+    try:
+        scan_codes = _kb.key_to_scan_codes(key, error_if_missing=False)
+        return tuple(
+            sorted(
+                {
+                    virtual_key
+                    for scan_code in scan_codes
+                    if (virtual_key := _map_virtual_key(scan_code, _MAPVK_VSC_TO_VK_EX))
+                }
+            )
+        )
+    except Exception:
+        logger.debug("Could not map shortcut key %s to a Windows key", key, exc_info=True)
+        return ()
 
 
 class HotkeyManager(QObject):
@@ -45,6 +96,12 @@ class HotkeyManager(QObject):
         # 最近一次 _register_all 中注册失败的 action 列表（供 UI 反馈）。
         self.failed_actions: list[str] = []
         self._handles = []
+        self._direct_hook = None
+        self._direct_bindings: list[
+            tuple[str, frozenset[int], frozenset[str], Callable[[], None]]
+        ] = []
+        self._main_keys_by_scan: dict[int, set[str]] = {}
+        self._main_key_virtual_keys: dict[str, tuple[int, ...]] = {}
         self._release_handles = {}
         self._held_keys: set[str] = set()
         self._running = False
@@ -86,7 +143,11 @@ class HotkeyManager(QObject):
             self.reload()
 
     def _resume_when_released(self):
-        if _KB_OK:
+        modifiers = _physical_modifiers()
+        if modifiers is not None:
+            if modifiers:
+                return
+        elif _KB_OK:
             try:
                 if any(_kb.is_pressed(key) for key in ("ctrl", "alt", "shift", "win")):
                     return
@@ -122,6 +183,8 @@ class HotkeyManager(QObject):
                 logger.debug("Failed to unregister key release listener", exc_info=True)
         self._release_handles.clear()
         self._held_keys.clear()
+        self._main_keys_by_scan.clear()
+        self._main_key_virtual_keys.clear()
 
     # ------------------------------------------------------------------ 内部实现
     def _unhook(self):
@@ -132,6 +195,13 @@ class HotkeyManager(QObject):
             except Exception:
                 logger.debug("Failed to unregister owned hotkey", exc_info=True)
         self._handles.clear()
+        if self._direct_hook is not None:
+            try:
+                _kb.unhook(self._direct_hook)
+            except Exception:
+                logger.debug("Failed to unregister direct keyboard hook", exc_info=True)
+            self._direct_hook = None
+        self._direct_bindings.clear()
 
     def _register_all(self):
         hotkeys = read_hotkeys()
@@ -149,6 +219,40 @@ class HotkeyManager(QObject):
                 self.failed_actions.append(action.id)
             else:
                 registered.add(combo)
+
+    def _refresh_held_keys(self):
+        """Discard keys whose release event was lost while keyboard replayed input."""
+        if _get_async_key_state is None:
+            return
+        for key in tuple(self._held_keys):
+            virtual_keys = self._main_key_virtual_keys.get(key, ())
+            try:
+                if virtual_keys and not any(
+                    _get_async_key_state(vk) & 0x8000 for vk in virtual_keys
+                ):
+                    self._held_keys.discard(key)
+            except Exception:
+                logger.debug("Could not refresh held key state", exc_info=True)
+
+    def _on_direct_key_event(self, event) -> bool:
+        """Match Windows hotkeys before keyboard queues and processes the event."""
+        self._refresh_held_keys()
+        scan_code = event.scan_code
+        if event.event_type == "up":
+            for key in self._main_keys_by_scan.get(scan_code, ()):
+                self._held_keys.discard(key)
+            return True
+        if event.event_type != "down":
+            return True
+
+        for key, scan_codes, expected_modifiers, callback in self._direct_bindings:
+            if scan_code not in scan_codes or key in self._held_keys:
+                continue
+            if _physical_modifiers() != expected_modifiers:
+                continue
+            self._held_keys.add(key)
+            callback()
+        return True
 
     def _dispatch(self, action: str, generation: int):
         if (generation != self._generation or not self._running or self._suspended
@@ -168,8 +272,30 @@ class HotkeyManager(QObject):
         try:
             # keyboard uses commas to separate sequences; the comma key needs
             # its named form, whereas Qt/config use the literal character.
-            backend_combo = "+".join("comma" if part == "," else part for part in combo.split("+"))
+            parts = combo.split("+")
+            backend_combo = "+".join("comma" if part == "," else part for part in parts)
+            expected_modifiers = {part for part in parts if part in _MODIFIER_VKS}
             key = backend_combo.split("+")[-1]
+            main_key_virtual_keys = _main_key_virtual_keys(key)
+
+            if _USE_DIRECT_HOTKEY_HOOK:
+                scan_codes = frozenset(
+                    _kb.key_to_scan_codes(key, error_if_missing=False)
+                )
+                if not scan_codes:
+                    raise ValueError(f"No scan codes found for key {key!r}")
+                if self._direct_hook is None:
+                    self._direct_hook = _kb.hook(
+                        self._on_direct_key_event, suppress=True
+                    )
+                self._direct_bindings.append(
+                    (key, scan_codes, frozenset(expected_modifiers), callback)
+                )
+                self._main_key_virtual_keys[key] = main_key_virtual_keys
+                for scan in scan_codes:
+                    self._main_keys_by_scan.setdefault(scan, set()).add(key)
+                return True
+
             if key not in self._release_handles:
                 # Keep release listeners and held state across reloads: pause
                 # toggles re-register hotkeys while their keys are still down.
@@ -178,9 +304,10 @@ class HotkeyManager(QObject):
                 )
 
             def once_per_press():
-                if key not in self._held_keys:
-                    self._held_keys.add(key)
-                    callback()
+                if key in self._held_keys:
+                    return
+                self._held_keys.add(key)
+                callback()
 
             # keyboard 0.13.5 can silently skip release-triggered callbacks on
             # Windows. Trigger on key-down so registered global hotkeys fire.

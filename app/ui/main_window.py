@@ -3,15 +3,14 @@ Main floating window.
 
 Layout:
   ┌─ TitleBar ───────────────────────────────────────────────────┐
-  │ [≡] Nemo Assistant ── [聊天] [笔记] [工坊] ── [截图] [─] [□] [✕]  │
+  │ [≡] Nemo Assistant ── [聊天] [笔记] ── [截图] [─] [□] [✕]  │
   ├──────────────────────────────────────────────────────────────┤
   │ FluentWindow stackedWidget                                   │
   │  page 0: SessionPanel | ChatWidget + InputWidget             │
   │  page 1: NotesPanel                                          │
-  │  page 2: ToolboxPanel                                        │
   └──────────────────────────────────────────────────────────────┘
 
-主浮窗。无边框透明窗口，三页（聊天 / 笔记 / 工坊）通过 stackedWidget 切换。
+主浮窗。无边框透明窗口，两页（聊天 / 笔记）通过 stackedWidget 切换。
 """
 import threading
 from pathlib import Path
@@ -27,7 +26,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from app.config.config import cfg, USER_TOOLS_DIR
+from app.config.config import cfg
 from app.i18n import t
 from app.conversation.conversation_prompt_builder import ConversationPromptBuilder
 from app.llm.llm_gateway import LLMGateway
@@ -38,7 +37,7 @@ from app.storage.session_manager import SessionManager
 from app.observability.trace_store import TraceStore
 from app.models.session import SOURCE_MANUAL
 from app.tools.context import ToolContext, ToolEvents
-from app.tools.loader import load_builtin_tools, load_user_script_tools
+from app.tools.loader import load_builtin_tools
 from app.tools.registry import DEFAULT_OFF_TOOLS, ToolRegistry
 from app.ui.chat_session_controller import ChatSessionController
 from app.ui.chat_widget import ChatWidget
@@ -51,7 +50,6 @@ from app.ui.resize_filter import ResizeFilter
 from app.ui.screenshot_controller import ScreenshotController
 from app.ui.selection_controller import SelectionController
 from app.desktop.selection_monitor import SelectionMonitor
-from app.ui.toolbox_panel import ToolboxPanel
 from app.ui.session_panel import SessionPanel
 from app.ui.settings_window import SettingsWindow
 from app.ui.sticky_note_controller import StickyNoteController
@@ -194,7 +192,7 @@ class MainWindow(FluentWindow):
     # ──────────────────────────────────────────── window setup
     # ──────────────────────────────────────────── window setup
     def _init_tools(self):
-        """初始化工具系统：自动发现内置工具 + 加载用户脚本工具。"""
+        """初始化并加载内置工具。"""
         # workspace：用户配置 > 默认 ~/Documents
         ws_str = cfg.get(cfg.toolWorkspace)
         workspace = Path(ws_str) if ws_str else Path.home() / "Documents"
@@ -216,16 +214,15 @@ class MainWindow(FluentWindow):
             extra={"memory_mgr": self._memory_mgr},
         )
         load_builtin_tools(ctx, self._registry)
-        load_user_script_tools(USER_TOOLS_DIR, self._registry)
         # 全新用户首次启动：把高风险/有成本工具播种为默认关闭（只播一次，
-        # 之后尊重用户在能力面板的选择）。必须在 apply_saved_states 之前，
+        # 之后尊重用户在设置页的选择）。必须在 apply_saved_states 之前，
         # 让播种的默认值一并生效。
         states = cfg.get(cfg.toolStates)
         if not cfg.get(cfg.toolDefaultsSeeded):
             states = self._registry.seed_default_off(DEFAULT_OFF_TOOLS, states)
             cfg.set(cfg.toolStates, states)
             cfg.set(cfg.toolDefaultsSeeded, True)
-        # 应用持久化的工具开关状态（启动即生效，不必等打开能力面板）
+        # 应用持久化的工具开关状态，使设置中的选择在首次请求前生效。
         self._registry.apply_saved_states(states)
 
     def _init_memory(self):
@@ -447,22 +444,16 @@ class MainWindow(FluentWindow):
         self._notes_panel.setObjectName("notesInterface")
         self._notes_panel.note_updated.connect(self._on_note_updated)
 
-        # ── page 2: toolbox panel ─────────────────────────────────────
-        self._toolbox_panel = ToolboxPanel(self._registry)
-        self._toolbox_panel.setObjectName("toolboxInterface")
-
         # 注册页面到 FluentWindow（switchTo 需要）
         self.addSubInterface(chat_page, FluentIcon.CHAT, t("nav.chat"))
         self.addSubInterface(self._notes_panel, FluentIcon.EDIT, t("nav.notes"))
-        self.addSubInterface(self._toolbox_panel, FluentIcon.DEVELOPER_TOOLS, t("nav.workshop"))
 
         # 保存页面引用供 _switch_view 使用
-        self._pages = [chat_page, self._notes_panel, self._toolbox_panel]
+        self._pages = [chat_page, self._notes_panel]
 
         # 连接标题栏搜索框到各面板的过滤器
         self._title_bar.session_search_changed.connect(self._session_panel.apply_search)
         self._title_bar.notes_search_changed.connect(self._notes_panel.apply_search)
-        self._title_bar.workshop_search_changed.connect(self._toolbox_panel.apply_search)
 
         self.setMinimumSize(320, 420)
         self.setMouseTracking(True)

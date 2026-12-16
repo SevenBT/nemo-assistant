@@ -21,4 +21,4 @@ shipped behavior — check each document's header.
 | [agent-loop-refactor](agent-loop-refactor.md) | Pi-inspired loop, lifecycle, request context and execution policy separation — R1–R4 implemented |
 | [local-rag-plan](local-rag-plan.md) | Local knowledge base (RAG) plan — design draft, not yet implemented |
 | [current-codebase-improvement-plan](current-codebase-improvement-plan.md) | Current codebase improvement plan — review draft, no implementation yet |
-| [workshop-advanced-generation-design](workshop-advanced-generation-design.md) | Workshop advanced generation design — only Phase 1 implemented |
+| [workshop-advanced-generation-design](workshop-advanced-generation-design.md) | Deprecated historical design — Workshop and generated tools removed |

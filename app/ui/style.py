@@ -1122,18 +1122,14 @@ QLabel[themeTextRole="warning"] {{ color: {theme_text_color('warning', theme)}; 
    ═══════════════════════════════════════════════════════════════════ */
 #chatInterface,
 #notesInterface,
-#toolboxInterface,
 #chatArea,
 #noteEditorPanel,
-#toolDetailPanel,
 #sessionPanel,
-#noteListPanel,
-#toolListPanel {{
+#noteListPanel {{
     background: {surface};
 }}
 #sessionList,
-#noteList,
-#toolList {{
+#noteList {{
     background: transparent;
 }}
 
@@ -1340,14 +1336,6 @@ QSplitter::handle:hover {{ background: {accent}; }}
     background: {theme["scrollbar"]}; border-radius: 2px;
 }}
 '''}
-
-/* ═══════════════════════════════════════════════════════════════════
-   Toolbox Panel
-   ═══════════════════════════════════════════════════════════════════ */
-#toolListPanel {{
-    border-right: 1px solid {theme["border"]};
-    border-radius: 10px 0 0 10px;
-}}
 
 /* Markdown editor — transparent bg, thin hover-only scrollbar at right edge */
 #noteMarkdownEditor {{

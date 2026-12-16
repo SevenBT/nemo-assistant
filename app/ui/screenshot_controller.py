@@ -80,6 +80,14 @@ class ScreenshotController(QObject):
         overlay.closed.connect(lambda: self._on_overlay_closed(overlay))
         self._overlay.show()
         self._overlay.activateWindow()
+        QTimer.singleShot(0, lambda current=overlay: self._activate_overlay(current))
+
+    def _activate_overlay(self, overlay: ScreenshotOverlay):
+        """Retry activation after Qt has delivered the initial show event."""
+        if overlay is self._overlay and overlay.isVisible() and not overlay.isActiveWindow():
+            overlay.raise_()
+            overlay.activateWindow()
+            overlay.setFocus()
 
     def _on_overlay_closed(self, overlay):
         if self._overlay is overlay:

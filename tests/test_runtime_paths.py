@@ -17,7 +17,6 @@ def test_source_paths_still_use_project_root(monkeypatch):
     assert paths["BASE_DIR"] == paths["BUNDLE_DIR"] == root
     assert paths["CONFIG_DIR"] == root / "config"
     assert paths["SESSIONS_DIR"] == root / "data" / "sessions"
-    assert paths["USER_TOOLS_DIR"] == root / "data" / "user_tools"
     assert paths["ASSETS_DIR"] == root / "assets"
 
 
@@ -40,7 +39,6 @@ def test_frozen_paths_separate_writable_data_from_resources_without_io(
     assert paths["BUNDLE_DIR"] == bundle_dir
     assert paths["CONFIG_DIR"] == executable_dir / "config"
     assert paths["SESSIONS_DIR"] == executable_dir / "data" / "sessions"
-    assert paths["TOOL_BUILDS_DIR"] == executable_dir / "data" / "tool_builds"
     assert paths["ASSETS_DIR"] == bundle_dir / "assets"
     assert paths["TOOLS_DIR"] == bundle_dir / "tools"
     assert list(tmp_path.iterdir()) == []

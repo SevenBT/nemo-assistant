@@ -1711,6 +1711,9 @@ class ScreenshotOverlay(QWidget):
     # ── Keyboard ───────────────────────────────────────────────────────
 
     def keyPressEvent(self, event: QKeyEvent):
+        if event.isAutoRepeat():
+            return
+
         modifiers = event.modifiers()
         if (
             self._state == "OCR_SELECT"
@@ -1722,12 +1725,14 @@ class ScreenshotOverlay(QWidget):
                 QApplication.clipboard().setText(text)
             return
 
-        if modifiers & Qt.KeyboardModifier.ControlModifier:
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        ctrl_shift = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+        if modifiers == ctrl_shift and event.key() == Qt.Key.Key_Z:
+            self._redo_annotation()
+            return
+        if modifiers == ctrl:
             if event.key() == Qt.Key.Key_Z:
-                if modifiers & Qt.KeyboardModifier.ShiftModifier:
-                    self._redo_annotation()
-                else:
-                    self._undo_annotation()
+                self._undo_annotation()
                 return
             if event.key() == Qt.Key.Key_Y:
                 self._redo_annotation()
@@ -1745,7 +1750,7 @@ class ScreenshotOverlay(QWidget):
         if (
             self._state == "SELECTED"
             and self._toolbar is not None
-            and not (modifiers & Qt.KeyboardModifier.ControlModifier)
+            and modifiers == Qt.KeyboardModifier.NoModifier
             and event.key() in tool_shortcuts
         ):
             self._on_tool_clicked(tool_shortcuts[event.key()])

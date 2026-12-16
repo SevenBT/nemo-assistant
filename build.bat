@@ -40,6 +40,6 @@ if errorlevel 1 ( echo [错误] PyInstaller 打包失败 & pause & exit /b 1 )
 echo.
 echo ============================================================
 echo  构建完成！单文件可执行程序：dist\Nemo Assistant.exe
-echo  内置 tools/assets 已打包进 exe；用户自定义工具存于 data\user_tools
+echo  内置 tools/assets 已打包进 exe
 echo ============================================================
 pause

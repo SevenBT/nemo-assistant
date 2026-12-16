@@ -140,12 +140,12 @@ class ChatSessionControllerTest(unittest.TestCase):
         self.assertEqual(sid, "reading1")
         self.assertEqual(self.sessions.created.title, reading_session_title())
 
-    def test_external_chat_entries_leave_notes_and_toolbox_before_focusing(self):
+    def test_external_chat_entries_leave_notes_before_focusing(self):
         from app.ui.main_window import MainWindow
         from app.ui.vision_actions import get_vision_action
 
         stack = QStackedWidget()
-        pages = [QWidget() for _ in range(3)]
+        pages = [QWidget() for _ in range(2)]
         for page in pages:
             stack.addWidget(page)
         title_bar = Mock()
@@ -160,7 +160,7 @@ class ChatSessionControllerTest(unittest.TestCase):
         attachments = [object()]
         action = get_vision_action("ask")
 
-        for previous_page in (1, 2):
+        for previous_page in range(1, len(pages)):
             for entry in ("continue", "new", "vision", "text"):
                 with self.subTest(previous_page=previous_page, entry=entry):
                     stack.setCurrentIndex(previous_page)

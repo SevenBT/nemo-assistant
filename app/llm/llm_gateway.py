@@ -333,7 +333,7 @@ class LLMGateway:
         """对外暴露的流式接口，返回 AgentLoop 已兼容的事件字典。
 
         trace_id 由 AgentLoop 在 turn 开始时生成并贯穿；缺省时网关自生成一个，
-        保证非 AgentLoop 调用方（consolidator/dream/tool_generator/result_bubble）
+        保证非 AgentLoop 调用方（consolidator/dream/result_bubble）
         无需改动也能正常工作。seq 标记同一 turn 内第几次 LLM 往返。
         """
         try:

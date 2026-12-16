@@ -1,15 +1,14 @@
-"""工具设置页 — 搜索引擎、API Key、保存目录
-
-工具的启用/禁用已统一到「能力管理器」(工坊面板),此处只保留配置类设置。
-"""
+"""工具设置页 — 工具开关、搜索引擎、API Key、保存目录。"""
 
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
@@ -23,6 +22,7 @@ from app.config.config import (
     set_search_api_key,
 )
 from app.i18n import t
+from app.tools.registry import HIGH_RISK_TOOLS
 
 # (data, i18n key)；label/说明文字在运行时按当前语言取，避免在 init_language 之前定型
 _SEARCH_PROVIDERS = [
@@ -56,6 +56,8 @@ class ToolsPage(QScrollArea):
         container = QWidget()
         layout = QVBoxLayout(container)
         layout.setContentsMargins(16, 16, 16, 16)
+
+        self._build_tool_switches(layout)
 
         # Search provider
         form = QFormLayout()
@@ -96,6 +98,70 @@ class ToolsPage(QScrollArea):
 
         layout.addStretch()
         self.setWidget(container)
+
+    def _build_tool_switches(self, layout: QVBoxLayout) -> None:
+        """Build switches for the registered built-in tools.
+
+        Tool state is intentionally persisted as soon as the user changes a
+        switch.  This matches the startup path, which applies ``cfg.toolStates``
+        before the first chat request.
+        """
+        if self._registry is None:
+            return
+
+        title = QLabel(t("settings.tools.capabilities"))
+        title.setObjectName("settingsToolsHeading")
+        layout.addWidget(title)
+        hint = QLabel(t("settings.tools.capabilitiesHint"))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        states = dict(cfg.get(cfg.toolStates))
+        self._tool_switches: dict[str, QCheckBox] = {}
+        for tool in sorted(self._registry.get_all(), key=lambda item: item.name):
+            row = QWidget()
+            row_layout = QVBoxLayout(row)
+            row_layout.setContentsMargins(0, 6, 0, 6)
+            row_layout.setSpacing(2)
+
+            check = QCheckBox(tool.name, row)
+            check.setChecked(bool(states.get(tool.name, tool.enabled)))
+            reason = tool.unavailable_reason
+            if reason:
+                check.setEnabled(False)
+                check.setToolTip(reason)
+            else:
+                check.clicked.connect(
+                    lambda checked, name=tool.name: self._on_tool_toggled(name, checked)
+                )
+            self._tool_switches[tool.name] = check
+            row_layout.addWidget(check)
+
+            description = QLabel(tool.description, row)
+            description.setWordWrap(True)
+            row_layout.addWidget(description)
+
+            if tool.name in HIGH_RISK_TOOLS:
+                risk = QLabel(t("settings.tools.highRisk"), row)
+                risk.setWordWrap(True)
+                row_layout.addWidget(risk)
+
+            if reason:
+                unavailable = QLabel(reason, row)
+                unavailable.setWordWrap(True)
+                row_layout.addWidget(unavailable)
+
+            layout.addWidget(row)
+
+        layout.addSpacing(12)
+
+    def _on_tool_toggled(self, name: str, enabled: bool) -> None:
+        tool = self._registry.get(name) if self._registry is not None else None
+        if tool is not None:
+            tool.enabled = enabled
+        states = dict(cfg.get(cfg.toolStates))
+        states[name] = enabled
+        cfg.set(cfg.toolStates, states)
 
     def _on_provider_changed(self, index: int):
         provider = self._search_provider.itemData(index)

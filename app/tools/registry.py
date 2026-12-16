@@ -50,8 +50,8 @@ from app.i18n import t
 logger = logging.getLogger(__name__)
 
 # 高风险内置工具：有副作用或安全影响（执行命令、运行代码、写文件）。
-# 所有内置工具现均可在能力面板中开关；此集合仅用于在工具详情页额外标注
-# "高风险"警示标签，提醒用户开启前留意副作用，不再作为开关的准入闸门。
+# 所有内置工具均可在设置中开关；此集合用于显示高风险提示，提醒用户
+# 开启前留意副作用，不再作为开关的准入闸门。
 HIGH_RISK_TOOLS = frozenset({"exec", "run_python", "save_file"})
 
 # 对全新用户默认关闭的工具（一次性播种，见 ToolRegistry.seed_default_off）：
@@ -255,7 +255,7 @@ class ToolRegistry:
 
         借鉴 nanobot 的保守策略：重试不是所有工具的默认行为，而是同时要求
         错误类型可重试、结果未禁止重试、工具声明 retry_safe。内置只读工具默认
-        retry_safe=True；用户脚本工具默认 False，需 manifest 显式声明。
+        retry_safe=True。
         """
         last_result: dict[str, Any] | None = None
 

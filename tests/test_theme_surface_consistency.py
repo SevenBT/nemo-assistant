@@ -1,32 +1,23 @@
 import re
 
 import pytest
-from PyQt6.QtWidgets import QApplication, QWidget
+from PyQt6.QtWidgets import QApplication
 
 from app.ui.style import THEMES, _build_custom_qss
-from app.ui.toolbox_panel import ToolboxPanel
 
 
 _app = QApplication.instance() or QApplication([])
 
 
-class _EmptyRegistry:
-    def get_all(self) -> list:
-        return []
-
-
 CANVAS_SELECTORS = (
     "#chatInterface",
     "#notesInterface",
-    "#toolboxInterface",
     "#chatArea",
     "#noteEditorPanel",
-    "#toolDetailPanel",
     "#sessionPanel",
     "#noteListPanel",
-    "#toolListPanel",
 )
-LIST_SELECTORS = ("#sessionList", "#noteList", "#toolList")
+LIST_SELECTORS = ("#sessionList", "#noteList")
 
 
 def _background_for(qss: str, selector: str) -> str | None:
@@ -60,9 +51,3 @@ def test_primary_tab_lists_inherit_their_canvas_color(theme: dict) -> None:
         selector: _background_for(qss, selector)
         for selector in LIST_SELECTORS
     } == {selector: "transparent" for selector in LIST_SELECTORS}
-
-
-def test_tool_detail_panel_is_bound_to_canvas_selector() -> None:
-    panel = ToolboxPanel(_EmptyRegistry())
-
-    assert panel.findChild(QWidget, "toolDetailPanel") is not None
