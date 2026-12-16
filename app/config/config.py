@@ -30,8 +30,7 @@ from qfluentwidgets import (
 # ── Path constants ────────────────────────────────────────────────────
 
 from app.config.runtime_paths import (BASE_DIR, BUNDLE_DIR, CONFIG_DIR, DATA_DIR, SESSIONS_DIR,
-    NOTES_DIR, NOTES_IMAGES_DIR, TRASH_DIR, SCREENSHOTS_DIR, TOOLS_DIR, ASSETS_DIR,
-    USER_TOOLS_DIR, TOOL_RUNTIME_DIR, TOOL_SITE_PACKAGES, TOOL_BUILDS_DIR)
+    NOTES_DIR, NOTES_IMAGES_DIR, TRASH_DIR, SCREENSHOTS_DIR, TOOLS_DIR, ASSETS_DIR)
 
 # ── Model metadata ────────────────────────────────────────────────────
 
@@ -316,8 +315,7 @@ def set_litellm_provider_api_key(provider: str, key: str) -> None:
 def _ensure_dirs() -> None:
     for d in [
         CONFIG_DIR, DATA_DIR, SESSIONS_DIR, NOTES_DIR, NOTES_IMAGES_DIR,
-        TRASH_DIR, USER_TOOLS_DIR, TOOL_RUNTIME_DIR,
-        TOOL_SITE_PACKAGES, TOOL_BUILDS_DIR, SCREENSHOTS_DIR,
+        TRASH_DIR, SCREENSHOTS_DIR,
     ]:
         d.mkdir(parents=True, exist_ok=True)
 

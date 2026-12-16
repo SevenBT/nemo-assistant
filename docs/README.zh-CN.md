@@ -78,24 +78,9 @@
   <img src="../assets/screenshots/notes-and-stickies.png" alt="笔记与便签" width="860">
 </p>
 
-### 🧰 工具工坊
+### 🧰 内置工具
 
-内置工具统一展示、启用和管理；也可以加入自己的 Python 工具脚本，让 AI 在对话中按需调用。
-
-当前内置工具覆盖：
-
-- 网页搜索与网页抓取
-- 文件读取、保存、目录遍历
-- Python 代码执行
-- 笔记、记忆、提醒和定时任务
-- 多模型并行咨询
-- 剪贴板读写
-
-<p align="center">
-  <img src="../assets/screenshots/tools.png" alt="工具工坊" width="860">
-</p>
-
-对话中，助手可以总结自己可用的工具，并调用它们来完成你的需求。
+Nemo 会在对话中调用内置工具，支持网页搜索与抓取、文件操作、Python 执行、笔记、记忆、提醒、定时任务、多模型咨询和剪贴板访问。可在 **设置 → 工具** 中管理工具开关。
 
 <p align="center">
   <img src="../assets/screenshots/toke.png" alt="对话中的能力概览" width="860">
@@ -187,7 +172,7 @@ Nemo Assistant 按职责组织应用代码：桌面工具拥有独立实现，Ag
 main.py                  入口：依赖检查 → 崩溃日志 → 启动 Qt
 │
 ├── app/ui/              UI 层（特色功能都有独立控制器）
-│   ├── main_window          无边框浮窗主窗口（聊天 / 笔记 / 工坊）
+│   ├── main_window          无边框浮窗主窗口（聊天 / 笔记）
 │   ├── selection_controller 划词捕获 + 浮标
 │   ├── screenshot_*         截图 overlay / OCR / 贴图
 │   ├── sticky_note_*        桌面便签
@@ -202,11 +187,8 @@ main.py                  入口：依赖检查 → 崩溃日志 → 启动 Qt
 ├── app/content/         文件解析、OCR 与 Markdown Wiki 链接
 ├── app/storage/         笔记、记忆、会话的 SQLite / JSON 存储
 ├── app/observability/   运行记录与本地诊断导出
-├── app/tooling/         工具生成、构建验证、安装与依赖管理
-│
 ├── app/tools/           工具系统
 │   ├── registry             注册 / 发现 / 执行 / 错误分类与重试
-│   ├── script_adapter       动态加载用户自定义 Python 工具
 │   └── *.py                 内置工具（搜索、抓取、文件、命令、笔记、记忆等）
 │
 └── app/models/          数据模型（Message / Session / Note / Memory）
@@ -225,11 +207,7 @@ prepare → stream → execute → feedback → finalize
 
 ### 工具系统
 
-所有工具继承 `BuiltinTool`，声明 `name / description / parameters / execute`，由 `ToolRegistry` 统一管理，并导出为 OpenAI Functions 格式。工具来源包括：
-
-1. **内置工具**：随应用分发
-2. **用户脚本**：在工具目录放入 `tool.py` 后动态加载
-3. **AI 生成**：描述需求，让模型辅助生成工具代码
+内置工具继承 `BuiltinTool`，声明 `name / description / parameters / execute`，由 `ToolRegistry` 统一管理，并导出为 OpenAI Functions 格式。工具随应用分发，可在 **设置 → 工具** 中管理启用状态。
 
 ---
 

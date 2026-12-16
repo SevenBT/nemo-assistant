@@ -1,3 +1,5 @@
+> **已废弃（2026-12-15）**：工坊和自定义/AI 生成工具功能已从应用移除。本文保留作为历史实施计划，步骤仅用于记录过去的实现过程，不适用于当前代码。
+
 # 工坊高级生成实施计划
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

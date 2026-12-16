@@ -6,15 +6,12 @@
      找到继承了 BuiltinTool 的非抽象类
   2. load_builtin_tools(): 对发现的工具类调用 create(ctx) 工厂方法，
      注册到 ToolRegistry
-  3. load_user_script_tools(): 扫描用户工具目录（data/user_tools/），
-     将 manifest.json + tool.py 包装为 ScriptToolAdapter 并注册
-
 新增内置工具的流程：
   在 app/tools/ 下创建 .py 文件 → 定义继承 BuiltinTool 的类 → 完成。
   loader 会自动发现并注册，无需修改任何其他文件。
 
 跳过的模块（_SKIP_MODULES）：
-  基础设施模块（base、schema、context、registry、loader、script_adapter）
+  基础设施模块（base、schema、context、registry、loader）
   不包含工具实现，扫描时跳过以避免误注册。
 """
 from __future__ import annotations
@@ -22,8 +19,6 @@ from __future__ import annotations
 import importlib
 import logging
 import pkgutil
-from pathlib import Path
-from typing import Any
 
 from app.tools.base import BuiltinTool
 from app.tools.context import ToolContext
@@ -34,7 +29,7 @@ logger = logging.getLogger(__name__)
 # 基础设施模块列表 — 这些模块不包含工具实现，扫描时跳过
 _SKIP_MODULES = frozenset({
     "base", "schema", "context", "registry", "loader",
-    "script_adapter", "__init__",
+    "__init__",
 })
 
 
@@ -112,56 +107,4 @@ def load_builtin_tools(ctx: ToolContext, registry: ToolRegistry) -> list[str]:
         except Exception:
             logger.exception("Failed to create tool: %s", tool_cls.__name__)
     logger.info("Loaded %d builtin tools: %s", len(registered), ", ".join(sorted(registered)))
-    return registered
-
-
-def load_user_script_tools(
-    user_tools_dir: Path,
-    registry: ToolRegistry,
-) -> list[str]:
-    """
-    扫描用户工具目录，注册外部脚本工具。
-
-    目录结构要求：
-      user_tools_dir/
-        ├── my_tool/
-        │   ├── manifest.json   ← 工具元数据（名称、描述、参数定义）
-        │   └── tool.py         ← 工具执行脚本（通过 subprocess 隔离运行）
-        └── another_tool/
-            ├── manifest.json
-            └── tool.py
-
-    Args:
-        user_tools_dir: 用户工具根目录（通常是 data/user_tools/）
-        registry: 工具注册中心
-
-    Returns:
-        成功注册的工具名称列表
-    """
-    from app.tools.script_adapter import ScriptToolAdapter
-
-    registered: list[str] = []
-    if not user_tools_dir.exists():
-        return registered
-
-    for tool_dir in user_tools_dir.iterdir():
-        if not tool_dir.is_dir():
-            continue
-        manifest_path = tool_dir / "manifest.json"
-        if not manifest_path.exists():
-            continue
-        try:
-            adapter = ScriptToolAdapter.from_manifest(manifest_path)
-            if registry.get(adapter.name) is not None:
-                logger.warning(
-                    "Skip user tool %s: name %s conflicts with an existing tool",
-                    tool_dir.name,
-                    adapter.name,
-                )
-                continue
-            registry.register(adapter)
-            registered.append(adapter.name)
-        except Exception:
-            logger.warning("Skip user tool: %s", tool_dir.name, exc_info=True)
-
     return registered

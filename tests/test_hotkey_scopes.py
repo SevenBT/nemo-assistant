@@ -40,8 +40,15 @@ class ShortcutConfig:
 class Keyboard:
     def __init__(self):
         self.bindings = {}
+        self.hooks = {}
         self.counter = 0
         self.release_callbacks = {}
+
+    def hook(self, callback, suppress=False):
+        assert suppress
+        self.counter += 1
+        self.hooks[self.counter] = callback
+        return self.counter
 
     def on_release_key(self, key, callback, suppress=False):
         assert not suppress
@@ -49,7 +56,10 @@ class Keyboard:
         return key
 
     def unhook(self, handle):
-        del self.release_callbacks[handle]
+        if handle in self.hooks:
+            del self.hooks[handle]
+        else:
+            del self.release_callbacks[handle]
 
     def release(self, key):
         self.release_callbacks[key](SimpleNamespace(event_type="up", name=key))
@@ -69,6 +79,15 @@ class Keyboard:
     def is_pressed(self, key):
         return False
 
+    @staticmethod
+    def key_to_scan_codes(key, error_if_missing=True):
+        codes = {"space": 57, "comma": 51, "slash": 53}
+        if key in codes:
+            return (codes[key],)
+        if len(key) == 1:
+            return (ord(key.upper()),)
+        return ()
+
 
 @pytest.fixture
 def shortcuts(qapp, monkeypatch):
@@ -76,6 +95,9 @@ def shortcuts(qapp, monkeypatch):
     keyboard = Keyboard()
     monkeypatch.setattr(manager_module, "_kb", keyboard)
     monkeypatch.setattr(manager_module, "_KB_OK", True)
+    monkeypatch.setattr(manager_module, "_USE_DIRECT_HOTKEY_HOOK", False)
+    monkeypatch.setattr(manager_module, "_physical_modifiers", lambda: None)
+    monkeypatch.setattr(manager_module, "_main_key_virtual_keys", lambda _: ())
     monkeypatch.setattr(manager_module, "read_hotkeys", lambda: read_hotkeys(config))
     monkeypatch.setattr(manager_module, "get_hotkey_actions", lambda: get_hotkey_actions(config))
     manager = manager_module.HotkeyManager()
@@ -177,6 +199,110 @@ def test_settings_shortcut_uses_keyboard_comma_name(shortcuts):
     assert "ctrl+alt+comma" in keyboard.combos()
 
 
+def test_window_shortcut_ignores_stale_alt_state(shortcuts, monkeypatch):
+    _, manager, keyboard = shortcuts
+    pressed_modifiers = {"ctrl"}
+    pressed_keys = set()
+    monkeypatch.setattr(manager_module, "_USE_DIRECT_HOTKEY_HOOK", True)
+    monkeypatch.setattr(manager_module, "_physical_modifiers", lambda: set(pressed_modifiers))
+    monkeypatch.setattr(manager_module, "_main_key_virtual_keys", lambda _: (0x20,))
+    monkeypatch.setattr(manager_module, "_get_async_key_state",
+                        lambda key: 0x8000 if key == 0x20 and "space" in pressed_keys else 0)
+    received = Mock()
+    manager.toggle_window_triggered.connect(received)
+    manager.start()
+
+    # Ctrl+Space must not match the default Ctrl+Alt+Space binding.
+    pressed_keys.add("space")
+    next(iter(keyboard.hooks.values()))(SimpleNamespace(event_type="down", scan_code=57))
+    received.assert_not_called()
+
+    pressed_keys.clear()
+    next(iter(keyboard.hooks.values()))(SimpleNamespace(event_type="up", scan_code=57))
+    pressed_modifiers.add("alt")
+    pressed_keys.add("space")
+    next(iter(keyboard.hooks.values()))(SimpleNamespace(event_type="down", scan_code=57))
+    received.assert_called_once_with()
+
+
+def test_explicit_ctrl_space_binding_can_still_show_the_window(shortcuts, monkeypatch):
+    config, manager, keyboard = shortcuts
+    write_hotkeys({"toggle_window": "ctrl+space"}, config)
+    pressed_modifiers = {"ctrl"}
+    pressed_keys = {"space"}
+    monkeypatch.setattr(manager_module, "_USE_DIRECT_HOTKEY_HOOK", True)
+    monkeypatch.setattr(manager_module, "_physical_modifiers", lambda: set(pressed_modifiers))
+    monkeypatch.setattr(manager_module, "_main_key_virtual_keys", lambda _: (0x20,))
+    monkeypatch.setattr(manager_module, "_get_async_key_state",
+                        lambda key: 0x8000 if key == 0x20 and "space" in pressed_keys else 0)
+    received = Mock()
+    manager.toggle_window_triggered.connect(received)
+    manager.start()
+
+    next(iter(keyboard.hooks.values()))(SimpleNamespace(event_type="down", scan_code=57))
+
+    received.assert_called_once_with()
+
+
+def test_global_shortcut_ignores_stale_main_key(shortcuts, monkeypatch):
+    _, manager, keyboard = shortcuts
+    pressed_modifiers = {"ctrl", "alt"}
+    pressed_keys = set()
+    monkeypatch.setattr(manager_module, "_USE_DIRECT_HOTKEY_HOOK", True)
+    monkeypatch.setattr(manager_module, "_physical_modifiers", lambda: set(pressed_modifiers))
+    monkeypatch.setattr(manager_module, "_main_key_virtual_keys", lambda _: (0x20,))
+    monkeypatch.setattr(manager_module, "_get_async_key_state",
+                        lambda key: 0x8000 if key == 0x20 and "space" in pressed_keys else 0)
+    received = Mock()
+    manager.toggle_window_triggered.connect(received)
+    manager.start()
+
+    # The modifier chord alone cannot trigger a shortcut whose main key is Space.
+    next(iter(keyboard.hooks.values()))(SimpleNamespace(event_type="down", scan_code=29))
+
+    received.assert_not_called()
+
+    pressed_keys.add("space")
+    next(iter(keyboard.hooks.values()))(SimpleNamespace(event_type="down", scan_code=57))
+    received.assert_called_once_with()
+
+
+def test_windows_hotkey_is_accepted_before_modifiers_are_released(shortcuts, monkeypatch):
+    _, manager, keyboard = shortcuts
+    pressed_modifiers = {"ctrl", "alt"}
+    pressed_keys = set()
+    monkeypatch.setattr(manager_module, "_USE_DIRECT_HOTKEY_HOOK", True)
+    monkeypatch.setattr(manager_module, "_physical_modifiers", lambda: set(pressed_modifiers))
+    monkeypatch.setattr(manager_module, "_main_key_virtual_keys", lambda _: (0x20,))
+    monkeypatch.setattr(manager_module, "_get_async_key_state",
+                        lambda key: 0x8000 if key == 0x20 and "space" in pressed_keys else 0)
+    received = Mock()
+    manager.toggle_window_triggered.connect(received)
+    manager.start()
+
+    hook = next(iter(keyboard.hooks.values()))
+    pressed_keys.add("space")
+    hook(SimpleNamespace(event_type="down", scan_code=57))
+    pressed_keys.clear()
+    pressed_modifiers.clear()
+    hook(SimpleNamespace(event_type="up", scan_code=57))
+
+    received.assert_called_once_with()
+
+
+def test_hotkeys_resume_when_windows_reports_all_modifiers_released(shortcuts, monkeypatch):
+    _, manager, keyboard = shortcuts
+    manager.start()
+    manager.suspend("screenshot")
+    monkeypatch.setattr(manager_module, "_physical_modifiers", lambda: set())
+    monkeypatch.setattr(keyboard, "is_pressed", lambda key: key == "alt")
+
+    manager.resume("screenshot")
+
+    assert not manager._waiting_for_release
+    assert "ctrl+alt+a" in keyboard.combos()
+
+
 def test_long_press_fires_once_until_main_key_is_released(shortcuts, monkeypatch):
     config, manager, keyboard = shortcuts
     clock = [10.0]
@@ -240,12 +366,25 @@ def test_capture_entrance_is_single_and_native_close_restores_global_hooks(short
 
         def __init__(self, **kwargs):
             super().__init__()
+            self.activation_requests = 0
             overlays.append(self)
 
         def show(self):
             pass
 
         def activateWindow(self):
+            self.activation_requests += 1
+
+        def isVisible(self):
+            return True
+
+        def isActiveWindow(self):
+            return self.activation_requests >= 2
+
+        def raise_(self):
+            pass
+
+        def setFocus(self):
             pass
 
     monkeypatch.setattr(capture_module, "ScreenshotOverlay", Overlay)
@@ -261,6 +400,7 @@ def test_capture_entrance_is_single_and_native_close_restores_global_hooks(short
     assert keyboard.combos() == set()
     qtbot.waitUntil(lambda: len(overlays) == 1)
     assert controller.active
+    qtbot.waitUntil(lambda: overlays[0].activation_requests >= 2)
     overlays[0].closed.emit()
     assert not controller.active
     assert "ctrl+alt+a" in keyboard.combos()

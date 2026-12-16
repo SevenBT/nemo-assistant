@@ -127,7 +127,6 @@ class _CaptionButton(QToolButton):
 class TitleBar(QWidget):
     session_search_changed = pyqtSignal(str)   # 聊天视图搜索
     notes_search_changed = pyqtSignal(str)     # 笔记视图搜索
-    workshop_search_changed = pyqtSignal(str)  # 工坊视图搜索
 
     def __init__(self, window: "MainWindow"):
         super().__init__(window)
@@ -195,19 +194,6 @@ class TitleBar(QWidget):
         self._notes_search.hide()
         nav_layout.addWidget(self._notes_search)
 
-        # Workshop controls
-        self._workshop_toggle = self._make_tool_btn(
-            FluentIcon.MENU, t("titlebar.toggleToolList"), lambda: self._win._toolbox_panel.toggle_list()
-        )
-        self._workshop_toggle.hide()
-        nav_layout.addWidget(self._workshop_toggle)
-        nav_layout.addSpacing(4)
-
-        self._workshop_search = self._make_search(t("titlebar.searchTools"), self.workshop_search_changed)
-        self._workshop_search.setFixedWidth(180)
-        self._workshop_search.hide()
-        nav_layout.addWidget(self._workshop_search)
-
         # ── Right: nav + screenshot (always visible, right-aligned) ───
         nav_layout.addStretch()
 
@@ -219,7 +205,6 @@ class TitleBar(QWidget):
         )
         self._nav.addItem("chat", t("nav.chat"), icon=FluentIcon.CHAT)
         self._nav.addItem("notes", t("nav.notes"), icon=FluentIcon.EDIT)
-        self._nav.addItem("workshop", t("nav.workshop"), icon=FluentIcon.DEVELOPER_TOOLS)
         self._nav.setCurrentItem("chat")
         self._nav.currentItemChanged.connect(self._on_nav_changed)
         nav_layout.addWidget(self._nav)
@@ -273,7 +258,7 @@ class TitleBar(QWidget):
         return edit
 
     # ── Navigation ────────────────────────────────────────────────────
-    _NAV_MAP = {"chat": 0, "notes": 1, "workshop": 2}
+    _NAV_MAP = {"chat": 0, "notes": 1}
 
     def _on_nav_changed(self, key: str):
         index = self._NAV_MAP.get(key, 0)
@@ -287,8 +272,6 @@ class TitleBar(QWidget):
         self._chat_search.setVisible(index == 0)
         self._notes_toggle.setVisible(index == 1)
         self._notes_search.setVisible(index == 1)
-        self._workshop_toggle.setVisible(index == 2)
-        self._workshop_search.setVisible(index == 2)
 
     # ── Drag + right-click ────────────────────────────────────────────
     def mousePressEvent(self, e: QMouseEvent):

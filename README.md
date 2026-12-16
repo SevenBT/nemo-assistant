@@ -90,24 +90,9 @@ Stickies support rich text and images, local one-time/daily/weekly reminders, pe
   <img src="assets/screenshots/notes-and-stickies.png" alt="Notes and stickies" width="860">
 </p>
 
-### 🧰 Workshop
+### 🧰 Built-in Tools
 
-Built-in tools can be viewed, enabled, disabled, and managed in one place. You can also add your own Python tool scripts and let AI call them during a conversation.
-
-Built-in tools cover:
-
-- Web search and web page fetching.
-- File reading, saving, and directory listing.
-- Python code execution.
-- Notes, memory, reminders, and scheduled tasks.
-- Multi-model consultation.
-- Clipboard read/write.
-
-<p align="center">
-  <img src="assets/screenshots/tools.png" alt="Workshop" width="860">
-</p>
-
-In a conversation, the assistant can summarize the tools it has available and put them to work on your request.
+Nemo can use built-in tools during conversations for web search and fetching, file operations, Python execution, notes, memory, reminders, scheduled tasks, multi-model consultation, and clipboard access. Manage tool availability in **Settings → Tools**.
 
 <p align="center">
   <img src="assets/screenshots/toke.png" alt="Assistant capability overview in chat" width="860">
@@ -216,7 +201,7 @@ Nemo Assistant groups application code by responsibility. Desktop tools have ind
 main.py                  Entry: dependency checks → crash logs → Qt startup
 │
 ├── app/ui/              UI layer, with dedicated controllers for key features
-│   ├── main_window          Frameless floating main window (chat / notes / workshop)
+│   ├── main_window          Frameless floating main window (chat / notes)
 │   ├── selection_controller Selection capture + action bar
 │   ├── screenshot_*         Screenshot overlay / OCR / pinned images
 │   ├── sticky_note_*        Desktop sticky notes
@@ -231,11 +216,8 @@ main.py                  Entry: dependency checks → crash logs → Qt startup
 ├── app/content/         File parsing, OCR and Markdown wiki links
 ├── app/storage/         SQLite and JSON storage for notes, memories and sessions
 ├── app/observability/   Run traces and local diagnostic exports
-├── app/tooling/         Tool generation, build validation, installation and dependencies
-│
 ├── app/tools/           Tool system
 │   ├── registry             Registration / discovery / execution / error classification and retry
-│   ├── script_adapter       Dynamic loading for user-defined Python tools
 │   └── *.py                 Built-in tools (search, fetch, files, shell, notes, memory, etc.)
 │
 └── app/models/          Data models (Message / Session / Note / Memory)
@@ -254,11 +236,7 @@ Runs can be cancelled at any time, and failures can recover from checkpoints.
 
 ### Tool System
 
-All tools inherit from `BuiltinTool`, declare `name / description / parameters / execute`, and are managed by `ToolRegistry`. They are exported in OpenAI Functions format. Tool sources include:
-
-1. **Built-in tools**: shipped with the app.
-2. **User scripts**: dynamically loaded after adding `tool.py` to the tools directory.
-3. **AI-generated tools**: describe a need and let the model help generate tool code.
+Built-in tools inherit from `BuiltinTool`, declare `name / description / parameters / execute`, and are managed by `ToolRegistry`. They are exported in OpenAI Functions format. Tools ship with the app, and their availability can be managed in **Settings → Tools**.
 
 ---
 

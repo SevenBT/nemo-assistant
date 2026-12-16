@@ -33,8 +33,7 @@ a = Analysis(
         # Bundle app assets. In onefile mode the bootloader unpacks these into
         # sys._MEIPASS at runtime; config.py resolves ASSETS_DIR against that
         # dir. Built-in tools live in the app.tools package (collected
-        # automatically); user-added tools live in data/user_tools next to the
-        # exe and are unaffected.
+        # automatically).
         ('assets', 'assets'),
     ],
     hiddenimports=[
