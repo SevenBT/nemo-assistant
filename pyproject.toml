@@ -41,6 +41,7 @@ desktop = [
     "keyboard>=0.13.5", "mouse>=0.7.1", "uiautomation>=2.0.18; platform_system == 'Windows'",
     "pywin32>=306; platform_system == 'Windows'", "PyPDF2>=3.0.0", "Markdown>=3.4.0",
     "Pygments>=2.15.0", "html2text>=2020.1.16",
+    "webrouter>=0.19,<0.20",
 ]
 
 # 开发 / 测试依赖：改代码、跑测试才需要，终端用户无需安装。

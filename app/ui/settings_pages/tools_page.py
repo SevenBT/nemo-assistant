@@ -32,6 +32,7 @@ _SEARCH_PROVIDERS = [
     ("brave", "settings.tools.providerBrave"),
     ("bocha", "settings.tools.providerBocha"),
     ("keenable", "settings.tools.providerKeenable"),
+    ("webrouter", "settings.tools.providerWebRouter"),
 ]
 
 _KEY_HINT_KEYS = {
@@ -41,6 +42,7 @@ _KEY_HINT_KEYS = {
     "brave": "settings.tools.keyHintBrave",
     "bocha": "settings.tools.keyHintBocha",
     "keenable": "settings.tools.keyHintKeenable",
+    "webrouter": "settings.tools.keyHintWebRouter",
 }
 
 
@@ -165,7 +167,7 @@ class ToolsPage(QScrollArea):
 
     def _on_provider_changed(self, index: int):
         provider = self._search_provider.itemData(index)
-        is_free = provider == "ddg"
+        is_free = provider in ("ddg", "webrouter")
         self._search_key.setEnabled(not is_free)
         self._search_key.setPlaceholderText(t(_KEY_HINT_KEYS.get(provider, "settings.tools.keyHintDefault")))
         cfg.set(cfg.searchProvider, provider)

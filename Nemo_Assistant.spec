@@ -9,6 +9,9 @@ httpcore_datas, httpcore_binaries, httpcore_hiddenimports = collect_all('httpcor
 # found: []". collect_all grabs the plugin submodules + tiktoken's data files.
 tiktoken_datas, tiktoken_binaries, tiktoken_hiddenimports = collect_all('tiktoken')
 tiktoken_ext_hiddenimports = collect_submodules('tiktoken_ext')
+# WebRouter (optional keyless search) loads its providers with importlib and
+# reads its data files with importlib.resources, so collect both.
+webrouter_datas, webrouter_binaries, webrouter_hiddenimports = collect_all('web_router')
 
 # RapidOCR opens its config, character dictionary and ONNX models by path.
 # UI Automation loads its architecture-specific DLL from the package's bin/.
@@ -23,11 +26,12 @@ tool_hiddenimports = collect_submodules('app.tools')
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=httpx_binaries + httpcore_binaries + tiktoken_binaries,
+    binaries=httpx_binaries + httpcore_binaries + tiktoken_binaries + webrouter_binaries,
     datas=[
         *httpx_datas,
         *httpcore_datas,
         *tiktoken_datas,
+        *webrouter_datas,
         *ocr_datas,
         *uia_datas,
         # Bundle app assets. In onefile mode the bootloader unpacks these into
@@ -41,6 +45,7 @@ a = Analysis(
         *httpcore_hiddenimports,
         *tiktoken_hiddenimports,
         *tiktoken_ext_hiddenimports,
+        *webrouter_hiddenimports,
         *tool_hiddenimports,
         'apscheduler',
         'apscheduler.schedulers.background',

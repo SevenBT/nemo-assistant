@@ -232,6 +232,7 @@ requires-dist = [
     { name = "tiktoken", specifier = ">=0.5.0" },
     { name = "tomli", marker = "python_full_version < '3.11' and extra == 'dev'", specifier = ">=2.0.0" },
     { name = "uiautomation", marker = "sys_platform == 'win32' and extra == 'desktop'", specifier = ">=2.0.18" },
+    { name = "webrouter", marker = "extra == 'desktop'", specifier = ">=0.19,<0.20" },
 ]
 provides-extras = ["desktop", "dev", "build"]
 
