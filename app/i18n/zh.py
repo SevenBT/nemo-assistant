@@ -831,7 +831,7 @@ ZH: dict[str, str] = {
     "tool.web_search.msg.unknown_error": "未知错误",
     "tool.web_search.msg.ddg_search": "搜索: {query}",
     "tool.web_search.msg.install_bs4": "请安装 beautifulsoup4: pip install beautifulsoup4",
-    "tool.web_search.msg.install_webrouter": "请安装 webrouter: pip install webrouter",
+    "tool.web_search.msg.install_webrouter": "请安装 webrouter: pip install \"webrouter>=0.19,<0.20\"",
     "tool.note.msg.unknown_action": "未知 action: {action}，应为 list/create",
     "tool.note.msg.create_needs_title_content": "action=create 需要 title + content",
     "tool.reminder.msg.default": "提醒",

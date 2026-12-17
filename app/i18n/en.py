@@ -832,7 +832,7 @@ EN: dict[str, str] = {
     "tool.web_search.msg.unknown_error": "Unknown error",
     "tool.web_search.msg.ddg_search": "Search: {query}",
     "tool.web_search.msg.install_bs4": "Please install beautifulsoup4: pip install beautifulsoup4",
-    "tool.web_search.msg.install_webrouter": "Please install webrouter: pip install webrouter",
+    "tool.web_search.msg.install_webrouter": "Please install webrouter: pip install \"webrouter>=0.19,<0.20\"",
     "tool.note.msg.unknown_action": "Unknown action: {action}; expected list/create",
     "tool.note.msg.create_needs_title_content": "action=create requires title + content",
     "tool.reminder.msg.default": "Reminder",

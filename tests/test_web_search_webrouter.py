@@ -48,6 +48,7 @@ def test_webrouter_is_keyless_and_maps_results(monkeypatch):
             results=[
                 _item("Example", "https://example.com", "A snippet"),
                 _item("", "https://example.com/no-title", "dropped"),
+                _item("Relative", "/go/v1/relative", "dropped"),
                 _item("Body only", "https://example.com/body", "", "x" * 900),
             ]
         ),

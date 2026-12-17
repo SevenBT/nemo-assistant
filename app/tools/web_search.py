@@ -187,11 +187,12 @@ class WebSearchTool(BuiltinTool):
             )
         results = []
         for item in response.results:
-            if not item.title or not item.url:
+            url = str(item.url or "")
+            if not item.title or not url.startswith(("http://", "https://")):
                 continue
             results.append({
                 "title": item.title,
-                "url": item.url,
+                "url": url,
                 "snippet": (item.description or item.content or "")[:500],
             })
         return results[:count]
