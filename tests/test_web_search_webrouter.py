@@ -100,4 +100,3 @@ def test_webrouter_missing_package_gives_install_hint(monkeypatch):
 
     assert result["status"] == "error"
     assert "webrouter" in result["data"]["message"]
-
