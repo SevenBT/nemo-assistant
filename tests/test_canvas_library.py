@@ -1,0 +1,102 @@
+from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtWidgets import QInputDialog, QMessageBox
+
+from app.i18n import t
+from app.storage.canvas_store import CanvasDocumentStore
+from app.ui.canvas_window import CanvasLibrary
+
+
+def test_canvas_library_filters_titles_and_updates_details(qtbot, tmp_path):
+    store = CanvasDocumentStore(tmp_path / "documents")
+    roadmap = store.create("<b>产品 Roadmap</b>")
+    review = store.create("Design Review")
+    library = CanvasLibrary(store=store, dist_dir=tmp_path / "missing")
+    qtbot.addWidget(library)
+    library.resize(850, 510)
+    library.show()
+
+    assert library._documents.count() == 2
+    roadmap_row = next(
+        row for row in range(library._documents.count())
+        if library._documents.item(row).data(Qt.ItemDataRole.UserRole) == roadmap.document_id
+    )
+    library._documents.setCurrentRow(roadmap_row)
+    assert library._selected_id() == roadmap.document_id
+    assert library._detail_title.accessibleName() == roadmap.title
+    assert library._detail_title.textFormat() is Qt.TextFormat.PlainText
+    assert library._updated.accessibleName() == t(
+        "canvas.library.updated", date=library._format_date(roadmap.updated_at)
+    )
+    assert library._editors == {}
+
+    library._search.setText("  deSIGN  ")
+    assert library._documents.count() == 1
+    assert library._selected_id() == review.document_id
+    assert library._detail_title.accessibleName() == review.title
+    assert library._open_button.isEnabled()
+
+    library._search.setText("missing title")
+    assert library._documents.count() == 0
+    assert library._list_empty.text() == t("canvas.library.noMatches")
+    assert library._selected_id() is None
+    assert not library._open_button.isVisibleTo(library)
+    assert not library._open_button.isEnabled()
+
+
+def test_canvas_library_keeps_open_reachable_and_reuses_editor(
+    qtbot, tmp_path, isolate_canvas_editor_geometry
+):
+    store = CanvasDocumentStore(tmp_path / "documents")
+    document = store.create("Design Review")
+    library = CanvasLibrary(store=store, dist_dir=tmp_path / "missing")
+    qtbot.addWidget(library)
+    library.resize(850, 510)
+    library.show()
+
+    button = library._open_button
+    preview = library._preview_frame
+    assert button.mapTo(library, QPoint()).y() < preview.mapTo(library, QPoint()).y()
+
+    library.resize(425, 375)
+    qtbot.waitUntil(lambda: button.mapTo(library, QPoint()).y() > preview.mapTo(library, QPoint()).y())
+    assert button.isVisibleTo(library)
+    assert library.rect().contains(button.mapTo(library, button.rect().bottomRight()))
+
+    try:
+        qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+        editor = library._editors[document.document_id]
+        assert editor.isWindow()
+        assert editor.parentWidget() is None
+        assert editor.isVisible()
+        editor.showMinimized()
+        qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+        assert library._editors[document.document_id] is editor
+        assert not editor.isMinimized()
+    finally:
+        library.close_editors()
+
+    library.resize(850, 510)
+    qtbot.waitUntil(lambda: button.mapTo(library, QPoint()).y() < preview.mapTo(library, QPoint()).y())
+
+
+def test_canvas_library_title_menu_renames_and_deletes_selected_canvas(qtbot, tmp_path, monkeypatch):
+    store = CanvasDocumentStore(tmp_path / "documents")
+    document = store.create("Design Review")
+    library = CanvasLibrary(store=store, dist_dir=tmp_path / "missing")
+    qtbot.addWidget(library)
+    library.show()
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Release Review", True))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+
+    for label, check in (
+        ("canvas.library.rename", lambda: store.load(document.document_id).title == "Release Review"),
+        ("canvas.library.delete", lambda: store.load(document.document_id) is None),
+    ):
+        qtbot.mouseClick(library._more_button, Qt.MouseButton.LeftButton)
+        assert library._more_menu.isVisible()
+        action = next(action for action in library._more_menu.actions() if action.text() == t(label))
+        library._more_menu.hide()
+        action.trigger()
+        assert check()
+
+    assert library._list_empty.text() == t("canvas.library.noDocuments")

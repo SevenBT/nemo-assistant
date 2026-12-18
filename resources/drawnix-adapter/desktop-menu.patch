@@ -1,0 +1,25 @@
+diff --git a/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx b/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
+--- a/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
++++ b/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
+@@ -19,11 +19,8 @@
+   SaveAsFile,
+   SaveAsImage,
+   SaveToFile,
+-  Socials,
+ } from './app-menu-items';
+-import { LanguageSwitcherMenu } from './language-switcher-menu';
+ import Menu from '../../menu/menu';
+-import MenuSeparator from '../../menu/menu-separator';
+ import { useI18n } from '../../../i18n';
+ 
+ export const AppToolbar = () => {
+@@ -70,9 +67,6 @@
+               <SaveAsFile></SaveAsFile>
+               <SaveAsImage></SaveAsImage>
+               <CleanBoard></CleanBoard>
+-              <MenuSeparator />
+-              <LanguageSwitcherMenu />
+-              <Socials />
+             </Menu>
+           </PopoverContent>
+         </Popover>

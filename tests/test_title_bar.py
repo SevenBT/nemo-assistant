@@ -54,3 +54,86 @@ def test_caption_clicks_work_inside_the_resize_border(qapp, qtbot, monkeypatch):
     finally:
         resize_filter.set_enabled(False)
         qapp.removeEventFilter(resize_filter)
+
+
+def test_canvas_navigation_displays_the_embedded_library(qtbot, notes, tmp_path, monkeypatch):
+    import app.ui.canvas_window as canvas_window
+    from app.ui.main_window import MainWindow
+    from qfluentwidgets import FluentWindow
+
+    class TestWindow(MainWindow):
+        def __init__(self):
+            FluentWindow.__init__(self)
+            self.navigationInterface.displayModeChanged.disconnect()
+            self._title_bar = TitleBar(self)
+            self.setTitleBar(self._title_bar)
+            self._notes = notes
+            self._llm_gateway = object()
+            self._canvas_library = None
+            self._build_ui()
+
+        showEvent = FluentWindow.showEvent
+        closeEvent = FluentWindow.closeEvent
+        resizeEvent = FluentWindow.resizeEvent
+
+    store = canvas_window.CanvasDocumentStore(tmp_path / "canvases")
+    document = store.create("Board")
+    monkeypatch.setattr(canvas_window, "CanvasDocumentStore", lambda: store)
+    editor = Mock()
+    monkeypatch.setattr(canvas_window, "CanvasWindow", editor)
+    window = TestWindow()
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    window.resize(440, 700)
+    qtbot.addWidget(window)
+    window.show()
+
+    nav = window._title_bar._nav
+    canvas_button = nav.widget("canvas")
+    assert window.stackedWidget.currentWidget().objectName() == "chatInterface"
+    assert window._canvas_library is None
+    assert canvas_button.visibleRegion().contains(canvas_button.rect())
+
+    qtbot.mouseClick(nav.widget("notes"), Qt.MouseButton.LeftButton)
+    assert window.stackedWidget.currentWidget() is window._notes_panel
+    assert canvas_button.visibleRegion().contains(canvas_button.rect())
+    qtbot.mouseClick(canvas_button, Qt.MouseButton.LeftButton)
+
+    library = window._canvas_library
+    assert nav.currentRouteKey() == "canvas"
+    assert window.stackedWidget.currentWidget() is library.parentWidget()
+    assert library.isVisible()
+    assert not library.isWindow()
+    assert library.width() <= 440
+    assert library._documents.item(0).data(Qt.ItemDataRole.UserRole) == document.document_id
+    assert window._title_bar._notes_search.isHidden()
+    editor.assert_not_called()
+
+    qtbot.mouseClick(nav.widget("chat"), Qt.MouseButton.LeftButton)
+    assert window.stackedWidget.currentWidget().objectName() == "chatInterface"
+    qtbot.mouseClick(nav.widget("canvas"), Qt.MouseButton.LeftButton)
+    assert window._canvas_library is library
+    assert library.isVisible()
+
+
+def test_invalid_active_view_index_is_ignored(qapp, qtbot):
+    window = QWidget()
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    window.resize(640, 360)
+    window._snap_mgr = None
+    window.is_maximized = False
+    window._pages = [QWidget(), QWidget()]
+    window._switch_view = Mock()
+    window._minimize = Mock()
+    window._toggle_maximize = Mock()
+    window._hide_to_tray = Mock()
+    window._toggle_session_panel = Mock()
+    window._start_screenshot = Mock()
+    title_bar = TitleBar(window)
+    qtbot.addWidget(window)
+
+    title_bar.set_active_view(1)
+    title_bar.set_active_view(-1)
+    title_bar.set_active_view(3)
+
+    assert title_bar._nav.currentRouteKey() == "notes"
+    window._switch_view.assert_not_called()

@@ -1,12 +1,8 @@
 import re
 
 import pytest
-from PyQt6.QtWidgets import QApplication
 
 from app.ui.style import THEMES, _build_custom_qss
-
-
-_app = QApplication.instance() or QApplication([])
 
 
 CANVAS_SELECTORS = (
@@ -34,7 +30,7 @@ def _background_for(qss: str, selector: str) -> str | None:
 
 
 @pytest.mark.parametrize("theme", THEMES.values(), ids=THEMES.keys())
-def test_primary_tab_surfaces_share_theme_canvas_color(theme: dict) -> None:
+def test_primary_tab_surfaces_share_theme_canvas_color(qapp, theme: dict) -> None:
     qss = _build_custom_qss(theme)
 
     assert {
@@ -44,7 +40,7 @@ def test_primary_tab_surfaces_share_theme_canvas_color(theme: dict) -> None:
 
 
 @pytest.mark.parametrize("theme", THEMES.values(), ids=THEMES.keys())
-def test_primary_tab_lists_inherit_their_canvas_color(theme: dict) -> None:
+def test_primary_tab_lists_inherit_their_canvas_color(qapp, theme: dict) -> None:
     qss = _build_custom_qss(theme)
 
     assert {
