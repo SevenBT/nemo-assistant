@@ -8,6 +8,7 @@
   - Brave Search: 需要 Brave API Key
   - 博查 AI 搜索: 需要博查 API Key（支持 AI 摘要、时间范围、站点过滤）
   - Keenable: 需要 Keenable API Key
+  - Firecrawl: 需要 Firecrawl API Key（搜索结果可附带页面 Markdown）
 
 搜索引擎选择逻辑：
   优先使用用户配置的引擎 + API Key，如果 Key 为空则回退到 DuckDuckGo。
@@ -99,6 +100,8 @@ class WebSearchTool(BuiltinTool):
                 results = self._search_bocha(query, count, api_key, summary, freshness, include, exclude)
             elif provider == "keenable" and api_key:
                 results = self._search_keenable(query, count, api_key)
+            elif provider == "firecrawl" and api_key:
+                results = self._search_firecrawl(query, count, api_key)
             else:
                 # 无 Key 或未知引擎，回退到免费的 DuckDuckGo
                 results = self._search_ddg(query, count)
@@ -164,6 +167,38 @@ class WebSearchTool(BuiltinTool):
             }
             for item in data.get("results", [])[:count]
         ]
+
+    def _search_firecrawl(self, query: str, count: int, api_key: str) -> list[dict]:
+        """Firecrawl Search API (v2). Returns Markdown page content when available."""
+        import httpx
+        resp = httpx.post(
+            "https://api.firecrawl.dev/v2/search",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={
+                "query": query[:500],
+                "limit": count,
+                "sources": ["web"],
+                "scrapeOptions": {"formats": [{"type": "markdown"}]},
+            },
+            timeout=self._timeout + 5,
+        )
+        resp.raise_for_status()
+        data = resp.json().get("data") or {}
+        web = data.get("web") if isinstance(data, dict) else None
+        results = []
+        for item in (web or [])[:count]:
+            if not isinstance(item, dict):
+                continue
+            markdown = (item.get("markdown") or "").strip()
+            entry = {
+                "title": item.get("title", ""),
+                "url": item.get("url", ""),
+                "snippet": item.get("description", ""),
+            }
+            if markdown:
+                entry["content"] = markdown[:4000]
+            results.append(entry)
+        return results
 
     def _search_brave(self, query: str, count: int, api_key: str) -> list[dict]:
         """Brave Search API。"""
