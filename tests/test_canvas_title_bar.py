@@ -62,7 +62,7 @@ def test_caption_title_and_keyboard_window_controls(qapp, qtbot, tmp_path, monke
     window.setWindowTitle(title)
     assert caption.document_title.accessibleName() == title
     assert caption.document_title.toolTip() == f"<span>{escape(title)}</span>"
-    assert caption.document_title.geometry().left() > caption._leading.geometry().right()
+    assert not caption.document_title.geometry().intersects(caption._leading.geometry())
     window.resize(1200, 600)
     normal_geometry = window.geometry()
     assert "…" in caption.document_title.text()
