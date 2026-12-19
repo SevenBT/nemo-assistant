@@ -1,4 +1,4 @@
-import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { boardToImage, Drawnix, getBackgroundColor, saveAsPng } from '@drawnix/drawnix';
 import {
@@ -11,6 +11,7 @@ import { Board, Wrapper } from '@plait-board/react-board';
 import type { BoardChangeData } from '@plait-board/react-board';
 import {
   BoardTransforms,
+  addSelectedElement,
   clampZoomLevel,
   clearSelectedElement,
   findElements,
@@ -22,6 +23,8 @@ import {
   PlaitGroupElement,
   RectangleClient,
   ThemeColorMode,
+  toHostPoint,
+  toViewBoxPoint,
   Transforms,
   WritableClipboardOperationType,
   type PlaitElement,
@@ -55,6 +58,9 @@ import {
 import { withCommonPlugin } from '../../../packages/drawnix/src/plugins/with-common';
 import { withMindExtend } from '../../../packages/drawnix/src/plugins/with-mind-extend';
 import { withFreehand } from '../../../packages/drawnix/src/plugins/freehand/with-freehand';
+import { getSymbol, loadCatalog, localizedDiagram, type CatalogKind, type Diagram, type TemplateEntry } from './nemo-catalog';
+import { CanvasLibraryPanel, LIBRARY_DRAG_TYPE } from './nemo-library-panel';
+import { makeSymbol, makeSymbolMetadata, SYMBOL_HEIGHT, SYMBOL_WIDTH, toCompatibleElements, withNemoSymbols } from './nemo-symbol';
 
 type EdgeProperties = {
   source_id?: string;
@@ -72,6 +78,10 @@ type LayoutDirection = 'RIGHT' | 'DOWN' | 'LEFT' | 'UP';
 type CanvasOperation =
   | { type: 'create_mindmap'; markdown: string }
   | { type: 'create_flowchart'; mermaid: string }
+  | { type: 'create_library_diagram'; diagram: Diagram; mode?: 'append' | 'replace' }
+  | { type: 'insert_symbol'; symbol_id: string; text?: string; x?: number; y?: number }
+  | { type: 'replace_symbol'; id: string; symbol_id: string }
+  | { type: 'insert_template'; template_id: string; x?: number; y?: number }
   | { type: 'add_mind_child'; parent_id: string; text: string }
   | { type: 'add_text'; text: string; x: number; y: number }
   | {
@@ -94,8 +104,13 @@ type CanvasOperation =
 
 type PreparedOperation =
   | { type: 'replace'; elements: PlaitElement[]; point: Point }
+  | { type: 'insert_library'; elements: PlaitElement[]; replace: boolean; diagnostics: string[] }
+  | { type: 'change_symbol'; id: string; metadata: ReturnType<typeof makeSymbolMetadata> }
   | { type: 'layout'; positions: Map<string, Point>; routes: Map<string, Point[]> }
-  | Exclude<CanvasOperation, { type: 'create_mindmap' | 'create_flowchart' | 'layout' }>;
+  | Exclude<CanvasOperation, {
+      type: 'create_mindmap' | 'create_flowchart' | 'layout' | 'create_library_diagram' |
+        'insert_symbol' | 'replace_symbol' | 'insert_template';
+    }>;
 
 type CanvasSnapshot = {
   elements: PlaitElement[];
@@ -114,6 +129,7 @@ const initialLanguage: CanvasLanguage =
 type NativeCanvasBridge = {
   loadDocument(callback: (snapshot: string) => void): void;
   requestImport(): void;
+  createTemplateDocument(title: string, elements: string, callback: (created: boolean) => void): void;
   documentImportFinished(requestId: string, ok: boolean): void;
   documentChanged(snapshot: string): void;
   selectionChanged(elements: string): void;
@@ -144,6 +160,7 @@ type QWebChannelInstance = {
 
 declare global {
   interface Window {
+    nemoCompatibleElements?: () => PlaitElement[];
     nemoConvertDiagram?: (kind: string, source: string) => Promise<{
       elements: PlaitElement[];
       thumbnail: string;
@@ -301,6 +318,30 @@ function validateOperation(value: unknown): CanvasOperation {
     );
     return value as CanvasOperation;
   }
+  if (type === 'create_library_diagram') {
+    assertKeys(value, ['type', 'diagram', 'mode'], type);
+    if (value.mode !== undefined && value.mode !== 'append' && value.mode !== 'replace') {
+      throw new Error('The library diagram mode is invalid.');
+    }
+    return value as CanvasOperation;
+  }
+  if (type === 'insert_symbol' || type === 'insert_template') {
+    assertKeys(value, type === 'insert_symbol' ? ['type', 'symbol_id', 'text', 'x', 'y'] :
+      ['type', 'template_id', 'x', 'y'], type);
+    assertId(type === 'insert_symbol' ? value.symbol_id : value.template_id);
+    if (value.text !== undefined) assertText(value.text, 'Symbol label', 240);
+    if (value.x !== undefined || value.y !== undefined) {
+      assertCoordinate(value.x, 'Insertion X position');
+      assertCoordinate(value.y, 'Insertion Y position');
+    }
+    return value as CanvasOperation;
+  }
+  if (type === 'replace_symbol') {
+    assertKeys(value, ['type', 'id', 'symbol_id'], type);
+    assertId(value.id);
+    assertId(value.symbol_id);
+    return value as CanvasOperation;
+  }
   if (type === 'add_mind_child') {
     assertKeys(value, ['type', 'parent_id', 'text'], type);
     assertId(value.parent_id);
@@ -453,6 +494,9 @@ function summarizeElement(element: PlaitElement) {
   const data = element.data as Record<string, unknown> | undefined;
   const text = textFromValue(data?.topic ?? element.text ?? element.texts);
   if (text) summary.text = text.slice(0, MAX_TEXT_LENGTH);
+  if (typeof element.nemoRelationLabel === 'string') {
+    summary.relation_label = element.nemoRelationLabel.slice(0, MAX_TEXT_LENGTH);
+  }
   if (Array.isArray(element.points)) summary.geometry = { points: element.points };
   const style: Record<string, unknown> = {};
   for (const key of ['fill', 'strokeColor', 'strokeWidth', 'opacity']) {
@@ -471,6 +515,27 @@ function centerPoint(board: PlaitBoard): [number, number] {
   const origin = getViewportOrigination(board) ?? [0, 0];
   const zoom = board.viewport.zoom || 1;
   return [origin[0] + container.clientWidth / (2 * zoom), origin[1] + container.clientHeight / (2 * zoom)];
+}
+
+function libraryPlacement(board: PlaitBoard, width: number, height: number, replacing = false): Point {
+  const [cx, cy] = centerPoint(board);
+  const container = PlaitBoard.getBoardContainer(board);
+  const panel = container.closest('.drawnix')?.querySelector('.nemo-library-panel');
+  const bounds = container.getBoundingClientRect();
+  const inset = panel ? Math.max(0, Math.min(panel.getBoundingClientRect().right - bounds.left, bounds.width - 80)) : 0;
+  const center: Point = [cx + inset / (2 * (board.viewport.zoom || 1)) - width / 2, cy - height / 2];
+  if (replacing) return center;
+  const occupied = board.children.filter((element) => element.points?.length && !PlaitDrawElement.isArrowLine(element))
+    .map((element) => board.getRectangle(element) ?? RectangleClient.getRectangleByPoints(element.points as Point[]));
+  const isFree = ([x, y]: Point) => occupied.every((box) =>
+    x + width + 20 < box.x || x > box.x + box.width + 20 ||
+    y + height + 20 < box.y || y > box.y + box.height + 20);
+  const offsets: Point[] = [[0, 0], [1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]];
+  for (const [dx, dy] of offsets) {
+    const point: Point = [center[0] + dx * (width + 36), center[1] + dy * (height + 36)];
+    if (isFree(point)) return point;
+  }
+  return [Math.max(...occupied.map((box) => box.x + box.width)) + 40, center[1]];
 }
 
 async function prepareOperation(
@@ -492,6 +557,40 @@ async function prepareOperation(
         .map((element) => RectangleClient.getRectangleByPoints(element.points as Point[]))
     );
     return { type: 'replace', elements, point: [center[0] - bounds.width / 2, center[1] - bounds.height / 2] };
+  }
+  if (operation.type === 'insert_symbol' || operation.type === 'replace_symbol') {
+    const { entry, descriptor } = await getSymbol(operation.symbol_id);
+    if (operation.type === 'replace_symbol') {
+      return { type: 'change_symbol', id: operation.id, metadata: makeSymbolMetadata(descriptor) };
+    }
+    const point: Point = operation.x !== undefined && operation.y !== undefined
+      ? [operation.x, operation.y] : libraryPlacement(board, SYMBOL_WIDTH, SYMBOL_HEIGHT);
+    const element = makeSymbol(board, descriptor, operation.text ?? entry[initialLanguage], point);
+    return { type: 'insert_library', elements: [element], replace: false, diagnostics: [] };
+  }
+  if (operation.type === 'insert_template' || operation.type === 'create_library_diagram') {
+    const { compileLibraryDiagram, validateLibraryDiagram } = await import('./nemo-diagram');
+    let definition: Diagram;
+    if (operation.type === 'insert_template') {
+      const entry = (await loadCatalog()).templates.find(({ id }) => id === operation.template_id);
+      if (!entry) throw new Error(`Unknown template: ${operation.template_id}`);
+      definition = localizedDiagram(entry.diagram, initialLanguage);
+    } else {
+      definition = operation.diagram;
+    }
+    const { elements, bounds, diagnostics } = await compileLibraryDiagram(board, validateLibraryDiagram(definition), signal);
+    const replace = operation.type === 'create_library_diagram' && operation.mode === 'replace';
+    const point: Point = operation.type === 'insert_template' && operation.x !== undefined && operation.y !== undefined
+      ? [operation.x, operation.y] : libraryPlacement(board, bounds.width, bounds.height, replace);
+    const [dx, dy] = [point[0] - bounds.x, point[1] - bounds.y];
+    for (const element of elements) {
+      if (!element.points) continue;
+      element.points = (element.points as Point[]).map(([x, y]): Point => [x + dx, y + dy]);
+      if (element.points.some((position: Point) => position.some((coordinate) => Math.abs(coordinate) > MAX_COORDINATE))) {
+        throw new Error('The resulting coordinates are outside the supported range.');
+      }
+    }
+    return { type: 'insert_library', elements, replace, diagnostics };
   }
   return operation;
 }
@@ -536,6 +635,7 @@ function updateEdge(board: PlaitBoard, changes: EdgeProperties, edge?: PlaitArro
   if (changes.shape !== undefined) properties.shape = changes.shape;
   if (changes.text !== undefined) {
     properties.texts = changes.text ? [{ text: buildText(changes.text), position: 0.5 }] : [];
+    properties.nemoRelationLabel = changes.text || undefined;
   }
   if (changes.stroke !== undefined) properties.strokeColor = changes.stroke;
   if (changes.stroke_width !== undefined) properties.strokeWidth = changes.stroke_width;
@@ -633,6 +733,23 @@ function applyOperation(
   operation: PreparedOperation,
   initialElementIds: ReadonlySet<string>,
 ) {
+  if (operation.type === 'insert_library') {
+    clearSelectedElement(board);
+    if (operation.replace) {
+      for (let index = board.children.length - 1; index >= 0; index -= 1) Transforms.removeNode(board, [index]);
+    }
+    for (const element of operation.elements) Transforms.insertNode(board, element, [board.children.length]);
+    return;
+  }
+  if (operation.type === 'change_symbol') {
+    const element = findElement(board, operation.id);
+    const path = findElementPath(board, operation.id);
+    if (!element || !path || !PlaitDrawElement.isGeometry(element) || !element.nemoSymbol) {
+      throw new Error(`The target is not a library symbol: ${operation.id}`);
+    }
+    Transforms.setNode(board, { nemoSymbol: operation.metadata }, path);
+    return;
+  }
   if (operation.type === 'replace') {
     clearSelectedElement(board);
     for (let index = board.children.length - 1; index >= 0; index -= 1) {
@@ -905,7 +1022,7 @@ async function applyAiOperations(
     const operations = payload.operations.map(validateOperation);
     operationCount = operations.length;
     if (operations.length !== 1 && operations.some((operation) =>
-      ['create_mindmap', 'create_flowchart', 'layout'].includes(operation.type)
+      ['create_mindmap', 'create_flowchart', 'create_library_diagram', 'layout'].includes(operation.type)
     )) {
       throw new Error('Diagram creation and full layout each require their own batch.');
     }
@@ -1024,6 +1141,11 @@ async function applyAiOperations(
     }
     bridge.aiOperationsApplied(JSON.stringify({
       requestId, expectedElementRevision, ok: true, message: '',
+      ...(prepared.some((operation) => operation.type === 'insert_library') ? {
+        insertedIds: allElements(snapshot.elements).filter((element) => !initialElementIds.has(element.id))
+          .map((element) => element.id).slice(0, 500),
+        diagnostics: prepared.flatMap((operation) => operation.type === 'insert_library' ? operation.diagnostics : []).slice(0, 20),
+      } : {}),
       manualEditLocked: editLock?.locked === true,
       elementRevision: snapshot.elementRevision,
       snapshot: { elements: snapshot.elements, viewport: snapshot.viewport ?? null, theme: snapshot.theme ?? null },
@@ -1221,6 +1343,10 @@ async function renderThumbnail(board: PlaitBoard): Promise<string> {
 
 function NemoCanvas() {
   const [snapshot, setSnapshot] = useState<CanvasSnapshot | null>(null);
+  const [libraryBusy, setLibraryBusy] = useState(false);
+  const [libraryError, setLibraryError] = useState('');
+  const [selectedSymbol, setSelectedSymbol] = useState<string>();
+  const libraryAction = useRef<AbortController | null>(null);
   const elementRevisionRef = useRef(0);
   const serializedElementsRef = useRef<string | null>(null);
   const boardRef = useRef<PlaitBoard | null>(null);
@@ -1246,6 +1372,97 @@ function NemoCanvas() {
     };
     bridgeRef.current?.documentChanged(JSON.stringify(nextSnapshot));
     return nextSnapshot;
+  }
+
+  function updateSelection(board: PlaitBoard) {
+    const selected = getSelectedElements(board);
+    setSelectedSymbol(selected.length === 1 && selected[0].nemoSymbol ? selected[0].id : undefined);
+    if (bridgeRef.current) publishSelection(bridgeRef.current, board);
+  }
+
+  async function runLibraryAction(work: (board: PlaitBoard, signal: AbortSignal) => Promise<void>) {
+    const board = boardRef.current;
+    if (!board || libraryAction.current) return;
+    setLibraryError('');
+    if (editLock.current?.locked) {
+      setLibraryError(initialLanguage === 'en' ? 'Wait for the current AI edit to finish.' : '请等待当前 AI 编辑完成。');
+      return;
+    }
+    const controller = new AbortController();
+    libraryAction.current = controller;
+    setLibraryBusy(true);
+    try {
+      await work(board, controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        console.error('Canvas library action failed.', error);
+        setLibraryError(initialLanguage === 'en'
+          ? 'Could not add the library item. The existing drawing is unchanged.'
+          : '素材操作失败。现有画布已保留。');
+      }
+    } finally {
+      libraryAction.current = null;
+      if (!controller.signal.aborted) setLibraryBusy(false);
+    }
+  }
+
+  function writeLibraryItem(operation: CanvasOperation) {
+    void runLibraryAction(async (board, signal) => {
+      const children = board.children;
+      const prepared = await prepareOperation(board, operation, signal);
+      signal.throwIfAborted();
+      if (boardRef.current !== board || board.children !== children || editLock.current?.locked) {
+        throw new Error('The canvas changed while preparing the library item.');
+      }
+      const undos = [...board.history.undos];
+      const redos = [...board.history.redos];
+      try {
+        PlaitHistoryBoard.withNewBatch(board, () => applyOperation(board, prepared, new Set()));
+      } catch (error) {
+        if (board.history.undos[board.history.undos.length - 1] !== undos[undos.length - 1]) board.undo();
+        board.history.undos = undos;
+        board.history.redos = redos;
+        throw error;
+      }
+      if (prepared.type === 'insert_library' && prepared.elements.length === 1) {
+        addSelectedElement(board, prepared.elements[0]);
+      }
+      publishSnapshot(board);
+      updateSelection(board);
+    });
+  }
+
+  function insertLibraryItem(kind: CatalogKind, id: string, point?: Point) {
+    const coordinates = point ? { x: point[0], y: point[1] } : {};
+    writeLibraryItem(kind === 'symbol' ? { type: 'insert_symbol', symbol_id: id, ...coordinates }
+      : { type: 'insert_template', template_id: id, ...coordinates });
+  }
+
+  function createTemplateDocument(template: TemplateEntry) {
+    void runLibraryAction(async (board, signal) => {
+      const bridge = bridgeRef.current;
+      if (!bridge) throw new Error('The Canvas host is unavailable.');
+      const { compileLibraryDiagram, validateLibraryDiagram } = await import('./nemo-diagram');
+      const { elements } = await compileLibraryDiagram(
+        board, validateLibraryDiagram(localizedDiagram(template.diagram, initialLanguage)), signal,
+      );
+      signal.throwIfAborted();
+      const saved = await new Promise<boolean>((resolve) => {
+        bridge.createTemplateDocument(template[initialLanguage], JSON.stringify(elements), resolve);
+      });
+      if (!saved) throw new Error('The Canvas host could not save the new template document.');
+    });
+  }
+
+  function handleLibraryDrop(event: DragEvent<HTMLDivElement>) {
+    if (!event.dataTransfer.types.includes(LIBRARY_DRAG_TYPE)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const board = boardRef.current;
+    const id = event.dataTransfer.getData(LIBRARY_DRAG_TYPE);
+    if (!board || !id || (event.target as HTMLElement).closest('.nemo-library')) return;
+    const [x, y] = toViewBoxPoint(board, toHostPoint(board, event.clientX, event.clientY));
+    insertLibraryItem('symbol', id, [x - SYMBOL_WIDTH / 2, y - SYMBOL_HEIGHT / 2]);
   }
 
   useEffect(() => {
@@ -1327,6 +1544,8 @@ function NemoCanvas() {
 
   useEffect(() => () => {
     for (const controller of activeOperations.current.values()) controller.abort();
+    libraryAction.current?.abort();
+    delete window.nemoCompatibleElements;
     viewportRef.current?.dispose();
     editLock.current?.dispose();
     boardRef.current = null;
@@ -1338,11 +1557,38 @@ function NemoCanvas() {
   }
 
   return (
+    <div
+      style={{ height: '100%', position: 'relative' }}
+      onDragOverCapture={(event) => {
+        if (event.dataTransfer.types.includes(LIBRARY_DRAG_TYPE)) event.preventDefault();
+      }}
+      onDropCapture={handleLibraryDrop}
+    >
     <Drawnix
       value={snapshot.elements}
       viewport={snapshot.viewport?.nemoViewMode === 'manual' ? snapshot.viewport : undefined}
       theme={snapshot.theme}
       initialLanguage={initialLanguage}
+      extraPlugins={editorPlugins}
+      creationToolbarContent={
+        <>
+          <CanvasLibraryPanel
+            language={initialLanguage}
+            busy={libraryBusy}
+            canReplace={Boolean(selectedSymbol)}
+            onInsert={insertLibraryItem}
+            onReplace={(id) => {
+              if (selectedSymbol) writeLibraryItem({ type: 'replace_symbol', id: selectedSymbol, symbol_id: id });
+            }}
+            onCreate={createTemplateDocument}
+          />
+          {libraryError && <div className="nemo-library-error" role="alert">
+            {libraryError}
+            <button type="button" aria-label={initialLanguage === 'en' ? 'Dismiss' : '关闭提示'}
+              onClick={() => setLibraryError('')}>×</button>
+          </div>}
+        </>
+      }
       onOpenFile={() => {
         if (!editLock.current?.locked) bridgeRef.current?.requestImport();
       }}
@@ -1350,12 +1596,11 @@ function NemoCanvas() {
         if (boardRef.current) publishSnapshot(boardRef.current, change as BoardChangeData);
       }}
       onSelectionChange={() => {
-        if (bridgeRef.current && boardRef.current) {
-          publishSelection(bridgeRef.current, boardRef.current);
-        }
+        if (boardRef.current) updateSelection(boardRef.current);
       }}
       afterInit={(board) => {
         boardRef.current = board;
+        window.nemoCompatibleElements = () => toCompatibleElements(board.children, board);
         editLock.current?.dispose();
         editLock.current = observeManualEditing(board);
         viewportRef.current?.dispose();
@@ -1364,10 +1609,12 @@ function NemoCanvas() {
         if (bridgeRef.current) publishSelection(bridgeRef.current, board);
       }}
     />
+    </div>
   );
 }
 
-const previewPlugins = [withDraw, withGroup, withMind, withMindExtend, withCommonPlugin, withFreehand];
+const editorPlugins = [withNemoSymbols];
+const previewPlugins = [withDraw, withGroup, withMind, withMindExtend, withCommonPlugin, withFreehand, withNemoSymbols];
 const previewOptions = {
   readonly: true,
   hideScrollbar: true,

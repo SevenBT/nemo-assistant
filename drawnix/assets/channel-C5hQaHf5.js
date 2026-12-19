@@ -1,0 +1,1 @@
+import{It as e,Lt as t}from"./mermaid-b5860b54-DaIHJ4Ib.js";var n=(n,r)=>t.lang.round(e.parse(n)[r]);export{n as t};

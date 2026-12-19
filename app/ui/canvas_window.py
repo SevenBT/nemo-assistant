@@ -33,6 +33,7 @@ from app.canvas.agent_tools import (
     MAX_PROMPT, CanvasCommand, CanvasToolRuntime, canvas_state, error_result,
     model_request,
 )
+from app.canvas.canvas_catalog import CATALOG_PATH, CATALOG_RELATIVE_PATH
 from app.config.config import cfg
 from app.config.runtime_paths import BUNDLE_DIR
 from app.desktop.agent_thread import AgentThread
@@ -51,6 +52,8 @@ from app.ui.canvas_title_bar import CanvasTitleBar, enable_windows_frame, handle
 DRAWNIX_DIST_ENV = "NEMO_DRAWNIX_DIST"
 DRAWNIX_FILE_TYPE = "drawnix"
 DRAWNIX_FILE_VERSION = 1
+NEMO_CANVAS_EXTENSION = ".nemo-canvas"
+NEMO_CANVAS_FORMAT_VERSION = 1
 MAX_DRAWNIX_FILE_BYTES = 32 * 1024 * 1024
 MAX_CANVAS_ELEMENTS = 10_000
 MAX_CANVAS_ELEMENT_DEPTH = 64
@@ -159,7 +162,8 @@ def _validate_element_tree(elements: list) -> None:
 
 
 def _read_drawnix_file(path: Path) -> dict:
-    if path.suffix.lower() != ".drawnix":
+    extension = path.suffix.lower()
+    if extension not in {".drawnix", NEMO_CANVAS_EXTENSION}:
         raise ValueError(t("canvas.error.extension"))
     try:
         if path.stat().st_size > MAX_DRAWNIX_FILE_BYTES:
@@ -175,6 +179,15 @@ def _read_drawnix_file(path: Path) -> dict:
     version = data.get("version")
     if not isinstance(version, int) or isinstance(version, bool) or version != DRAWNIX_FILE_VERSION:
         raise ValueError(t("canvas.error.fileVersion", version=version))
+    if extension == NEMO_CANVAS_EXTENSION:
+        format_info = data.get("nemo_canvas")
+        if (
+            not isinstance(format_info, dict)
+            or set(format_info) != {"version"}
+            or type(format_info.get("version")) is not int
+            or format_info["version"] != NEMO_CANVAS_FORMAT_VERSION
+        ):
+            raise ValueError(t("canvas.error.nemoFileFormat"))
     if not isinstance(data.get("elements"), list) or any(
         not isinstance(element, dict) for element in data["elements"]
     ):
@@ -192,7 +205,7 @@ def _read_drawnix_file(path: Path) -> dict:
     )
 
 
-def _drawnix_file_payload(snapshot: dict) -> str:
+def _drawnix_file_payload(snapshot: dict, *, nemo_native: bool = False) -> str:
     snapshot = _validate_snapshot(snapshot)
     data = {
         "type": DRAWNIX_FILE_TYPE,
@@ -200,6 +213,8 @@ def _drawnix_file_payload(snapshot: dict) -> str:
         "source": "nemo",
         **snapshot,
     }
+    if nemo_native:
+        data["nemo_canvas"] = {"version": NEMO_CANVAS_FORMAT_VERSION}
     try:
         return json.dumps(data, ensure_ascii=False, indent=2)
     except (MemoryError, RecursionError) as exc:
@@ -226,6 +241,7 @@ class _CanvasDocumentBridge(QObject):
     editorWindowResized = pyqtSignal()
     documentSaved = pyqtSignal()
     exportPngRequested = pyqtSignal()
+    templateDocumentCreated = pyqtSignal(str)
     thumbnailRequested = pyqtSignal(str, int)
     thumbnailCompleted = pyqtSignal(str, int, str)
     errorRaised = pyqtSignal(str)
@@ -322,7 +338,7 @@ class _CanvasDocumentBridge(QObject):
                 or set(result) - {
                     "ok", "message", "requestId", "expectedElementRevision", "elementRevision", "snapshot",
                     "errorCode", "operationCount", "failedOperationIndex", "failedOperationType",
-                    "failedOperationId", "manualEditLocked",
+                    "failedOperationId", "manualEditLocked", "insertedIds", "diagnostics",
                 }
                 or not isinstance(result.get("ok"), bool)
                 or not isinstance(result.get("message"), str)
@@ -339,6 +355,14 @@ class _CanvasDocumentBridge(QObject):
                     not isinstance(result["failedOperationId"], str)
                     or len(result["failedOperationId"]) > 200
                 ))
+                or any(
+                    key in result and (
+                        not isinstance(result[key], list)
+                        or len(result[key]) > count
+                        or any(not isinstance(value, str) or not 0 < len(value) <= length for value in result[key])
+                    )
+                    for key, count, length in (("insertedIds", 500, 200), ("diagnostics", 20, 240))
+                )
                 or (
                     "expectedElementRevision" in result
                     and (type(result["expectedElementRevision"]) is not int or result["expectedElementRevision"] < 0)
@@ -381,6 +405,22 @@ class _CanvasDocumentBridge(QObject):
     @pyqtSlot()
     def requestImport(self) -> None:
         self.importRequested.emit()
+
+    @pyqtSlot(str, str, result=bool)
+    def createTemplateDocument(self, title: str, serialized_elements: str) -> bool:
+        try:
+            if len(serialized_elements.encode("utf-8")) > MAX_DRAWNIX_FILE_BYTES:
+                raise ValueError(t("canvas.error.fileTooLarge"))
+            elements = json.loads(serialized_elements)
+            snapshot = _validate_snapshot({"elements": elements, "viewport": None, "theme": None})
+            if not snapshot["elements"]:
+                raise ValueError(t("canvas.error.elementsInvalid"))
+            document = self._store.create(title, elements=snapshot["elements"])
+        except (OSError, TypeError, ValueError, MemoryError, RecursionError) as exc:
+            logger.warning("Could not create Canvas from template: %s", exc)
+            return False
+        self.templateDocumentCreated.emit(document.document_id)
+        return True
 
     def replaceDocument(self, snapshot: dict) -> None:
         snapshot = _validate_snapshot(snapshot)
@@ -478,6 +518,7 @@ class CanvasWindow(QMainWindow):
 
     _canvas_command_requested = pyqtSignal(object)
     thumbnailSaved = pyqtSignal(str)
+    templateDocumentCreated = pyqtSignal(str)
 
     def __init__(
         self,
@@ -512,6 +553,7 @@ class CanvasWindow(QMainWindow):
         self._view: QWebEngineView | None = None
         self._document = document
         self._store = store or CanvasDocumentStore()
+        self._catalog_path = CATALOG_PATH
         self._llm_gateway = llm_gateway
         self._selected_elements: list[dict] = []
         self._ai_worker: AgentThread | None = None
@@ -530,10 +572,13 @@ class CanvasWindow(QMainWindow):
         self._import_action = self._title_bar.add_file_action(
             t("canvas.action.import"), self._import_drawnix, icon=FluentIcon.FOLDER
         )
-        self._title_bar.add_file_action(
+        self._export_action = self._title_bar.add_file_action(
             t("canvas.action.export"), self._export_drawnix, icon=FluentIcon.SAVE_AS
         )
-        self._title_bar.add_file_action(
+        self._nemo_export_action = self._title_bar.add_file_action(
+            t("canvas.action.exportNemo"), self._export_nemo_drawnix, icon=FluentIcon.SAVE_AS
+        )
+        self._png_export_action = self._title_bar.add_file_action(
             t("canvas.action.exportPng"), self._request_png_export, icon=FluentIcon.IMAGE_EXPORT
         )
         self._layout_action = self._title_bar.add_file_action(
@@ -558,6 +603,7 @@ class CanvasWindow(QMainWindow):
         if resolved_dist is None:
             self._show_missing_resource_message()
             return
+        self._catalog_path = resolved_dist / CATALOG_RELATIVE_PATH
         self._start_web_host(resolved_dist)
 
     def resizeEvent(self, event) -> None:
@@ -625,6 +671,7 @@ class CanvasWindow(QMainWindow):
         self._bridge.importCompleted.connect(self._import_completed)
         self._bridge.errorRaised.connect(self._show_bridge_error)
         self._bridge.documentSaved.connect(self._refresh_thumbnail)
+        self._bridge.templateDocumentCreated.connect(self.templateDocumentCreated.emit, Qt.ConnectionType.QueuedConnection)
         self._bridge.thumbnailCompleted.connect(self._save_thumbnail)
         self._channel = QWebChannel(self._page)
         self._channel.registerObject("nativeCanvas", self._bridge)
@@ -663,7 +710,7 @@ class CanvasWindow(QMainWindow):
             self,
             t("canvas.dialog.importTitle"),
             "",
-            t("canvas.filter.drawnix"),
+            t("canvas.filter.canvasFiles"),
         )
         if not filename or not self._can_import():
             return
@@ -688,24 +735,56 @@ class CanvasWindow(QMainWindow):
         if error:
             self._ai_panel.set_status(error)
 
-    def _export_drawnix(self) -> None:
+    def _export_nemo_drawnix(self) -> None:
+        self._export_drawnix(compatible=False)
+
+    def _export_drawnix(self, *, compatible: bool = True) -> None:
         if self._bridge is None:
             return
-        self._bridge.flush()
-        snapshot = self._bridge.currentSnapshot()
+        extension = ".drawnix" if compatible else NEMO_CANVAS_EXTENSION
+        default_name = f"{t('canvas.title')}{extension}"
         filename, _ = QFileDialog.getSaveFileName(
             self,
-            t("canvas.dialog.exportTitle"),
-            f"{t('canvas.title')}.drawnix",
-            t("canvas.filter.drawnix"),
+            t("canvas.dialog.exportTitle" if compatible else "canvas.dialog.exportNemoTitle"),
+            default_name,
+            t("canvas.filter.drawnix" if compatible else "canvas.filter.nemoCanvas"),
         )
         if not filename:
             return
         path = Path(filename)
-        if path.suffix.lower() != ".drawnix":
-            path = path.with_suffix(".drawnix")
+        if path.suffix.lower() != extension:
+            path = path.with_suffix(extension)
+        self._bridge.flush()
+        snapshot = self._bridge.currentSnapshot()
+        if compatible and any(
+            isinstance(element, dict) and any(key in element for key in ("nemoSymbol", "nemoRegion", "nemoRegionTitle"))
+            for element in snapshot["elements"]
+        ):
+            if self._page is None:
+                QMessageBox.warning(self, t("canvas.error.exportTitle"), t("canvas.error.snapshotInvalid"))
+                return
+
+            page = self._page
+            revision = self._bridge.revision
+
+            def save_compatible(elements) -> None:
+                if self._page is not page:
+                    return
+                if self._bridge.revision != revision:
+                    QMessageBox.warning(self, t("canvas.error.exportTitle"), t("canvas.error.canvasChangedDuringExport"))
+                    return
+                self._save_drawnix_export(path, {**snapshot, "elements": elements})
+
+            self._page.runJavaScript("window.nemoCompatibleElements?.()", save_compatible)
+            return
+        self._save_drawnix_export(path, snapshot, nemo_native=not compatible)
+
+    def _save_drawnix_export(self, path: Path, snapshot: dict, *, nemo_native: bool = False) -> None:
         try:
-            _write_text_atomically(path, _drawnix_file_payload(snapshot))
+            payload = _drawnix_file_payload(snapshot, nemo_native=nemo_native)
+            if len(payload.encode("utf-8")) > MAX_DRAWNIX_FILE_BYTES:
+                raise ValueError(t("canvas.error.exportTooLarge"))
+            _write_text_atomically(path, payload)
         except (OSError, TypeError, ValueError, MemoryError, RecursionError) as exc:
             QMessageBox.warning(self, t("canvas.error.exportTitle"), str(exc))
 
@@ -726,8 +805,8 @@ class CanvasWindow(QMainWindow):
         self._import_action.setEnabled(
             not importing and not self._applying_ai_operations and not self._manual_canvas_edit_locked
         )
-        self._title_bar.file_actions[1].setEnabled(not self._applying_ai_operations)
-        self._title_bar.file_actions[2].setEnabled(not self._applying_ai_operations)
+        for action in (self._export_action, self._nemo_export_action, self._png_export_action):
+            action.setEnabled(not self._applying_ai_operations)
         self._layout_action.setEnabled(
             self._renderer_ready and not importing and not self._applying_ai_operations and self._ai_worker is None
             and bool(self._bridge.currentSnapshot()["elements"])
@@ -785,7 +864,9 @@ class CanvasWindow(QMainWindow):
         self._ai_panel.append_message("user", prompt)
         if not layout_only:
             self._ai_panel.clear_prompt()
-        runtime = CanvasToolRuntime(self._canvas_command_requested.emit, transaction_id, layout_only=layout_only)
+        runtime = CanvasToolRuntime(
+            self._canvas_command_requested.emit, transaction_id, layout_only=layout_only, catalog_path=self._catalog_path,
+        )
         worker = AgentThread(
             context=AgentContext(llm_gateway=self._llm_gateway, registry=runtime, refresh_tool_definitions=True),
             api_messages=messages, session_id=self._document.document_id, parent=self,
@@ -935,11 +1016,17 @@ class CanvasWindow(QMainWindow):
             return
         operations = command.arguments.get("operations")
         if command.name == "create_diagram":
-            definition = command.arguments["definition"]
-            if command.arguments["format"] == "markdown":
-                operations = [{"type": "create_mindmap", "markdown": definition}]
+            diagram_format = command.arguments["format"]
+            if diagram_format == "library":
+                operations = [{
+                    "type": "create_library_diagram",
+                    "diagram": command.arguments["diagram"],
+                    "mode": command.arguments.get("mode", "append"),
+                }]
+            elif diagram_format == "markdown":
+                operations = [{"type": "create_mindmap", "markdown": command.arguments["definition"]}]
             else:
-                operations = [{"type": "create_flowchart", "mermaid": definition}]
+                operations = [{"type": "create_flowchart", "mermaid": command.arguments["definition"]}]
         expected_revision = bridge.renderer_element_revision
         self._pending_ai_application = (command, expected_revision)
         self._locked_canvas_transaction = command.transaction_id
@@ -981,7 +1068,12 @@ class CanvasWindow(QMainWindow):
             except ValueError as exc:
                 self._settle_canvas_command(error_result(str(exc)))
                 return
-            payload = {"status": "success", "data": {"canvas": self._current_ai_state()}}
+            data = {"canvas": self._current_ai_state()}
+            if result.get("insertedIds"):
+                data["inserted_ids"] = result["insertedIds"]
+            if result.get("diagnostics"):
+                data["diagnostics"] = result["diagnostics"]
+            payload = {"status": "success", "data": data}
             logger.info(
                 "Canvas UI applied trace_id=%s tool_call_id=%s tool=%s request_id=%s "
                 "transaction_id=%s renderer_revision=%s",
@@ -1046,13 +1138,18 @@ class CanvasWindow(QMainWindow):
     def _handle_download(self, download: QWebEngineDownloadRequest) -> None:
         suggested_name = Path(download.suggestedFileName()).name
         extension = Path(suggested_name).suffix.lower()
-        if extension not in {".png", ".drawnix"}:
+        if extension not in {".png", ".drawnix", NEMO_CANVAS_EXTENSION}:
             download.cancel()
             return
-        description = t("canvas.filter.png") if extension == ".png" else t("canvas.filter.drawnix")
+        description = t("canvas.filter.png") if extension == ".png" else (
+            t("canvas.filter.nemoCanvas") if extension == NEMO_CANVAS_EXTENSION else t("canvas.filter.drawnix")
+        )
         filename, _ = QFileDialog.getSaveFileName(
             self,
-            t("canvas.dialog.pngTitle") if extension == ".png" else t("canvas.dialog.exportTitle"),
+            t("canvas.dialog.pngTitle") if extension == ".png" else (
+                t("canvas.dialog.exportNemoTitle") if extension == NEMO_CANVAS_EXTENSION
+                else t("canvas.dialog.exportTitle")
+            ),
             suggested_name,
             description,
         )

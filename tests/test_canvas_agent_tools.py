@@ -110,3 +110,105 @@ def test_layout_refinement_does_not_expose_graph_mutations():
         _context(),
     )
     assert rejected["data"]["error_type"] == "param_invalid"
+
+
+@pytest.fixture
+def catalog_path(tmp_path):
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({
+        "version": 1,
+        "categories": [
+            {"id": "architecture", "zh": "软件架构", "en": "Architecture"},
+            {"id": "data", "zh": "数据", "en": "Data"},
+        ],
+        "symbols": [
+            {"id": "database-backup", "zh": "备份", "en": "Database backup",
+             "aliases": ["storage"], "categories": ["architecture"], "asset": "backup.json"},
+            {"id": "database", "zh": "数据库", "en": "Database",
+             "aliases": ["SQL"], "categories": ["architecture", "data"], "asset": "db.json"},
+        ],
+        "templates": [
+            {"id": "database-replica", "zh": "数据库复制", "en": "Database replica",
+             "aliases": [], "categories": ["data"], "diagram": {"nodes": []}},
+        ],
+    }), encoding="utf-8")
+    return path
+
+
+def test_canvas_catalog_search_reads_bundled_metadata_without_gui_dispatch(catalog_path):
+    runtime = CanvasToolRuntime(lambda _command: pytest.fail("unexpected dispatch"), "tx", catalog_path=catalog_path)
+    assert runtime.describe("search_canvas_library").read_only
+    result = runtime.execute("search_canvas_library", {"query": "Ｄａｔａｂａｓｅ", "limit": 1}, _context())
+    assert result["status"] == "success"
+    assert result["data"]["has_more"] is True
+    assert result["data"]["items"] == [{
+        "kind": "symbol", "id": "database", "zh": "数据库", "en": "Database",
+        "categories": ["architecture", "data"], "version": 1,
+    }]
+    result = runtime.execute(
+        "search_canvas_library", {"query": "数据库", "kind": "template", "category": "data"}, _context(),
+    )
+    assert [item["id"] for item in result["data"]["items"]] == ["database-replica"]
+    assert "diagram" not in result["data"]["items"][0]
+    for args in ({"category": "missing"}, {"limit": True}, {"limit": 21}):
+        assert runtime.execute("search_canvas_library", args, _context())["data"]["error_type"] == "param_invalid"
+
+
+def test_library_diagram_and_insert_validations_preserve_write_and_refinement_contracts(catalog_path):
+    calls = []
+
+    def dispatch(command):
+        calls.append(command)
+        data = {
+            "inserted_ids": ["new-store"], "diagnostics": ["Overlapping nodes: new-store, new-peer"],
+        } if command.name == "create_diagram" else {}
+        command.finish({"status": "success", "data": data})
+
+    runtime = CanvasToolRuntime(dispatch, "tx", catalog_path=catalog_path)
+    insert = {"base_revision": "r", "operations": [{"type": "insert_symbol", "symbol_id": "database", "y": 20}]}
+    assert runtime.execute("edit_canvas", insert, _context())["status"] == "error"
+    assert not calls
+    insert["operations"][0]["x"] = 10
+    assert runtime.execute("edit_canvas", insert, _context())["status"] == "success"
+
+    request = {"base_revision": "r2", "format": "library", "diagram": {
+        "category": "architecture",
+        "groups": [{"id": "cloud", "label": "云"}, {"id": "subnet", "label": "子网", "parent": "cloud"}],
+        "nodes": [{"id": "store", "label": "订单", "group": "subnet", "symbol_id": "missing"}],
+        "edges": [],
+    }}
+    assert runtime.execute("create_diagram", request, _context())["status"] == "error"
+    request["diagram"]["nodes"][0]["symbol_id"] = "database"
+    request["diagram"]["edges"] = [{"source": "store", "target": "missing"}]
+    assert runtime.execute("create_diagram", request, _context())["status"] == "error"
+    request["diagram"]["edges"] = []
+    created = runtime.execute("create_diagram", request, _context())
+    assert created["status"] == "success"
+    assert "layout diagnostics" in created["data"]["refinement"]
+    assert len(calls) == 2
+    assert calls[1].arguments == request
+    assert {item["function"]["name"] for item in runtime.definitions()} == {"get_canvas_state", "edit_canvas"}
+    refinement = {"base_revision": "r3", "operations": [{"type": "move", "id": "old-node", "x": 100, "y": 100}]}
+    assert runtime.execute("edit_canvas", refinement, _context())["status"] == "error"
+    assert len(calls) == 2
+    refinement["operations"][0]["id"] = "new-store"
+    assert runtime.execute("edit_canvas", refinement, _context())["status"] == "success"
+
+
+def test_canvas_state_keeps_library_semantics_without_vector_payloads():
+    elements = [
+        {"id": "outer", "type": "group"},
+        {"id": "inner", "type": "group", "groupId": "outer"},
+        {"id": "vpc", "groupId": "outer", "nemoRegion": {"label": "VPC"}},
+        {"id": "subnet", "groupId": "inner", "nemoRegion": {"label": "Subnet"}},
+        {"id": "title", "groupId": "inner", "nemoRegionTitle": True, "text": "Private subnet"},
+        {"id": "db", "groupId": "inner", "nemoSymbol": {"id": "database", "svg": "private-vector-data"}},
+    ]
+    state = canvas_state("doc", "rev", elements, [{"id": "db"}], ids=["db"])
+    assert state["selection"] == [{"id": "db", "text": "", "symbol_id": "database", "region_id": "subnet"}]
+    assert state["elements"][0]["region_id"] == "subnet"
+    assert state["elements"][1]["id"] == "subnet"
+    assert state["elements"][1]["region_id"] == "vpc"
+    assert state["elements"][1]["title_id"] == "title"
+    assert state["elements"][1]["text"] == "Private subnet"
+    assert "private-vector-data" not in json.dumps(state)

@@ -59,7 +59,7 @@ def test_canvas_creation_refines_the_new_geometry_in_one_undo(qtbot, tmp_path, m
     qtbot.waitUntil(lambda: window._ai_worker is None, timeout=20000)
 
     assert gateway.tools == [
-        {"create_diagram", "get_canvas_state", "edit_canvas"},
+        {"create_diagram", "get_canvas_state", "edit_canvas", "search_canvas_library"},
         {"get_canvas_state", "edit_canvas"},
         set(),
     ]
@@ -71,6 +71,92 @@ def test_canvas_creation_refines_the_new_geometry_in_one_undo(qtbot, tmp_path, m
     qtbot.waitUntil(lambda: not bridge.currentSnapshot()["elements"], timeout=5000)
     _trigger_history(window, qtbot, "Redo")
     qtbot.waitUntil(lambda: bridge.currentSnapshot()["elements"] == arranged, timeout=5000)
+    window.close()
+
+
+@pytest.mark.usefixtures("isolate_canvas_editor_geometry")
+def test_canvas_library_ai_search_builds_and_undoes_an_editable_grouped_diagram(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(i18n, "_current_lang", i18n.current_language())
+    i18n.init_language("en")
+    original = [{"id": "original", "type": "geometry", "shape": "rectangle", "points": [[40, 40], [140, 100]]}]
+    store = CanvasDocumentStore(tmp_path / "canvas")
+    document = store.create("Canvas library", elements=original)
+    narrow_label = "Label " + "i" * 28
+    wide_label = "Label " + "W" * 28
+
+    class Gateway:
+        def __init__(self):
+            self.revision = ""
+            self.results = []
+
+        def chat_stream(self, messages, tools, **_kwargs):
+            if not self.revision:
+                self.revision = json.loads(messages[-1]["content"].split("[Nemo canvas context]\n")[-1])["revision"]
+                yield {
+                    "type": "tool_call", "id": "lookup", "name": "search_canvas_library",
+                    "arguments": {"query": "database", "kind": "symbol"},
+                }
+            else:
+                result = json.loads(messages[-1]["content"])
+                self.results.append(result)
+                if len(self.results) == 1:
+                    assert result["status"] == "success"
+                    symbol = result["data"]["items"][0]
+                    yield {
+                        "type": "tool_call", "id": "generate", "name": "create_diagram",
+                        "arguments": {"base_revision": self.revision, "format": "library", "diagram": {
+                            "category": symbol["categories"][0],
+                            "groups": [{"id": "cloud", "label": "Cloud"}, {
+                                "id": "subnet", "label": "Subnet", "parent": "cloud",
+                            }],
+                            "nodes": [
+                                {"id": "source", "label": narrow_label, "symbol_id": symbol["id"], "group": "cloud"},
+                                {"id": "target", "label": wide_label, "symbol_id": symbol["id"], "group": "subnet"},
+                            ],
+                            "edges": [{"source": "source", "target": "target", "label": "replicate"}],
+                        }},
+                    }
+                else:
+                    yield {"type": "text", "delta": "The new diagram is ready."}
+            yield {"type": "done"}
+
+    gateway = Gateway()
+    window = CanvasWindow(document, store, BUNDLE_DIR / "drawnix", gateway)
+    window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(window)
+    window.show()
+    bridge = window._bridge
+    qtbot.waitUntil(lambda: window._renderer_ready, timeout=15000)
+    original = bridge.currentSnapshot()["elements"]
+    window._submit_canvas_prompt("Draw a network with a source database replicating to a private subnet.")
+    qtbot.waitUntil(lambda: window._ai_worker is None, timeout=20000)
+
+    assert len(gateway.results) == 2, gateway.results
+    result = gateway.results[-1]
+    assert result["status"] == "success", result
+    elements = bridge.currentSnapshot()["elements"]
+    assert any(element["id"] == "original" for element in elements)
+    nodes = {summarize_element(node)["text"]: node for node in elements if "nemoSymbol" in node}
+    assert set(nodes) == {narrow_label, wide_label}
+    assert {node["id"] for node in nodes.values()} <= set(result["data"]["inserted_ids"])
+    assert nodes[narrow_label]["groupId"] != nodes[wide_label]["groupId"]
+    widths = {
+        label: node["points"][1][0] - node["points"][0][0]
+        for label, node in nodes.items()
+    }
+    assert widths[wide_label] > widths[narrow_label]
+    regions = {node["groupId"]: node for node in elements if "nemoRegion" in node}
+    for node in nodes.values():
+        (x, y), (right, bottom) = node["points"]
+        (left, top), (region_right, region_bottom) = regions[node["groupId"]]["points"]
+        assert left < x < right < region_right
+        assert top < y < bottom < region_bottom
+    edge = next(node for node in elements if node.get("source", {}).get("boundId") == nodes[narrow_label]["id"])
+    assert edge["target"]["boundId"] == nodes[wide_label]["id"]
+    _trigger_history(window, qtbot, "Undo")
+    qtbot.waitUntil(lambda: bridge.currentSnapshot()["elements"] == original, timeout=5000)
+    _trigger_history(window, qtbot, "Redo")
+    qtbot.waitUntil(lambda: bridge.currentSnapshot()["elements"] == elements, timeout=5000)
     window.close()
 
 

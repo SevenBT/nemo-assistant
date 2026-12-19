@@ -14,7 +14,7 @@ pytestmark = pytest.mark.usefixtures("isolate_canvas_editor_geometry")
 
 def test_editor_inline_file_buttons_invoke_host_actions(qtbot, tmp_path, monkeypatch):
     calls = []
-    for method in ("_import_drawnix", "_export_drawnix", "_request_png_export"):
+    for method in ("_import_drawnix", "_export_drawnix", "_export_nemo_drawnix", "_request_png_export"):
         monkeypatch.setattr(
             CanvasWindow, method, lambda self, _checked=False, method=method: calls.append(method)
         )
@@ -26,7 +26,7 @@ def test_editor_inline_file_buttons_invoke_host_actions(qtbot, tmp_path, monkeyp
         window.show()
         bar = window.menuWidget()
         assert [action.text() for action in bar.file_actions] == [
-            t("canvas.action.import"), t("canvas.action.export"), t("canvas.action.exportPng"),
+            t("canvas.action.import"), t("canvas.action.export"), t("canvas.action.exportNemo"), t("canvas.action.exportPng"),
             t("canvas.ai.layoutAction"),
         ]
         assert bar.file_actions[0] is window._import_action
@@ -34,16 +34,16 @@ def test_editor_inline_file_buttons_invoke_host_actions(qtbot, tmp_path, monkeyp
             next(widget for widget in action.associatedObjects() if isinstance(widget, QToolButton))
             for action in bar.file_actions
         ]
-        for button in buttons[:3]:
+        for button in buttons[:4]:
             assert button.isVisible() and button.isEnabled()
             assert not bar.is_caption_at(button.mapTo(window, button.rect().center()))
-        assert buttons[3].isVisible() and not buttons[3].isEnabled()
+        assert buttons[4].isVisible() and not buttons[4].isEnabled()
         qtbot.mouseClick(buttons[0], Qt.MouseButton.LeftButton)
-        for button in buttons[1:3]:
+        for button in buttons[1:4]:
             button.setFocus()
             qtbot.keyClick(button, Qt.Key.Key_Space)
-        assert calls == ["_import_drawnix", "_export_drawnix", "_request_png_export"]
-        assert not buttons[3].isEnabled()
+        assert calls == ["_import_drawnix", "_export_drawnix", "_export_nemo_drawnix", "_request_png_export"]
+        assert not buttons[4].isEnabled()
     finally:
         window._shutdown_web_host()
 

@@ -61,6 +61,14 @@ SOFTWARE.
 
 Nemo bundles the published ELK JavaScript and runs layout in a local Web Worker.
 
+## Tabler Icons
+
+- Upstream: https://github.com/tabler/tabler-icons/tree/v3.34.1
+- Version: 3.34.1
+- License: MIT, included at `drawnix/assets/canvas-catalog/tabler-LICENSE.txt`
+
+The offline Canvas library includes a selection of Tabler outline icons stored as SVG path data.
+
 ---
 
 ## Drawnix static web application

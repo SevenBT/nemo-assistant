@@ -152,6 +152,42 @@ def test_drawnix_exchange_round_trip(tmp_path):
     assert exported["theme"] == payload["theme"]
 
 
+def test_nemo_canvas_copy_uses_a_distinct_extension_and_format_marker(tmp_path):
+    snapshot = {
+        "elements": [{"id": "symbol", "type": "geometry", "nemoSymbol": {"id": "infra.server"}}],
+        "viewport": None,
+        "theme": None,
+    }
+    path = tmp_path / "server.nemo-canvas"
+    path.write_text(_drawnix_file_payload(snapshot, nemo_native=True), encoding="utf-8")
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+
+    assert payload["type"] == "drawnix"
+    assert payload["nemo_canvas"] == {"version": 1}
+    assert _read_drawnix_file(path) == snapshot
+
+
+@pytest.mark.parametrize("marker", [None, {}, {"version": 2}, {"version": True}, {"version": 1, "extra": True}])
+def test_nemo_canvas_copy_rejects_missing_or_invalid_format_marker(tmp_path, marker):
+    from app.ui.canvas_window import NEMO_CANVAS_EXTENSION
+
+    payload = {
+        "type": "drawnix",
+        "version": 1,
+        "elements": [],
+        "viewport": None,
+        "nemo_canvas": marker,
+    }
+    if marker is None:
+        del payload["nemo_canvas"]
+    path = tmp_path / f"invalid{NEMO_CANVAS_EXTENSION}"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        _read_drawnix_file(path)
+
+
 def test_drawnix_import_normalizes_legacy_mind_topics(tmp_path):
     path = tmp_path / "legacy.drawnix"
     path.write_text(
@@ -593,7 +629,7 @@ def test_canvas_ai_sends_current_context_in_one_request(qtbot, tmp_path, select_
     assert bool(selected) is select_node
     assert "private-pixels" not in context
     assert {tool["function"]["name"] for tool in request["tools"]} == {
-        "create_diagram", "get_canvas_state", "edit_canvas",
+        "create_diagram", "get_canvas_state", "edit_canvas", "search_canvas_library",
     }
     assert window._ai_panel._history.toPlainText().count(answer) == 1
     assert not window._ai_panel._status.text()

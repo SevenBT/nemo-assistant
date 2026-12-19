@@ -32,7 +32,15 @@ when they are listed in that manifest.
 
 The desktop menu patch removes the Drawnix language picker and GitHub link
 from the application's menu. Nemo passes its startup language to Drawnix
-when loading the editor.
+when loading the editor. The patch also lets the adapter register the
+symbol renderer and place the library controls alongside the editor toolbar.
+
+The sync script copies the offline library from
+`resources/drawnix-adapter/catalog/` to `drawnix/assets/canvas-catalog/`.
+The editor and its AI tools read the same manifest. The bundled vector
+paths come from Tabler Icons 3.34.1, with its MIT notice copied alongside
+the manifest. Templates use the same structured diagram format as AI
+creation, including editable regions and bound connections.
 
 The adapter uses the upstream locked `elkjs@0.9.3` package to lay out Plait
 elements in a dedicated Web Worker. The build copies the corresponding worker
@@ -49,6 +57,8 @@ PNGs with native Qt widgets and starts WebEngine when the user opens the editor.
 Use `--dist` only for a prebuilt output that already contains the Nemo bridge
 symbols. This mode rejects an unmodified upstream web build.
 
-The current adapter-enabled output with the ELK worker is 6,156,804 bytes across 55 runtime files (about 6.16 MB / 5.87 MiB). The worker contributes about 1.59 MB before compression.
+The generated `NEMO_DRAWNIX_RESOURCES.json` records the exact number of
+runtime files and their uncompressed size for each build. The ELK worker
+contributes about 1.59 MB before compression.
 The final installer size depends mostly on the Qt WebEngine runtime. Measure the
 PyInstaller output after resource or dependency changes.

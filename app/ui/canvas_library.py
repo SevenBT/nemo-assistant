@@ -442,6 +442,7 @@ class CanvasLibrary(QWidget):
                     lambda: self._refresh(self._selected_id())
                 )
             editor.thumbnailSaved.connect(self._refresh_preview)
+            editor.templateDocumentCreated.connect(self.open_document)
 
             def forget_editor():
                 if self._editors.get(document.document_id) is editor:

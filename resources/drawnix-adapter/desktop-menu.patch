@@ -1,29 +1,41 @@
 diff --git a/packages/drawnix/src/drawnix.tsx b/packages/drawnix/src/drawnix.tsx
 --- a/packages/drawnix/src/drawnix.tsx
 +++ b/packages/drawnix/src/drawnix.tsx
-@@ -69,6 +69,7 @@
+@@ -69,6 +69,9 @@
    }) => void;
    onLanguageChange?: (language: Language) => void;
    afterInit?: (board: PlaitBoard) => void;
 +  onOpenFile?: () => void;
++  extraPlugins?: PlaitPlugin[];
++  creationToolbarContent?: React.ReactNode;
    tutorial?: boolean;
  } & React.HTMLAttributes<HTMLDivElement>;
 
-@@ -100,6 +101,7 @@
+@@ -100,6 +103,9 @@
    onPreferenceChange,
    onLanguageChange,
    afterInit,
 +  onOpenFile,
++  extraPlugins = [],
++  creationToolbarContent,
    tutorial = false,
  }) => {
    const options: PlaitBoardOptions = {
-@@ -258,7 +260,7 @@
+@@ -207,5 +213,6 @@
+     withFreehand,
+     buildPencilPlugin(updateAppState),
+     buildTextLinkPlugin(updateAppState),
+     buildToolStateSyncPlugin(syncBoardPointerToToolState),
++    ...extraPlugins,
+   ];
+@@ -258,7 +265,8 @@
              >
                {tutorial && board && <Tutorial />}
              </Board>
 -            <AppToolbar></AppToolbar>
 +            <AppToolbar onOpenFile={onOpenFile}></AppToolbar>
              <CreationToolbar></CreationToolbar>
++            {creationToolbarContent}
              <ZoomToolbar></ZoomToolbar>
              <ThemeToolbar></ThemeToolbar>
 diff --git a/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx b/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
