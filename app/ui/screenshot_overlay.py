@@ -1714,6 +1714,25 @@ class ScreenshotOverlay(QWidget):
         if event.isAutoRepeat():
             return
 
+        # QShortcut does not consistently receive synthetic Ctrl+Alt key
+        # events on Windows' offscreen Qt platform. Match the configured
+        # screenshot bindings here as a keyboard-event fallback.
+        if self._state == "SELECTED":
+            pressed_combo = normalize_combo(
+                QKeySequence(event.keyCombination()).toString(
+                    QKeySequence.SequenceFormat.PortableText
+                )
+            )
+            bindings = read_hotkeys()
+            for action in get_hotkey_actions():
+                if (
+                    action.scope == "screenshot"
+                    and normalize_combo(bindings.get(action.id, "")) == pressed_combo
+                    and self.trigger_shortcut(action.id)
+                ):
+                    event.accept()
+                    return
+
         modifiers = event.modifiers()
         if (
             self._state == "OCR_SELECT"
