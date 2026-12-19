@@ -148,7 +148,7 @@ class CanvasTitleBar(QFrame):
         right = self.width() - self._controls.sizeHint().width() - 8
         center = self.width() // 2
         available = max(0, 2 * min(center - left, right - center))
-        width = max(120, min(max(120, available), max(0, right - left)))
+        width = min(available, max(0, right - left))
         x = center - width // 2
         self.document_title.setGeometry(x, 0, width, self.height() - 1)
 
