@@ -35,6 +35,7 @@ a = Analysis(
         # dir. Built-in tools live in the app.tools package (collected
         # automatically).
         ('assets', 'assets'),
+        ('drawnix', 'drawnix'),
     ],
     hiddenimports=[
         *httpx_hiddenimports,
@@ -53,6 +54,8 @@ a = Analysis(
         'PyQt6.QtCore',
         'PyQt6.QtGui',
         'PyQt6.QtWidgets',
+        'PyQt6.QtWebEngineCore',
+        'PyQt6.QtWebEngineWidgets',
         # Built-in app modules are collected above. User-added tools that need
         # extra third-party packages should install them into user tool runtime.
         'runpy',

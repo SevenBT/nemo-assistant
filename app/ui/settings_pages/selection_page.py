@@ -17,6 +17,7 @@ from app.config.config import cfg
 from app.desktop.selection_actions_config import BUILTIN_IDS, PRESET_IDS, normalize_selection_actions
 from app.i18n import t
 from app.ui.selection_icons import SELECTION_ICONS, selection_icon
+from app.ui.style import ThemedDialog, style_primary_button
 from app.ui.text_actions import (
     get_all_text_actions, get_default_text_action, get_selection_actions_config,
 )
@@ -24,7 +25,7 @@ from app.ui.text_actions import (
 _BUILTIN_PROMPTS = {"explain": "selectionExplainPrompt", "polish": "selectionPolishPrompt"}
 
 
-class ActionEditor(QDialog):
+class ActionEditor(ThemedDialog):
     """A native dialog also works when settings are embedded in stacked panels."""
 
     def __init__(self, record=None, *, builtin=None, parent=None):
@@ -154,6 +155,7 @@ class SelectionPage(QScrollArea):
 
         add_row = QHBoxLayout()
         add = PrimaryPushButton(t("selection.actions.add"), container)
+        style_primary_button(add)
         add.clicked.connect(self._add)
         add_row.addWidget(add)
         self._templates = ComboBox(container)

@@ -1,0 +1,527 @@
+"""Browse saved Canvas documents without loading the Drawnix editor."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from html import escape
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from PyQt6.QtCore import QDateTime, QEvent, QLocale, QPoint, QRect, QSignalBlocker, QSize, Qt
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QIcon
+from PyQt6.QtWidgets import (
+    QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QSizePolicy, QSplitter, QStyle,
+    QStyledItemDelegate, QVBoxLayout, QWidget,
+)
+from qfluentwidgets import (
+    FluentIcon, PrimaryPushButton, PushButton, SearchLineEdit, StrongBodyLabel, SubtitleLabel, ToolButton,
+)
+
+from app.i18n import current_language, t
+from app.storage.canvas_store import CanvasDocument, CanvasDocumentStore
+from app.ui.canvas_preview import CanvasPreview
+from app.ui.style import get_current_theme, menu_stylesheet, style_primary_button, theme_text_color
+
+if TYPE_CHECKING:
+    from app.ui.canvas_window import CanvasWindow
+
+
+_CANVAS_TITLE_ROLE = Qt.ItemDataRole.UserRole + 1
+_CANVAS_DATE_ROLE = Qt.ItemDataRole.UserRole + 2
+
+
+class _CanvasListDelegate(QStyledItemDelegate):
+    """Paint the title and modification date as independently elided lines."""
+
+    def __init__(self, parent: QListWidget):
+        super().__init__(parent)
+        self.update_theme(get_current_theme())
+
+    def update_theme(self, theme: dict) -> None:
+        self._surface = QColor(theme["surface_raised"])
+        self._border = QColor(theme["border_solid"])
+        self._accent = QColor(theme["accent"])
+        self._hover = QColor(theme["text"])
+        self._hover.setAlpha(15)
+        self._colors = {}
+        for selected, background in ((False, "bg_solid"), (True, "surface_raised")):
+            color = QColor(theme_text_color("text", theme, background=theme[background]))
+            secondary = QColor(theme_text_color("text_secondary", theme, background=theme[background]))
+            self._colors[selected] = color, secondary, FluentIcon.DOCUMENT.icon(color=color)
+
+    def sizeHint(self, option, index):
+        return QSize(0, option.fontMetrics.height() * 2 + 17)
+
+    def paint(self, painter, option, index):
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        row = option.rect.adjusted(0, 2, -1, -2)
+        painter.save()
+        painter.setRenderHint(painter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        if selected:
+            painter.setBrush(self._surface)
+            painter.setPen(self._border)
+            painter.drawRoundedRect(row, 6, 6)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self._accent)
+            painter.drawRoundedRect(QRect(row.x() + 1, row.y() + 8, 3, row.height() - 16), 1, 1)
+        elif hovered:
+            painter.setBrush(self._hover)
+            painter.drawRoundedRect(row, 6, 6)
+        else:
+            painter.setPen(self._border)
+            painter.drawLine(row.bottomLeft() + QPoint(7, 0), row.bottomRight() - QPoint(7, 0))
+
+        left = row.left() + 10
+        color, secondary, icon = self._colors[selected]
+        if row.width() >= 170:
+            icon.paint(painter, QRect(left, row.center().y() - 8, 16, 16))
+            left += 25
+
+        width = max(0, row.right() - left - 8)
+        title_font = QFont(option.font)
+        if selected:
+            title_font.setWeight(QFont.Weight.DemiBold)
+        date_font = QFont(option.font)
+        if date_font.pointSizeF() > 0:
+            date_font.setPointSizeF(max(8, date_font.pointSizeF() - 1))
+        else:
+            date_font.setPixelSize(max(10, date_font.pixelSize() - 2))
+
+        title_metrics = QFontMetrics(title_font)
+        date_metrics = QFontMetrics(date_font)
+        title_top = row.center().y() - (title_metrics.height() + date_metrics.height() + 2) // 2
+        painter.setPen(color)
+        painter.setFont(title_font)
+        painter.drawText(
+            QRect(left, title_top, width, title_metrics.height()),
+            Qt.AlignmentFlag.AlignVCenter,
+            title_metrics.elidedText(index.data(_CANVAS_TITLE_ROLE), Qt.TextElideMode.ElideRight, width),
+        )
+        painter.setPen(secondary)
+        painter.setFont(date_font)
+        painter.drawText(
+            QRect(left, title_top + title_metrics.height() + 2, width, date_metrics.height()),
+            Qt.AlignmentFlag.AlignVCenter,
+            date_metrics.elidedText(index.data(_CANVAS_DATE_ROLE), Qt.TextElideMode.ElideRight, width),
+        )
+        painter.restore()
+
+
+class CanvasLibrary(QWidget):
+    """Browse saved canvases and open them in independent editor windows."""
+
+    def __init__(
+        self,
+        store: CanvasDocumentStore | None = None,
+        dist_dir: Path | str | None = None,
+        llm_gateway=None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._store = store or CanvasDocumentStore()
+        self._dist_dir = dist_dir
+        self._llm_gateway = llm_gateway
+        self._editors: dict[str, CanvasWindow] = {}
+        self._records: dict[str, CanvasDocument] = {}
+        self._preview_document: CanvasDocument | None = None
+        self._updated_date = ""
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._splitter.setChildrenCollapsible(False)
+        layout.addWidget(self._splitter)
+
+        sidebar = QWidget(self._splitter)
+        sidebar.setMinimumWidth(120)
+        sidebar.setMaximumWidth(280)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(10, 11, 10, 10)
+        sidebar_layout.setSpacing(9)
+        sidebar_header = QHBoxLayout()
+        sidebar_header.setSpacing(5)
+        self._sidebar_title = StrongBodyLabel(t("canvas.library.title"), sidebar)
+        self._sidebar_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._sidebar_title.setTextFormat(Qt.TextFormat.PlainText)
+        self._sidebar_title.setToolTip(t("canvas.library.title"))
+        self._new_button = PushButton("+", sidebar)
+        self._new_button.setFixedWidth(32)
+        self._new_button.setAccessibleName(t("canvas.library.new"))
+        self._new_button.setToolTip(t("canvas.library.new"))
+        self._new_button.clicked.connect(self._create_document)
+        sidebar_header.addWidget(self._sidebar_title, 1)
+        sidebar_header.addWidget(self._new_button)
+        sidebar_layout.addLayout(sidebar_header)
+
+        self._search = SearchLineEdit(sidebar)
+        self._search.setTextMargins(0, 0, 29, 0)
+        self._search.setPlaceholderText(t("canvas.library.search"))
+        self._search.setAccessibleName(t("canvas.library.search"))
+        self._search.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._search.textChanged.connect(self._filter_documents)
+        self._search.textChanged.connect(self._adjust_search_margin)
+        sidebar_layout.addWidget(self._search)
+        self._documents = QListWidget(sidebar)
+        self._documents.setObjectName("canvasDocumentList")
+        self._documents.setAccessibleName(t("canvas.library.title"))
+        self._documents.setFrameShape(QFrame.Shape.NoFrame)
+        self._documents.setMouseTracking(True)
+        self._documents.setUniformItemSizes(True)
+        self._documents.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._documents.setItemDelegate(_CanvasListDelegate(self._documents))
+        self._documents.currentItemChanged.connect(self._update_details)
+        self._documents.itemDoubleClicked.connect(lambda _item: self._open_selected())
+        self._documents.installEventFilter(self)
+        sidebar_layout.addWidget(self._documents, 1)
+        self._list_empty = QLabel(sidebar)
+        self._list_empty.setTextFormat(Qt.TextFormat.PlainText)
+        self._list_empty.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        self._list_empty.setWordWrap(True)
+        sidebar_layout.addWidget(self._list_empty, 1)
+        self._splitter.addWidget(sidebar)
+        self._sidebar = sidebar
+
+        self._details = QWidget(self._splitter)
+        self._details.setMinimumWidth(166)
+        detail_layout = QVBoxLayout(self._details)
+        detail_layout.setContentsMargins(12, 11, 12, 12)
+        detail_layout.setSpacing(8)
+        self._header = QWidget(self._details)
+        self._header_layout = QHBoxLayout(self._header)
+        self._header_layout.setContentsMargins(0, 0, 0, 0)
+        self._header_layout.setSpacing(6)
+        metadata = QVBoxLayout()
+        metadata.setSpacing(1)
+        self._detail_title = SubtitleLabel(self._header)
+        self._updated = QLabel(self._header)
+        for label in (self._detail_title, self._updated):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            metadata.addWidget(label)
+        self._header_layout.addLayout(metadata, 1)
+
+        self._open_button = PrimaryPushButton(FluentIcon.EDIT, t("canvas.library.open"), self._header)
+        style_primary_button(self._open_button)
+        self._open_button.clicked.connect(self._open_selected)
+        self._more_button = ToolButton(FluentIcon.MORE, self._header)
+        self._more_button.setAccessibleName(t("canvas.library.more"))
+        self._more_button.setToolTip(t("canvas.library.more"))
+        self._more_menu = QMenu(self._more_button)
+        self._more_menu.addAction(t("canvas.library.rename"), self._rename_selected)
+        self._more_menu.addAction(t("canvas.library.delete"), self._delete_selected)
+        self._more_button.clicked.connect(self._show_more_menu)
+        self._header_layout.addWidget(self._open_button)
+        self._header_layout.addWidget(self._more_button)
+        detail_layout.addWidget(self._header)
+
+        self._preview_frame = QFrame(self._details)
+        self._preview_frame.setObjectName("canvasPreviewFrame")
+        preview_layout = QVBoxLayout(self._preview_frame)
+        preview_layout.setContentsMargins(2, 2, 2, 2)
+        self._preview = CanvasPreview(self._store, self._preview_frame)
+        preview_layout.addWidget(self._preview)
+        detail_layout.addWidget(self._preview_frame, 1)
+        self._footer = QWidget(self._details)
+        self._footer_layout = QHBoxLayout(self._footer)
+        self._footer_layout.setContentsMargins(0, 0, 0, 0)
+        self._footer_layout.addStretch()
+        self._footer.hide()
+        detail_layout.addWidget(self._footer)
+        self._splitter.addWidget(self._details)
+        self._splitter.setSizes([150, 350])
+        self._details.installEventFilter(self)
+        self._sidebar.installEventFilter(self)
+        self._detail_title.installEventFilter(self)
+        self._updated.installEventFilter(self)
+        QApplication.instance().paletteChanged.connect(self._apply_library_theme)
+        self._apply_library_theme()
+        self._refresh()
+
+    def _apply_library_theme(self) -> None:
+        theme = get_current_theme()
+        text = theme_text_color("text", theme, background=theme["bg_solid"])
+        secondary = theme_text_color("text_secondary", theme, background=theme["bg_solid"])
+        self._sidebar_title.setStyleSheet(f"color: {text}; background: transparent;")
+        self._detail_title.setStyleSheet(f"color: {text}; background: transparent;")
+        self._updated.setStyleSheet(f"color: {secondary}; background: transparent;")
+        self._list_empty.setStyleSheet(f"color: {secondary}; background: transparent;")
+        self._documents.setStyleSheet(
+            "QListWidget#canvasDocumentList { background: transparent; border: 0; }"
+        )
+        self._preview_frame.setStyleSheet(
+            f"QFrame#canvasPreviewFrame {{ background: {theme['surface_solid']};"
+            f" border: 1px solid {theme['border_solid']}; border-radius: 7px; }}"
+        )
+        self._more_menu.setStyleSheet(menu_stylesheet(theme))
+        self._documents.itemDelegate().update_theme(theme)
+        self._documents.viewport().update()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize:
+            if watched is self._details:
+                self._position_open_button(event.size().width())
+            elif watched is self._sidebar:
+                self._set_new_button_width(event.size().width())
+            elif watched is self._detail_title or watched is self._updated:
+                self._elide_label(watched, event.size().width())
+        elif watched is self._documents and event.type() == QEvent.Type.KeyPress:
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._open_selected()
+                return True
+        return super().eventFilter(watched, event)
+
+    def _set_new_button_width(self, width: int) -> None:
+        if width >= 170:
+            self._new_button.setIcon(FluentIcon.ADD)
+            self._new_button.setText(t("canvas.library.new"))
+            self._new_button.setMinimumWidth(0)
+            self._new_button.setMaximumWidth(16777215)
+        else:
+            self._new_button.setIcon(QIcon())
+            self._new_button.setText("+")
+            self._new_button.setFixedWidth(32)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._refresh()
+        self._set_new_button_width(self._sidebar.width())
+        self._position_open_button(self._details.width())
+        self._update_metadata_text()
+        self._preview.set_document(self._preview_document)
+
+    def _position_open_button(self, width: int) -> None:
+        # The details pane can also change width when the splitter is dragged.
+        compact = width < 345
+        target = self._footer if compact else self._header
+        if self._open_button.parentWidget() is not target:
+            if compact:
+                self._header_layout.removeWidget(self._open_button)
+                self._footer_layout.addWidget(self._open_button)
+            else:
+                self._footer_layout.removeWidget(self._open_button)
+                self._header_layout.insertWidget(1, self._open_button)
+        has_document = self._preview_document is not None
+        self._open_button.setVisible(has_document)
+        self._footer.setVisible(compact and has_document)
+
+    @staticmethod
+    def _format_date(value: str) -> str:
+        try:
+            timestamp = datetime.fromisoformat(value).astimezone()
+        except (ValueError, OSError, OverflowError):
+            return value
+        locale = QLocale("zh_CN" if current_language() == "zh" else "en_US")
+        return locale.toString(
+            QDateTime(timestamp), t("canvas.library.dateFormat")
+        )
+
+    def _adjust_search_margin(self, text: str) -> None:
+        self._search.setTextMargins(0, 0, 59 if text else 29, 0)
+
+    def _refresh(self, selected_id: str | None = None) -> None:
+        self._records = {document.document_id: document for document in self._store.list_documents()}
+        self._filter_documents(self._search.text(), selected_id)
+
+    def _filter_documents(self, query: str, selected_id: str | None = None) -> None:
+        if selected_id is None:
+            selected_id = self._selected_id()
+        query = query.strip().casefold()
+        selected_row = 0
+        with QSignalBlocker(self._documents):
+            self._documents.clear()
+            for document in self._records.values():
+                if query and query not in document.title.casefold():
+                    continue
+                item = QListWidgetItem(f"{document.title}    {document.updated_at}")
+                item.setData(Qt.ItemDataRole.UserRole, document.document_id)
+                item.setData(_CANVAS_TITLE_ROLE, document.title)
+                date = self._format_date(document.updated_at)
+                item.setData(_CANVAS_DATE_ROLE, date)
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{document.title}, {date}")
+                item.setToolTip(escape(document.title))
+                self._documents.addItem(item)
+                if document.document_id == selected_id:
+                    selected_row = self._documents.count() - 1
+            self._documents.setCurrentRow(selected_row)
+        has_results = self._documents.count() > 0
+        self._documents.setVisible(has_results)
+        self._list_empty.setVisible(not has_results)
+        self._list_empty.setText(
+            t("canvas.library.noMatches" if self._records else "canvas.library.noDocuments")
+        )
+        self._update_details()
+
+    def _update_details(self) -> None:
+        self._preview_document = self._records.get(self._selected_id())
+        has_document = self._preview_document is not None
+        self._header.setVisible(has_document)
+        self._open_button.setEnabled(has_document)
+        self._more_button.setEnabled(has_document)
+        self._position_open_button(self._details.width())
+        self._update_metadata_text()
+        if self.isVisible():
+            self._preview.set_document(self._preview_document)
+
+    def _update_metadata_text(self) -> None:
+        document = self._preview_document
+        self._updated_date = self._format_date(document.updated_at) if document else ""
+        texts = (
+            document.title if document else "",
+            t("canvas.library.updated", date=self._updated_date) if document else "",
+        )
+        for label, text in zip((self._detail_title, self._updated), texts):
+            label.setAccessibleName(text)
+            label.setToolTip(escape(text))
+            self._elide_label(label, label.width())
+
+    def _elide_label(self, label: QLabel, width: int) -> None:
+        metrics = label.fontMetrics()
+        text = label.accessibleName()
+        if label is self._updated and metrics.horizontalAdvance(text) > width:
+            text = self._updated_date
+        label.setText(metrics.elidedText(text, Qt.TextElideMode.ElideRight, width))
+
+    def _show_more_menu(self) -> None:
+        position = self._more_button.mapToGlobal(QPoint(self._more_button.width(), self._more_button.height()))
+        position.setX(position.x() - self._more_menu.sizeHint().width())
+        self._more_menu.popup(position)
+
+    def _selected_id(self) -> str | None:
+        item = self._documents.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def _create_document(self) -> None:
+        document = self._store.create(t("canvas.untitled"))
+        with QSignalBlocker(self._search):
+            self._search.clear()
+        self._adjust_search_margin("")
+        self._refresh(document.document_id)
+        self._open_document(document)
+
+    def _open_selected(self) -> None:
+        document_id = self._selected_id()
+        editor = self._editors.get(document_id)
+        if editor is not None:
+            self._show_editor(editor)
+            return
+        document = self._store.load(document_id) if document_id else None
+        if document is not None:
+            self._open_document(document)
+
+    def open_document(self, document_id: str) -> bool:
+        """Select and open a document linked from another Nemo surface."""
+        try:
+            document = self._store.load(document_id)
+        except (OSError, ValueError):
+            return False
+        if document is None:
+            return False
+        with QSignalBlocker(self._search):
+            self._search.clear()
+        self._adjust_search_margin("")
+        self._refresh(document_id)
+        self._open_document(document)
+        return True
+
+    def _open_document(self, document: CanvasDocument) -> None:
+        editor = self._editors.get(document.document_id)
+        if editor is None:
+            from app.ui.canvas_window import CanvasWindow
+
+            editor = CanvasWindow(
+                document=document,
+                store=self._store,
+                dist_dir=self._dist_dir,
+                llm_gateway=self._llm_gateway,
+            )
+            self._editors[document.document_id] = editor
+            if editor._bridge is not None:
+                editor._bridge.documentSaved.connect(
+                    lambda: self._refresh(self._selected_id())
+                )
+            editor.thumbnailSaved.connect(self._refresh_preview)
+            editor.templateDocumentCreated.connect(self.open_document)
+
+            def forget_editor():
+                if self._editors.get(document.document_id) is editor:
+                    self._editors.pop(document.document_id)
+
+            editor.destroyed.connect(forget_editor)
+        self._show_editor(editor)
+
+    @staticmethod
+    def _show_editor(editor: CanvasWindow) -> None:
+        if editor.isMinimized() and editor.isMaximized() and QApplication.platformName() == "windows":
+            # Re-establish the normal bounds before unminimizing the native frame.
+            normal_geometry = editor.normalGeometry()
+            editor.hide()
+            editor.setWindowState(Qt.WindowState.WindowNoState)
+            editor.setGeometry(normal_geometry)
+            editor.show()
+            editor.showMaximized()
+        elif editor.isMinimized():
+            editor.setWindowState(editor.windowState() & ~Qt.WindowState.WindowMinimized)
+        editor.show()
+        editor.raise_()
+        editor.activateWindow()
+
+    def _rename_selected(self) -> None:
+        document_id = self._selected_id()
+        document = self._store.get(document_id) if document_id else None
+        if document is None:
+            return
+        title, accepted = QInputDialog.getText(
+            self,
+            t("canvas.dialog.renameTitle"),
+            t("canvas.dialog.renameLabel"),
+            text=document.title,
+        )
+        if accepted:
+            editor = self._editors.get(document_id)
+            if editor is not None and editor._bridge is not None and not editor._bridge.flush():
+                return
+            try:
+                renamed = self._store.rename(document_id, title)
+            except (TypeError, ValueError) as exc:
+                QMessageBox.warning(self, t("canvas.error.renameTitle"), t("canvas.error.renameInvalid"))
+                return
+            if editor is not None:
+                if editor._document is not None:
+                    editor._document.title = renamed.title
+                editor.setWindowTitle(renamed.title)
+            self._refresh(document_id)
+
+    def _delete_selected(self) -> None:
+        document_id = self._selected_id()
+        document = self._store.get(document_id) if document_id else None
+        if document is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            t("canvas.dialog.deleteTitle"),
+            t("canvas.dialog.deleteConfirmation", title=document.title),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        editor = self._editors.get(document_id)
+        if editor is not None and not editor.close():
+            return
+        self._editors.pop(document_id, None)
+        self._store.delete(document_id)
+        self._refresh()
+
+    def _refresh_preview(self, document_id: str) -> None:
+        if self.isVisible() and document_id == self._selected_id():
+            self._preview.set_document(self._preview_document)
+
+    def close_editors(self) -> bool:
+        for document_id, editor in tuple(self._editors.items()):
+            if not editor.close():
+                return False
+            self._editors.pop(document_id, None)
+        return True

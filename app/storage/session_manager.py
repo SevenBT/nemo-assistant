@@ -45,9 +45,9 @@ class SessionManager:
 
     def _save(self, session: Session):
         """原子写入：先写同目录临时文件，再 os.replace 替换，避免写一半崩溃损坏 JSON。"""
-        data = json.dumps(session.to_dict(), ensure_ascii=False, indent=2)
-        path = self._path(session.id)
         with self._lock:
+            data = json.dumps(session.to_dict(), ensure_ascii=False, indent=2)
+            path = self._path(session.id)
             fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -111,10 +111,9 @@ class SessionManager:
         return session
 
     def delete(self, session_id: str):
-        self._sessions.pop(session_id, None)
-        p = self._path(session_id)
-        if p.exists():
-            p.unlink()
+        with self._lock:
+            self._sessions.pop(session_id, None)
+            self._path(session_id).unlink(missing_ok=True)
 
     def archive(self, session_id: str):
         """归档会话（软删除）：从列表移除但保留数据，可在设置中恢复。
@@ -160,9 +159,25 @@ class SessionManager:
         self._save(session)
 
     def save_session(self, session_id: str):
-        session = self._sessions.get(session_id)
-        if session:
-            self._save(session)
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if session:
+                self._save(session)
+
+    def remember_loaded_tools(self, session_id: str, tool_ids: tuple[str, ...]) -> None:
+        """Persist ordered IDs independently of the replayable message history."""
+        with self._lock:
+            session = self._sessions[session_id]
+            previous = session.loaded_tool_ids
+            merged = list(dict.fromkeys([*previous, *tool_ids]))
+            if merged == previous:
+                return
+            session.loaded_tool_ids = merged
+            try:
+                self._save(session)
+            except OSError:
+                session.loaded_tool_ids = previous
+                raise
 
     def update_system_prompt(self, session_id: str, system_prompt: str):
         """更新会话的 System Prompt"""

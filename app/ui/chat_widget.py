@@ -150,6 +150,7 @@ class MessageBubble(QFrame):
     copy_requested = pyqtSignal(object)
     regenerate_requested = pyqtSignal(object)
     edit_requested = pyqtSignal(object)
+    open_canvas_requested = pyqtSignal(str)
     # 文本实际完成布局后发出，ChatWidget 据此在新 maximum 上执行受控回底。
     content_rendered = pyqtSignal()
 
@@ -241,6 +242,7 @@ class MessageBubble(QFrame):
         # 工具摘要区域 — 仅 AI 消息显示
         if not self._is_user:
             self._tool_summary = ToolSummaryWidget()
+            self._tool_summary.open_canvas_requested.connect(self.open_canvas_requested)
             layout.addWidget(self._tool_summary)
             # 填充已有的工具调用（load_session 使用）
             for tc in message.tool_calls:
@@ -426,6 +428,7 @@ class ChatWidget(QWidget):
     copy_message = pyqtSignal(object)       # 复制某条 AI 回复（Message）
     regenerate_message = pyqtSignal(object)  # 重新生成某条 AI 回复（Message）
     edit_message = pyqtSignal(object)        # 编辑某条用户消息（Message）
+    open_canvas_requested = pyqtSignal(str)
 
     _MAX_CONTENT_WIDTH = 760  # content column max width; centered when viewport is wider
     _PANEL_RAIL_GAP = 6       # 锚点面板与轨道之间的间隙
@@ -643,6 +646,7 @@ class ChatWidget(QWidget):
         bubble.copy_requested.connect(self.copy_message)
         bubble.regenerate_requested.connect(self.regenerate_message)
         bubble.edit_requested.connect(self.edit_message)
+        bubble.open_canvas_requested.connect(self.open_canvas_requested)
         bubble.content_rendered.connect(self.scroll_bottom)
 
     def _refresh_action_targets(self):

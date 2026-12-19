@@ -314,6 +314,7 @@ class NotesPanel(QWidget):
     note_updated = pyqtSignal(int, str, str)
 
     _MAX_EDITOR_WIDTH = 760  # content column max width; centered when editor is wider
+    _MIN_LIST_WIDTH = 210
 
     def __init__(self, note_mgr: NoteManager, parent=None):
         super().__init__(parent)
@@ -356,22 +357,23 @@ class NotesPanel(QWidget):
         # Left: note list
         self._list_panel = QWidget()
         self._list_panel.setObjectName("noteListPanel")
-        self._list_panel.setMinimumWidth(120)
+        # Keep the type tabs readable when the notes sidebar is narrowed.
+        # The segmented control needs more room than the list rows themselves.
+        self._list_panel.setMinimumWidth(self._MIN_LIST_WIDTH)
         list_panel_layout = QVBoxLayout(self._list_panel)
         list_panel_layout.setContentsMargins(8, 10, 8, 8)
         list_panel_layout.setSpacing(6)
 
-        # Type tabs + new (+) button on one row (mirror the session panel header)
+        # Follow the session sidebar pattern: the panel action lives in the
+        # header and the type tabs get their own row so they never overlap.
         header_row = QHBoxLayout()
         header_row.setContentsMargins(2, 0, 2, 0)
         header_row.setSpacing(6)
 
-        self._pivot = SegmentedWidget()
-        self._pivot.addItem(_TAB_NOTE, t("notes.tab.note"))
-        self._pivot.addItem(_TAB_STICKY, t("notes.tab.sticky"))
-        self._pivot.setCurrentItem(self._current_tab)
-        self._pivot.currentItemChanged.connect(self._on_tab_changed)
-        header_row.addWidget(self._pivot)
+        title = CaptionLabel(t("nav.notes"))
+        title.setObjectName("panelTitle")
+        title.setFont(QApplication.font())
+        header_row.addWidget(title)
         header_row.addStretch()
 
         self._new_btn = TransparentToolButton(FluentIcon.ADD)
@@ -380,6 +382,22 @@ class NotesPanel(QWidget):
         self._new_btn.clicked.connect(lambda: self._on_new(self._current_tab))
         header_row.addWidget(self._new_btn)
         list_panel_layout.addLayout(header_row)
+
+        self._pivot = SegmentedWidget()
+        self._pivot.addItem(_TAB_NOTE, t("notes.tab.note"))
+        self._pivot.addItem(_TAB_STICKY, t("notes.tab.sticky"))
+        # The default Fluent segmented tabs reserve generous horizontal
+        # padding, which is useful in wide navigation but wastes the narrow
+        # notes sidebar. Keep the labels readable while leaving room for the
+        # sidebar border and scroll area.
+        for item in self._pivot.items.values():
+            item.setStyleSheet(
+                item.styleSheet()
+                + "\nPivotItem[hasIcon=false] { padding-left: 2px; padding-right: 2px; }"
+            )
+        self._pivot.setCurrentItem(self._current_tab)
+        self._pivot.currentItemChanged.connect(self._on_tab_changed)
+        list_panel_layout.addWidget(self._pivot)
 
         self._sticky_filter = ComboBox()
         for key in ("all", "visible", "hidden", "reminders"):
@@ -1101,7 +1119,7 @@ class NotesPanel(QWidget):
         sizes = self._splitter.sizes()
         list_width = sizes[0] if sizes[0] > 0 else (self._saved_list_width or 250)
         list_visible = sizes[0] > 0
-        cfg.set(cfg.noteListWidth, max(list_width, 120))
+        cfg.set(cfg.noteListWidth, max(list_width, self._MIN_LIST_WIDTH))
         cfg.set(cfg.noteListVisible, list_visible)
         super().hideEvent(event)
 
@@ -1411,7 +1429,7 @@ class NotesPanel(QWidget):
             self._splitter.setChildrenCollapsible(True)
             self._splitter.setSizes([0, total])
         else:
-            self._list_panel.setMinimumWidth(120)
+            self._list_panel.setMinimumWidth(self._MIN_LIST_WIDTH)
             self._splitter.setChildrenCollapsible(False)
             width = self._saved_list_width or cfg.get(cfg.noteListWidth)
             self._splitter.setSizes([width, total - width])

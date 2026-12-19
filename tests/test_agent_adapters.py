@@ -7,11 +7,12 @@ from types import SimpleNamespace
 import pytest
 
 from app.adapters.agent.checkpoint import FileCheckpointStore
-from app.adapters.agent.tools import RegistryToolRuntime
+from app.adapters.agent.tools import RegistryToolRuntime, ScopedRegistryToolRuntime, ToolGroup
 from app.agent.agent import Agent
 from app.agent.agent_context import AgentContext
 from app.agent.agent_hooks import AgentHook
 from app.agent.contracts import CheckpointSnapshot, ToolExecutionContext
+from app.agent.request_context import validate_messages
 from app.runtime.cancellation import CancellationToken
 from app.tools.base import BuiltinTool
 from app.tools.registry import ToolRegistry
@@ -41,6 +42,98 @@ class RecordingTool(BuiltinTool):
         if "nested" in params:
             params["nested"]["items"].append("mutated")
         return {"status": "success", "data": params["count"]}
+
+
+def test_scoped_tools_load_for_next_request_and_survive_reopening(monkeypatch, tmp_path):
+    from app.storage import session_manager
+
+    monkeypatch.setattr(session_manager, "SESSIONS_DIR", tmp_path)
+    sessions = session_manager.SessionManager()
+    chat = sessions.create()
+    registry = ToolRegistry()
+    tool = RecordingTool()
+    registry.register(tool)
+
+    def runtime_for(manager, session):
+        return ScopedRegistryToolRuntime(
+            registry,
+            initial_tool_ids=(),
+            loadable_groups=(ToolGroup("recording", "Record data", ("record",)),),
+            loaded_tool_ids=tuple(session.loaded_tool_ids),
+            retain_loaded_tools=lambda names: manager.remember_loaded_tools(session.id, names),
+        )
+
+    class Model:
+        def __init__(self):
+            self.names = []
+
+        def chat_stream(self, messages, tools, **kwargs):
+            validate_messages(messages)
+            self.names.append([definition["function"]["name"] for definition in tools])
+            if len(self.names) == 1:
+                yield {
+                    "type": "tool_call", "id": "load", "name": "load_toolset",
+                    "arguments": {"targets": ["recording", "record"]},
+                }
+                yield {
+                    "type": "tool_call", "id": "too-soon", "name": "record",
+                    "arguments": {"count": 1},
+                }
+            elif len(self.names) == 2:
+                yield {
+                    "type": "tool_call", "id": "record", "name": "record",
+                    "arguments": {"count": 2},
+                }
+            else:
+                yield {"type": "text", "delta": "Done"}
+            yield {"type": "done"}
+
+    runtime = runtime_for(sessions, chat)
+    model = Model()
+    result = Agent(AgentContext(
+        llm_gateway=model, registry=runtime, refresh_tool_definitions=True,
+    ), [{"role": "user", "content": "record"}]).run_sync()
+    assert result["ok"]
+    assert model.names == [["load_toolset"], ["load_toolset", "record"], ["load_toolset", "record"]]
+    assert tool.calls == [{"count": 2}]
+    validate_messages(result["messages"])
+    rejected = next(message for message in result["messages"] if message.get("tool_call_id") == "too-soon")
+    assert "not provided" in rejected["content"]
+
+    reopened = session_manager.SessionManager()
+    reopened_chat = reopened.get(chat.id)
+    assert reopened_chat.loaded_tool_ids == ["record"]
+    assert names_of(runtime_for(reopened, reopened_chat)) == ["load_toolset", "record"]
+    assert names_of(runtime_for(reopened, reopened.create())) == ["load_toolset"]
+    tool.enabled = False
+    disabled_runtime = runtime_for(reopened, reopened_chat)
+    assert disabled_runtime.definitions() == []
+    assert disabled_runtime.execute(
+        "record", {"count": 3}, ToolExecutionContext("", "trace", "call", CancellationToken()),
+    )["data"]["error_type"] == "permission"
+    assert tool.calls == [{"count": 2}]
+
+
+def names_of(runtime):
+    return [definition["function"]["name"] for definition in runtime.definitions()]
+
+
+def test_scoped_catalog_excludes_non_chat_tools_and_failed_load_does_not_expand():
+    registry = ToolRegistry()
+    registry.register(RecordingTool())
+    runtime = ScopedRegistryToolRuntime(
+        registry,
+        initial_tool_ids=(),
+        loadable_groups=(ToolGroup("records", "Record data", ("record",)),),
+        retain_loaded_tools=lambda _: pytest.fail("An invalid batch must not save tool state"),
+    )
+    context = ToolExecutionContext("", "trace", "call", CancellationToken())
+    result = runtime.execute("load_toolset", {"targets": ["records", "edit_canvas"]}, context)
+    assert result["status"] == "error"
+    assert names_of(runtime) == ["load_toolset"]
+    loader = runtime.definitions()[0]["function"]
+    assert "edit_canvas" not in loader["description"]
+    assert "Record an integer" not in loader["description"]
 
 
 @pytest.mark.parametrize("scenario", ["cast", "invalid", "disabled", "retry_safe", "unsafe", "missing"])

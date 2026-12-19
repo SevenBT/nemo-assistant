@@ -1,0 +1,4625 @@
+{
+  "version": 1,
+  "source": {
+    "name": "Tabler Icons",
+    "version": "3.34.1",
+    "url": "https://github.com/tabler/tabler-icons/tree/v3.34.1",
+    "license": "MIT"
+  },
+  "categories": [
+    {
+      "id": "architecture",
+      "zh": "软件架构",
+      "en": "Software architecture"
+    },
+    {
+      "id": "cloud",
+      "zh": "云部署与运维",
+      "en": "Cloud and deployment"
+    },
+    {
+      "id": "network",
+      "zh": "网络拓扑",
+      "en": "Network topology"
+    },
+    {
+      "id": "process",
+      "zh": "业务流程与泳道",
+      "en": "Business processes"
+    },
+    {
+      "id": "data",
+      "zh": "数据流与 ER",
+      "en": "Data flow and ER"
+    }
+  ],
+  "symbols": [
+    {
+      "id": "infra.user",
+      "zh": "用户",
+      "en": "User",
+      "aliases": [
+        "参与者",
+        "人员",
+        "访客",
+        "actor",
+        "visitor"
+      ],
+      "categories": [
+        "architecture",
+        "process",
+        "network"
+      ],
+      "asset": "icons/user.json"
+    },
+    {
+      "id": "infra.users",
+      "zh": "用户组",
+      "en": "Users",
+      "aliases": [
+        "团队",
+        "人群",
+        "多用户",
+        "team",
+        "audience"
+      ],
+      "categories": [
+        "architecture",
+        "process"
+      ],
+      "asset": "icons/users-group.json"
+    },
+    {
+      "id": "infra.client",
+      "zh": "客户端",
+      "en": "Desktop client",
+      "aliases": [
+        "电脑",
+        "桌面",
+        "前端",
+        "desktop",
+        "frontend"
+      ],
+      "categories": [
+        "architecture",
+        "network"
+      ],
+      "asset": "icons/device-desktop.json"
+    },
+    {
+      "id": "infra.mobile",
+      "zh": "移动端",
+      "en": "Mobile client",
+      "aliases": [
+        "手机",
+        "移动应用",
+        "mobile app",
+        "phone"
+      ],
+      "categories": [
+        "architecture",
+        "network"
+      ],
+      "asset": "icons/device-mobile.json"
+    },
+    {
+      "id": "infra.browser",
+      "zh": "浏览器",
+      "en": "Browser",
+      "aliases": [
+        "网页",
+        "网页应用",
+        "web",
+        "web client"
+      ],
+      "categories": [
+        "architecture"
+      ],
+      "asset": "icons/browser.json"
+    },
+    {
+      "id": "infra.service",
+      "zh": "应用服务",
+      "en": "Application service",
+      "aliases": [
+        "后端",
+        "API",
+        "微服务",
+        "backend",
+        "microservice"
+      ],
+      "categories": [
+        "architecture",
+        "cloud"
+      ],
+      "asset": "icons/app-window.json"
+    },
+    {
+      "id": "infra.gateway",
+      "zh": "API 网关",
+      "en": "API gateway",
+      "aliases": [
+        "网关",
+        "API 入口",
+        "反向代理",
+        "api ingress",
+        "reverse proxy"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/api.json"
+    },
+    {
+      "id": "infra.server",
+      "zh": "服务器",
+      "en": "Server",
+      "aliases": [
+        "应用服务器",
+        "主机",
+        "节点",
+        "host",
+        "compute node"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/server.json"
+    },
+    {
+      "id": "infra.proxy",
+      "zh": "代理",
+      "en": "Proxy",
+      "aliases": [
+        "转发",
+        "中转",
+        "代理服务",
+        "forward proxy",
+        "forwarder"
+      ],
+      "categories": [
+        "architecture",
+        "network"
+      ],
+      "asset": "icons/switch-horizontal.json"
+    },
+    {
+      "id": "infra.load-balancer",
+      "zh": "负载均衡",
+      "en": "Load balancer",
+      "aliases": [
+        "均衡器",
+        "流量分发",
+        "SLB",
+        "LB",
+        "ELB"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/arrows-split.json"
+    },
+    {
+      "id": "infra.database",
+      "zh": "数据库",
+      "en": "Database",
+      "aliases": [
+        "数据存储",
+        "持久化",
+        "DB",
+        "SQL",
+        "PostgreSQL",
+        "MySQL"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "data"
+      ],
+      "asset": "icons/database.json"
+    },
+    {
+      "id": "infra.cache",
+      "zh": "缓存",
+      "en": "Cache",
+      "aliases": [
+        "高速缓存",
+        "缓存服务",
+        "Redis",
+        "Memcached"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "data"
+      ],
+      "asset": "icons/bolt.json"
+    },
+    {
+      "id": "infra.queue",
+      "zh": "消息队列",
+      "en": "Message queue",
+      "aliases": [
+        "消息中间件",
+        "消息代理",
+        "MQ",
+        "RabbitMQ",
+        "SQS",
+        "broker"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "data"
+      ],
+      "asset": "icons/stack-2.json"
+    },
+    {
+      "id": "infra.events",
+      "zh": "事件总线",
+      "en": "Event bus",
+      "aliases": [
+        "事件分发",
+        "订阅",
+        "发布订阅",
+        "Kafka",
+        "Pub/Sub",
+        "pubsub",
+        "publish subscribe",
+        "event stream"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "data"
+      ],
+      "asset": "icons/broadcast.json"
+    },
+    {
+      "id": "infra.auth",
+      "zh": "认证服务",
+      "en": "Authentication service",
+      "aliases": [
+        "身份验证",
+        "登录",
+        "令牌",
+        "auth",
+        "OAuth",
+        "OIDC",
+        "SSO"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "process"
+      ],
+      "asset": "icons/key.json"
+    },
+    {
+      "id": "infra.authorization",
+      "zh": "授权服务",
+      "en": "Authorization",
+      "aliases": [
+        "权限",
+        "访问控制",
+        "authorization",
+        "RBAC",
+        "access control"
+      ],
+      "categories": [
+        "architecture",
+        "process"
+      ],
+      "asset": "icons/shield-lock.json"
+    },
+    {
+      "id": "infra.identity",
+      "zh": "身份提供者",
+      "en": "Identity provider",
+      "aliases": [
+        "身份服务",
+        "目录服务",
+        "IdP",
+        "IAM",
+        "identity"
+      ],
+      "categories": [
+        "architecture",
+        "cloud"
+      ],
+      "asset": "icons/id.json"
+    },
+    {
+      "id": "infra.payment",
+      "zh": "支付服务",
+      "en": "Payment service",
+      "aliases": [
+        "交易",
+        "退款",
+        "账单",
+        "checkout",
+        "billing"
+      ],
+      "categories": [
+        "architecture",
+        "process"
+      ],
+      "asset": "icons/credit-card.json"
+    },
+    {
+      "id": "infra.notification",
+      "zh": "通知服务",
+      "en": "Notification service",
+      "aliases": [
+        "推送",
+        "告警",
+        "消息",
+        "push",
+        "alert"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "process"
+      ],
+      "asset": "icons/bell.json"
+    },
+    {
+      "id": "infra.mail",
+      "zh": "邮件服务",
+      "en": "Mail service",
+      "aliases": [
+        "邮件",
+        "邮箱",
+        "SMTP",
+        "email"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "process"
+      ],
+      "asset": "icons/mail.json"
+    },
+    {
+      "id": "infra.messaging",
+      "zh": "即时消息",
+      "en": "Messaging",
+      "aliases": [
+        "会话",
+        "聊天",
+        "消息",
+        "chat",
+        "conversation"
+      ],
+      "categories": [
+        "architecture",
+        "process"
+      ],
+      "asset": "icons/message-circle.json"
+    },
+    {
+      "id": "infra.search",
+      "zh": "搜索服务",
+      "en": "Search service",
+      "aliases": [
+        "检索",
+        "索引",
+        "搜索引擎",
+        "Elasticsearch",
+        "OpenSearch"
+      ],
+      "categories": [
+        "architecture",
+        "data"
+      ],
+      "asset": "icons/search.json"
+    },
+    {
+      "id": "infra.storage",
+      "zh": "文件存储",
+      "en": "File store",
+      "aliases": [
+        "文件系统",
+        "磁盘",
+        "NFS",
+        "drive",
+        "filesystem"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "data"
+      ],
+      "asset": "icons/folder.json"
+    },
+    {
+      "id": "infra.config",
+      "zh": "配置中心",
+      "en": "Configuration service",
+      "aliases": [
+        "配置管理",
+        "参数",
+        "settings",
+        "config server"
+      ],
+      "categories": [
+        "architecture",
+        "cloud"
+      ],
+      "asset": "icons/settings.json"
+    },
+    {
+      "id": "infra.discovery",
+      "zh": "服务发现",
+      "en": "Service discovery",
+      "aliases": [
+        "注册中心",
+        "服务注册",
+        "registry",
+        "Consul"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/radar.json"
+    },
+    {
+      "id": "infra.scheduler",
+      "zh": "调度器",
+      "en": "Scheduler",
+      "aliases": [
+        "定时任务",
+        "定时器",
+        "cron",
+        "timer",
+        "job"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "process"
+      ],
+      "asset": "icons/clock.json"
+    },
+    {
+      "id": "infra.worker",
+      "zh": "后台工作进程",
+      "en": "Background worker",
+      "aliases": [
+        "消费者",
+        "任务执行",
+        "worker",
+        "consumer"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "data"
+      ],
+      "asset": "icons/cpu.json"
+    },
+    {
+      "id": "infra.monitoring",
+      "zh": "监控",
+      "en": "Monitoring",
+      "aliases": [
+        "健康监测",
+        "监控指标",
+        "可观测性",
+        "metrics",
+        "observability"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/activity.json"
+    },
+    {
+      "id": "infra.logging",
+      "zh": "日志",
+      "en": "Logging",
+      "aliases": [
+        "日志采集",
+        "日志服务",
+        "logs",
+        "log aggregation"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "data"
+      ],
+      "asset": "icons/file-text.json"
+    },
+    {
+      "id": "infra.tracing",
+      "zh": "分布式追踪",
+      "en": "Distributed tracing",
+      "aliases": [
+        "链路追踪",
+        "调用链",
+        "trace",
+        "telemetry"
+      ],
+      "categories": [
+        "architecture",
+        "cloud"
+      ],
+      "asset": "icons/route.json"
+    },
+    {
+      "id": "infra.dashboard",
+      "zh": "监控面板",
+      "en": "Dashboard",
+      "aliases": [
+        "控制台",
+        "仪表盘",
+        "Grafana",
+        "console"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "data"
+      ],
+      "asset": "icons/dashboard.json"
+    },
+    {
+      "id": "infra.code",
+      "zh": "代码",
+      "en": "Source code",
+      "aliases": [
+        "程序",
+        "脚本",
+        "source",
+        "script"
+      ],
+      "categories": [
+        "architecture",
+        "cloud"
+      ],
+      "asset": "icons/code.json"
+    },
+    {
+      "id": "infra.terminal",
+      "zh": "终端",
+      "en": "Terminal",
+      "aliases": [
+        "命令行",
+        "控制台",
+        "shell",
+        "CLI"
+      ],
+      "categories": [
+        "architecture",
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/terminal-2.json"
+    },
+    {
+      "id": "infra.external",
+      "zh": "外部系统",
+      "en": "External system",
+      "aliases": [
+        "第三方",
+        "公网",
+        "外部服务",
+        "internet",
+        "third party"
+      ],
+      "categories": [
+        "architecture",
+        "network"
+      ],
+      "asset": "icons/world.json"
+    },
+    {
+      "id": "infra.integration",
+      "zh": "系统集成",
+      "en": "Integration",
+      "aliases": [
+        "连接器",
+        "外部对接",
+        "plugin",
+        "adapter",
+        "connector"
+      ],
+      "categories": [
+        "architecture",
+        "process",
+        "data"
+      ],
+      "asset": "icons/plug-connected.json"
+    },
+    {
+      "id": "infra.ai",
+      "zh": "AI 服务",
+      "en": "AI service",
+      "aliases": [
+        "人工智能",
+        "助手",
+        "机器人",
+        "AI",
+        "agent",
+        "assistant"
+      ],
+      "categories": [
+        "architecture",
+        "data"
+      ],
+      "asset": "icons/robot.json"
+    },
+    {
+      "id": "infra.model",
+      "zh": "模型服务",
+      "en": "Model service",
+      "aliases": [
+        "大模型",
+        "模型推理",
+        "LLM",
+        "inference"
+      ],
+      "categories": [
+        "architecture",
+        "data"
+      ],
+      "asset": "icons/brain.json"
+    },
+    {
+      "id": "infra.webhook",
+      "zh": "Webhook",
+      "en": "Webhook",
+      "aliases": [
+        "回调",
+        "钩子",
+        "HTTP 回调",
+        "callback"
+      ],
+      "categories": [
+        "architecture",
+        "process",
+        "data"
+      ],
+      "asset": "icons/webhook.json"
+    },
+    {
+      "id": "infra.session",
+      "zh": "会话和令牌",
+      "en": "Session and token",
+      "aliases": [
+        "会话",
+        "票据",
+        "token",
+        "session"
+      ],
+      "categories": [
+        "architecture",
+        "process"
+      ],
+      "asset": "icons/ticket.json"
+    },
+    {
+      "id": "infra.feature-flag",
+      "zh": "功能开关",
+      "en": "Feature flag",
+      "aliases": [
+        "灰度开关",
+        "开关",
+        "feature toggle",
+        "rollout"
+      ],
+      "categories": [
+        "architecture",
+        "cloud"
+      ],
+      "asset": "icons/flag.json"
+    },
+    {
+      "id": "infra.policy",
+      "zh": "规则服务",
+      "en": "Policy service",
+      "aliases": [
+        "规则引擎",
+        "策略",
+        "policy engine",
+        "rules"
+      ],
+      "categories": [
+        "architecture",
+        "process"
+      ],
+      "asset": "icons/checklist.json"
+    },
+    {
+      "id": "infra.device",
+      "zh": "终端设备组",
+      "en": "Client devices",
+      "aliases": [
+        "多端",
+        "设备组",
+        "endpoint",
+        "clients"
+      ],
+      "categories": [
+        "architecture",
+        "network"
+      ],
+      "asset": "icons/devices.json"
+    },
+    {
+      "id": "infra.video",
+      "zh": "视频服务",
+      "en": "Video service",
+      "aliases": [
+        "视频",
+        "会议",
+        "影音",
+        "video call",
+        "streaming"
+      ],
+      "categories": [
+        "architecture",
+        "data"
+      ],
+      "asset": "icons/video.json"
+    },
+    {
+      "id": "infra.image",
+      "zh": "图像服务",
+      "en": "Image service",
+      "aliases": [
+        "图片",
+        "缩略图",
+        "图库",
+        "image processing",
+        "media"
+      ],
+      "categories": [
+        "architecture",
+        "data"
+      ],
+      "asset": "icons/photo.json"
+    },
+    {
+      "id": "infra.localization",
+      "zh": "本地化服务",
+      "en": "Localization service",
+      "aliases": [
+        "国际化",
+        "翻译",
+        "i18n",
+        "translation"
+      ],
+      "categories": [
+        "architecture"
+      ],
+      "asset": "icons/language.json"
+    },
+    {
+      "id": "infra.cloud",
+      "zh": "云环境",
+      "en": "Cloud",
+      "aliases": [
+        "云端",
+        "云平台",
+        "cloud provider",
+        "cloud region"
+      ],
+      "categories": [
+        "cloud",
+        "architecture",
+        "network"
+      ],
+      "asset": "icons/cloud.json"
+    },
+    {
+      "id": "infra.container",
+      "zh": "容器",
+      "en": "Container",
+      "aliases": [
+        "镜像实例",
+        "容器化",
+        "Docker",
+        "container image"
+      ],
+      "categories": [
+        "cloud",
+        "architecture"
+      ],
+      "asset": "icons/box.json"
+    },
+    {
+      "id": "infra.cluster",
+      "zh": "集群",
+      "en": "Cluster",
+      "aliases": [
+        "容器集群",
+        "计算集群",
+        "集群节点",
+        "Kubernetes",
+        "K8s"
+      ],
+      "categories": [
+        "cloud",
+        "architecture",
+        "network"
+      ],
+      "asset": "icons/hexagons.json"
+    },
+    {
+      "id": "infra.pod",
+      "zh": "Pod",
+      "en": "Pod",
+      "aliases": [
+        "容器组",
+        "工作负载",
+        "workload",
+        "Kubernetes"
+      ],
+      "categories": [
+        "cloud",
+        "architecture"
+      ],
+      "asset": "icons/cube.json"
+    },
+    {
+      "id": "infra.vm",
+      "zh": "虚拟机",
+      "en": "Virtual machine",
+      "aliases": [
+        "实例",
+        "虚拟化",
+        "VM",
+        "EC2",
+        "compute instance"
+      ],
+      "categories": [
+        "cloud",
+        "architecture"
+      ],
+      "asset": "icons/device-desktop-cog.json"
+    },
+    {
+      "id": "infra.function",
+      "zh": "云函数",
+      "en": "Cloud function",
+      "aliases": [
+        "函数计算",
+        "无服务器",
+        "Lambda",
+        "FaaS",
+        "serverless"
+      ],
+      "categories": [
+        "cloud",
+        "architecture"
+      ],
+      "asset": "icons/function.json"
+    },
+    {
+      "id": "infra.object-store",
+      "zh": "对象存储",
+      "en": "Object storage",
+      "aliases": [
+        "桶",
+        "文件桶",
+        "S3",
+        "OSS",
+        "blob",
+        "bucket"
+      ],
+      "categories": [
+        "cloud",
+        "data",
+        "architecture"
+      ],
+      "asset": "icons/bucket.json"
+    },
+    {
+      "id": "infra.block-storage",
+      "zh": "块存储",
+      "en": "Block storage",
+      "aliases": [
+        "云盘",
+        "卷",
+        "磁盘",
+        "EBS",
+        "disk",
+        "volume"
+      ],
+      "categories": [
+        "cloud",
+        "data"
+      ],
+      "asset": "icons/cylinder.json"
+    },
+    {
+      "id": "infra.backup",
+      "zh": "备份",
+      "en": "Backup",
+      "aliases": [
+        "快照",
+        "归档",
+        "snapshot",
+        "restore"
+      ],
+      "categories": [
+        "cloud",
+        "architecture",
+        "data"
+      ],
+      "asset": "icons/database-export.json"
+    },
+    {
+      "id": "infra.registry",
+      "zh": "镜像仓库",
+      "en": "Image registry",
+      "aliases": [
+        "镜像",
+        "制品库",
+        "容器镜像",
+        "artifact repository",
+        "container registry"
+      ],
+      "categories": [
+        "cloud"
+      ],
+      "asset": "icons/packages.json"
+    },
+    {
+      "id": "infra.repository",
+      "zh": "源代码仓库",
+      "en": "Source repository",
+      "aliases": [
+        "代码仓",
+        "分支",
+        "Git",
+        "repo",
+        "repository"
+      ],
+      "categories": [
+        "cloud",
+        "architecture"
+      ],
+      "asset": "icons/git-branch.json"
+    },
+    {
+      "id": "infra.commit",
+      "zh": "代码提交",
+      "en": "Commit",
+      "aliases": [
+        "版本",
+        "提交记录",
+        "Git commit",
+        "revision"
+      ],
+      "categories": [
+        "cloud"
+      ],
+      "asset": "icons/git-commit.json"
+    },
+    {
+      "id": "infra.pull-request",
+      "zh": "合并请求",
+      "en": "Pull request",
+      "aliases": [
+        "代码审查",
+        "拉取请求",
+        "PR",
+        "merge request"
+      ],
+      "categories": [
+        "cloud",
+        "process"
+      ],
+      "asset": "icons/git-pull-request.json"
+    },
+    {
+      "id": "infra.pipeline",
+      "zh": "持续交付流水线",
+      "en": "Delivery pipeline",
+      "aliases": [
+        "部署流水线",
+        "CI",
+        "CD",
+        "CI/CD",
+        "GitOps"
+      ],
+      "categories": [
+        "cloud",
+        "process"
+      ],
+      "asset": "icons/git-merge.json"
+    },
+    {
+      "id": "infra.build",
+      "zh": "构建",
+      "en": "Build",
+      "aliases": [
+        "编译",
+        "打包",
+        "构建步骤",
+        "compile",
+        "package"
+      ],
+      "categories": [
+        "cloud",
+        "process"
+      ],
+      "asset": "icons/hammer.json"
+    },
+    {
+      "id": "infra.test",
+      "zh": "测试任务",
+      "en": "Test job",
+      "aliases": [
+        "测试",
+        "验证",
+        "集成测试",
+        "verify",
+        "quality"
+      ],
+      "categories": [
+        "cloud",
+        "process"
+      ],
+      "asset": "icons/test-pipe.json"
+    },
+    {
+      "id": "infra.deploy",
+      "zh": "部署",
+      "en": "Deployment",
+      "aliases": [
+        "发布",
+        "上线",
+        "release",
+        "rollout"
+      ],
+      "categories": [
+        "cloud",
+        "process"
+      ],
+      "asset": "icons/rocket.json"
+    },
+    {
+      "id": "infra.rollback",
+      "zh": "回滚",
+      "en": "Rollback",
+      "aliases": [
+        "版本恢复",
+        "撤回",
+        "restore",
+        "revert"
+      ],
+      "categories": [
+        "cloud",
+        "process"
+      ],
+      "asset": "icons/arrow-back-up.json"
+    },
+    {
+      "id": "infra.package",
+      "zh": "软件包",
+      "en": "Software package",
+      "aliases": [
+        "构建产物",
+        "制品",
+        "artifact",
+        "distribution"
+      ],
+      "categories": [
+        "cloud"
+      ],
+      "asset": "icons/package.json"
+    },
+    {
+      "id": "infra.secrets",
+      "zh": "密钥管理",
+      "en": "Secrets manager",
+      "aliases": [
+        "凭据",
+        "保险库",
+        "Vault",
+        "credential",
+        "KMS"
+      ],
+      "categories": [
+        "cloud",
+        "architecture",
+        "network"
+      ],
+      "asset": "icons/lock-square-rounded.json"
+    },
+    {
+      "id": "infra.availability-zone",
+      "zh": "可用区",
+      "en": "Availability zone",
+      "aliases": [
+        "故障域",
+        "AZ",
+        "zone",
+        "datacenter zone"
+      ],
+      "categories": [
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/map-2.json"
+    },
+    {
+      "id": "infra.region",
+      "zh": "云区域",
+      "en": "Cloud region",
+      "aliases": [
+        "地域",
+        "区域",
+        "region",
+        "node region"
+      ],
+      "categories": [
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/world-pin.json"
+    },
+    {
+      "id": "infra.vpc",
+      "zh": "虚拟私有云",
+      "en": "Virtual private cloud",
+      "aliases": [
+        "私有网络",
+        "VPC",
+        "VNet",
+        "virtual network"
+      ],
+      "categories": [
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/cloud-lock.json"
+    },
+    {
+      "id": "infra.subnet",
+      "zh": "子网",
+      "en": "Subnet",
+      "aliases": [
+        "网段",
+        "网络分段",
+        "network segment",
+        "subnetwork"
+      ],
+      "categories": [
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/layout-grid.json"
+    },
+    {
+      "id": "infra.public-subnet",
+      "zh": "公有子网",
+      "en": "Public subnet",
+      "aliases": [
+        "公网子网",
+        "public network",
+        "public segment"
+      ],
+      "categories": [
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/cloud-up.json"
+    },
+    {
+      "id": "infra.private-subnet",
+      "zh": "私有子网",
+      "en": "Private subnet",
+      "aliases": [
+        "内网子网",
+        "private network",
+        "private segment"
+      ],
+      "categories": [
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/cloud-off.json"
+    },
+    {
+      "id": "infra.autoscale",
+      "zh": "自动扩缩容",
+      "en": "Autoscaling",
+      "aliases": [
+        "弹性伸缩",
+        "扩容",
+        "缩容",
+        "scale",
+        "autoscale"
+      ],
+      "categories": [
+        "cloud"
+      ],
+      "asset": "icons/arrows-maximize.json"
+    },
+    {
+      "id": "infra.edge",
+      "zh": "边缘节点",
+      "en": "Edge node",
+      "aliases": [
+        "边缘计算",
+        "边缘网络",
+        "edge compute",
+        "PoP"
+      ],
+      "categories": [
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/cloud-network.json"
+    },
+    {
+      "id": "infra.cdn",
+      "zh": "内容分发",
+      "en": "Content delivery network",
+      "aliases": [
+        "内容分发网络",
+        "加速",
+        "CDN",
+        "edge cache"
+      ],
+      "categories": [
+        "cloud",
+        "network",
+        "architecture"
+      ],
+      "asset": "icons/world-www.json"
+    },
+    {
+      "id": "infra.dns",
+      "zh": "DNS 服务",
+      "en": "DNS",
+      "aliases": [
+        "域名",
+        "域名解析",
+        "Domain Name System",
+        "resolver"
+      ],
+      "categories": [
+        "cloud",
+        "architecture",
+        "network"
+      ],
+      "asset": "icons/world-search.json"
+    },
+    {
+      "id": "infra.managed-db",
+      "zh": "托管数据库",
+      "en": "Managed database",
+      "aliases": [
+        "云数据库",
+        "RDS",
+        "managed SQL",
+        "database service"
+      ],
+      "categories": [
+        "cloud",
+        "data",
+        "architecture"
+      ],
+      "asset": "icons/database-cog.json"
+    },
+    {
+      "id": "infra.health-check",
+      "zh": "健康检查",
+      "en": "Health check",
+      "aliases": [
+        "探针",
+        "存活检查",
+        "readiness",
+        "liveness",
+        "probe"
+      ],
+      "categories": [
+        "cloud",
+        "architecture",
+        "network"
+      ],
+      "asset": "icons/heartbeat.json"
+    },
+    {
+      "id": "infra.compute-pool",
+      "zh": "计算资源池",
+      "en": "Compute pool",
+      "aliases": [
+        "计算组",
+        "实例组",
+        "server pool",
+        "node pool"
+      ],
+      "categories": [
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/server-2.json"
+    },
+    {
+      "id": "infra.alert-center",
+      "zh": "告警中心",
+      "en": "Alerting",
+      "aliases": [
+        "报警",
+        "事故响应",
+        "alert manager",
+        "incident"
+      ],
+      "categories": [
+        "cloud",
+        "process"
+      ],
+      "asset": "icons/bell-ringing.json"
+    },
+    {
+      "id": "infra.certificates",
+      "zh": "证书管理",
+      "en": "Certificate manager",
+      "aliases": [
+        "证书",
+        "TLS",
+        "SSL",
+        "PKI",
+        "certificate service"
+      ],
+      "categories": [
+        "cloud",
+        "network"
+      ],
+      "asset": "icons/certificate.json"
+    },
+    {
+      "id": "infra.environment",
+      "zh": "环境",
+      "en": "Environment",
+      "aliases": [
+        "生产",
+        "预发布",
+        "开发",
+        "production",
+        "staging",
+        "sandbox"
+      ],
+      "categories": [
+        "cloud"
+      ],
+      "asset": "icons/layers-intersect.json"
+    },
+    {
+      "id": "infra.router",
+      "zh": "路由器",
+      "en": "Router",
+      "aliases": [
+        "核心路由",
+        "边界路由",
+        "router",
+        "edge router"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/router.json"
+    },
+    {
+      "id": "infra.switch",
+      "zh": "交换机",
+      "en": "Network switch",
+      "aliases": [
+        "二层交换",
+        "核心交换",
+        "layer 2",
+        "switch"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/switch-3.json"
+    },
+    {
+      "id": "infra.firewall",
+      "zh": "防火墙",
+      "en": "Firewall",
+      "aliases": [
+        "安全网关",
+        "包过滤",
+        "firewall",
+        "ACL"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/wall.json"
+    },
+    {
+      "id": "infra.waf",
+      "zh": "Web 应用防火墙",
+      "en": "Web application firewall",
+      "aliases": [
+        "防护",
+        "WAF",
+        "web security",
+        "web shield"
+      ],
+      "categories": [
+        "network",
+        "cloud"
+      ],
+      "asset": "icons/shield-half.json"
+    },
+    {
+      "id": "infra.wifi",
+      "zh": "无线接入点",
+      "en": "Wireless access point",
+      "aliases": [
+        "无线",
+        "WiFi",
+        "AP",
+        "wireless",
+        "access point"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/wifi.json"
+    },
+    {
+      "id": "infra.lan",
+      "zh": "局域网",
+      "en": "Local area network",
+      "aliases": [
+        "内网",
+        "LAN",
+        "office network",
+        "ethernet"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/network.json"
+    },
+    {
+      "id": "infra.wan",
+      "zh": "广域网",
+      "en": "Wide area network",
+      "aliases": [
+        "外网",
+        "WAN",
+        "MPLS",
+        "wide area"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/world-share.json"
+    },
+    {
+      "id": "infra.vpn",
+      "zh": "VPN 隧道",
+      "en": "VPN tunnel",
+      "aliases": [
+        "虚拟专网",
+        "隧道",
+        "IPsec",
+        "tunnel"
+      ],
+      "categories": [
+        "network",
+        "cloud"
+      ],
+      "asset": "icons/shield-share.json"
+    },
+    {
+      "id": "infra.nat",
+      "zh": "NAT 网关",
+      "en": "NAT gateway",
+      "aliases": [
+        "地址转换",
+        "网络出口",
+        "NAT",
+        "SNAT",
+        "DNAT"
+      ],
+      "categories": [
+        "network",
+        "cloud"
+      ],
+      "asset": "icons/arrows-exchange.json"
+    },
+    {
+      "id": "infra.ethernet",
+      "zh": "以太网接口",
+      "en": "Ethernet port",
+      "aliases": [
+        "网线",
+        "端口",
+        "连接口",
+        "RJ45",
+        "network port"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/plug.json"
+    },
+    {
+      "id": "infra.link",
+      "zh": "有线链路",
+      "en": "Wired link",
+      "aliases": [
+        "布线",
+        "线路",
+        "物理连接",
+        "cable",
+        "wire"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/line.json"
+    },
+    {
+      "id": "infra.optical",
+      "zh": "光纤链路",
+      "en": "Optical link",
+      "aliases": [
+        "光纤",
+        "光口",
+        "fiber",
+        "fibre",
+        "optical"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/bulb.json"
+    },
+    {
+      "id": "infra.wireless-link",
+      "zh": "无线链路",
+      "en": "Wireless link",
+      "aliases": [
+        "信号",
+        "无线桥接",
+        "signal",
+        "wireless bridge"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/antenna-bars-5.json"
+    },
+    {
+      "id": "infra.cellular",
+      "zh": "蜂窝基站",
+      "en": "Cellular base station",
+      "aliases": [
+        "基站",
+        "5G",
+        "4G",
+        "LTE",
+        "cell tower"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/antenna.json"
+    },
+    {
+      "id": "infra.satellite",
+      "zh": "卫星链路",
+      "en": "Satellite link",
+      "aliases": [
+        "卫星",
+        "卫星通信",
+        "satellite",
+        "ground station"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/satellite.json"
+    },
+    {
+      "id": "infra.rack",
+      "zh": "服务器机架",
+      "en": "Server rack",
+      "aliases": [
+        "机柜",
+        "机架",
+        "机房",
+        "rack",
+        "RU"
+      ],
+      "categories": [
+        "network",
+        "cloud"
+      ],
+      "asset": "icons/server-bolt.json"
+    },
+    {
+      "id": "infra.datacenter",
+      "zh": "数据中心",
+      "en": "Data center",
+      "aliases": [
+        "机房",
+        "IDC",
+        "数据机房",
+        "datacentre",
+        "colo"
+      ],
+      "categories": [
+        "network",
+        "cloud"
+      ],
+      "asset": "icons/building.json"
+    },
+    {
+      "id": "infra.branch-office",
+      "zh": "分支办公室",
+      "en": "Branch office",
+      "aliases": [
+        "分支机构",
+        "分公司",
+        "branch",
+        "office"
+      ],
+      "categories": [
+        "network",
+        "process"
+      ],
+      "asset": "icons/building-community.json"
+    },
+    {
+      "id": "infra.laptop",
+      "zh": "笔记本电脑",
+      "en": "Laptop",
+      "aliases": [
+        "办公电脑",
+        "客户端",
+        "notebook",
+        "workstation"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/device-laptop.json"
+    },
+    {
+      "id": "infra.printer",
+      "zh": "网络打印机",
+      "en": "Network printer",
+      "aliases": [
+        "打印机",
+        "印刷",
+        "paper",
+        "printer"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/printer.json"
+    },
+    {
+      "id": "infra.camera",
+      "zh": "网络摄像头",
+      "en": "IP camera",
+      "aliases": [
+        "摄像机",
+        "监控",
+        "CCTV",
+        "surveillance"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/camera.json"
+    },
+    {
+      "id": "infra.iot",
+      "zh": "物联网设备",
+      "en": "IoT device",
+      "aliases": [
+        "传感器",
+        "智能设备",
+        "sensor",
+        "edge device"
+      ],
+      "categories": [
+        "network",
+        "data"
+      ],
+      "asset": "icons/device-remote.json"
+    },
+    {
+      "id": "infra.handheld",
+      "zh": "手持终端",
+      "en": "Handheld terminal",
+      "aliases": [
+        "移动终端",
+        "对讲",
+        "scanner",
+        "handheld"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/device-mobile-message.json"
+    },
+    {
+      "id": "infra.voip",
+      "zh": "网络电话",
+      "en": "VoIP phone",
+      "aliases": [
+        "语音",
+        "电话",
+        "软电话",
+        "SIP",
+        "IP telephony"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/phone-call.json"
+    },
+    {
+      "id": "infra.network-security",
+      "zh": "隔离网络",
+      "en": "Isolated network",
+      "aliases": [
+        "隔离区",
+        "断网",
+        "air gap",
+        "restricted network"
+      ],
+      "categories": [
+        "network",
+        "cloud"
+      ],
+      "asset": "icons/network-off.json"
+    },
+    {
+      "id": "infra.vlan",
+      "zh": "虚拟局域网",
+      "en": "Virtual LAN",
+      "aliases": [
+        "虚拟网段",
+        "VLAN",
+        "tagged network"
+      ],
+      "categories": [
+        "network",
+        "cloud"
+      ],
+      "asset": "icons/stack.json"
+    },
+    {
+      "id": "infra.dmz",
+      "zh": "隔离区",
+      "en": "DMZ",
+      "aliases": [
+        "非军事区",
+        "交换区",
+        "周边网络",
+        "perimeter",
+        "demilitarized zone"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/border-style-2.json"
+    },
+    {
+      "id": "infra.packet",
+      "zh": "网络数据包",
+      "en": "Network packet",
+      "aliases": [
+        "报文",
+        "转发",
+        "packet",
+        "datagram"
+      ],
+      "categories": [
+        "network",
+        "data"
+      ],
+      "asset": "icons/transfer.json"
+    },
+    {
+      "id": "infra.bandwidth",
+      "zh": "带宽",
+      "en": "Bandwidth",
+      "aliases": [
+        "吞吐量",
+        "速率",
+        "throughput",
+        "rate"
+      ],
+      "categories": [
+        "network",
+        "data"
+      ],
+      "asset": "icons/gauge.json"
+    },
+    {
+      "id": "infra.network-controller",
+      "zh": "网络控制器",
+      "en": "Network controller",
+      "aliases": [
+        "控制平面",
+        "SDN",
+        "controller",
+        "control plane"
+      ],
+      "categories": [
+        "network",
+        "cloud"
+      ],
+      "asset": "icons/device-desktop-analytics.json"
+    },
+    {
+      "id": "infra.endpoint",
+      "zh": "连接端点",
+      "en": "Endpoint",
+      "aliases": [
+        "节点端口",
+        "接点",
+        "port",
+        "attachment"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/point.json"
+    },
+    {
+      "id": "infra.topology",
+      "zh": "网络拓扑组",
+      "en": "Network topology",
+      "aliases": [
+        "星形网络",
+        "核心节点",
+        "topology",
+        "star"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/topology-star-3.json"
+    },
+    {
+      "id": "infra.mesh",
+      "zh": "网状网络",
+      "en": "Mesh network",
+      "aliases": [
+        "网状拓扑",
+        "全互联",
+        "mesh",
+        "peer network"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/topology-full.json"
+    },
+    {
+      "id": "infra.route",
+      "zh": "路由",
+      "en": "Route",
+      "aliases": [
+        "路由策略",
+        "选路",
+        "route table",
+        "routing"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/road-sign.json"
+    },
+    {
+      "id": "infra.wifi-router",
+      "zh": "离线网关",
+      "en": "Offline gateway",
+      "aliases": [
+        "离线",
+        "断网",
+        "offline router",
+        "unreachable"
+      ],
+      "categories": [
+        "network"
+      ],
+      "asset": "icons/router-off.json"
+    },
+    {
+      "id": "process.start",
+      "zh": "开始",
+      "en": "Start",
+      "aliases": [
+        "起点",
+        "触发",
+        "begin",
+        "initial",
+        "trigger"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/player-play.json"
+    },
+    {
+      "id": "process.end",
+      "zh": "结束",
+      "en": "End",
+      "aliases": [
+        "终止",
+        "完成",
+        "finish",
+        "terminal"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/player-stop.json"
+    },
+    {
+      "id": "process.task",
+      "zh": "处理步骤",
+      "en": "Task",
+      "aliases": [
+        "流程",
+        "操作",
+        "处理",
+        "activity",
+        "step"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/square-rounded.json"
+    },
+    {
+      "id": "process.decision",
+      "zh": "判断",
+      "en": "Decision",
+      "aliases": [
+        "分支",
+        "选择",
+        "网关",
+        "branch",
+        "gateway",
+        "condition"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/diamond.json"
+    },
+    {
+      "id": "process.approve",
+      "zh": "审批通过",
+      "en": "Approve",
+      "aliases": [
+        "审核",
+        "通过",
+        "确认",
+        "accept",
+        "approved"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/circle-check.json"
+    },
+    {
+      "id": "process.reject",
+      "zh": "驳回",
+      "en": "Reject",
+      "aliases": [
+        "拒绝",
+        "打回",
+        "失败",
+        "denied",
+        "failed"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/circle-x.json"
+    },
+    {
+      "id": "process.wait",
+      "zh": "等待",
+      "en": "Wait",
+      "aliases": [
+        "挂起",
+        "等待事件",
+        "delay",
+        "pending"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/hourglass.json"
+    },
+    {
+      "id": "process.review",
+      "zh": "审核",
+      "en": "Review",
+      "aliases": [
+        "评审",
+        "检查",
+        "复核",
+        "check",
+        "inspection"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/list-details.json"
+    },
+    {
+      "id": "process.document",
+      "zh": "文档",
+      "en": "Document",
+      "aliases": [
+        "单据",
+        "材料",
+        "文件",
+        "form",
+        "records"
+      ],
+      "categories": [
+        "process",
+        "data"
+      ],
+      "asset": "icons/file-description.json"
+    },
+    {
+      "id": "process.form",
+      "zh": "表单",
+      "en": "Form",
+      "aliases": [
+        "填写",
+        "申请单",
+        "表单输入",
+        "input",
+        "submission"
+      ],
+      "categories": [
+        "process",
+        "data"
+      ],
+      "asset": "icons/forms.json"
+    },
+    {
+      "id": "process.manual",
+      "zh": "人工任务",
+      "en": "Manual task",
+      "aliases": [
+        "人工处理",
+        "人工操作",
+        "manual",
+        "user task"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/hand-click.json"
+    },
+    {
+      "id": "process.automation",
+      "zh": "自动任务",
+      "en": "Automated task",
+      "aliases": [
+        "自动化",
+        "自动处理",
+        "automatic",
+        "service task"
+      ],
+      "categories": [
+        "process",
+        "cloud"
+      ],
+      "asset": "icons/automation.json"
+    },
+    {
+      "id": "process.parallel",
+      "zh": "并行分支",
+      "en": "Parallel split",
+      "aliases": [
+        "并行",
+        "发散",
+        "AND gateway",
+        "fork"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/arrow-fork.json"
+    },
+    {
+      "id": "process.merge",
+      "zh": "汇合",
+      "en": "Merge",
+      "aliases": [
+        "合并分支",
+        "聚合",
+        "join",
+        "converge"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/arrows-join.json"
+    },
+    {
+      "id": "process.loop",
+      "zh": "循环",
+      "en": "Loop",
+      "aliases": [
+        "重复",
+        "重试",
+        "迭代",
+        "retry",
+        "iteration"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/repeat.json"
+    },
+    {
+      "id": "process.escalate",
+      "zh": "升级处理",
+      "en": "Escalate",
+      "aliases": [
+        "上报",
+        "转主管",
+        "加急",
+        "escalation",
+        "urgent"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/arrow-big-up-lines.json"
+    },
+    {
+      "id": "process.handoff",
+      "zh": "交接",
+      "en": "Handoff",
+      "aliases": [
+        "移交",
+        "交班",
+        "转办",
+        "transfer",
+        "reassign"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/replace.json"
+    },
+    {
+      "id": "process.lane",
+      "zh": "泳道",
+      "en": "Swimlane",
+      "aliases": [
+        "角色",
+        "职责",
+        "部门",
+        "lane",
+        "role"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/layout-rows.json"
+    },
+    {
+      "id": "process.call",
+      "zh": "子流程",
+      "en": "Subprocess",
+      "aliases": [
+        "调用流程",
+        "嵌套流程",
+        "subflow",
+        "call activity"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/link.json"
+    },
+    {
+      "id": "process.timer",
+      "zh": "定时事件",
+      "en": "Timer event",
+      "aliases": [
+        "时间",
+        "超时",
+        "时间事件",
+        "timeout",
+        "time event"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/clock-hour-4.json"
+    },
+    {
+      "id": "process.message",
+      "zh": "消息事件",
+      "en": "Message event",
+      "aliases": [
+        "收件",
+        "发件",
+        "消息触发",
+        "signal",
+        "message"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/mail-opened.json"
+    },
+    {
+      "id": "process.exception",
+      "zh": "异常",
+      "en": "Exception",
+      "aliases": [
+        "故障",
+        "异常分支",
+        "error",
+        "exception"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/alert-triangle.json"
+    },
+    {
+      "id": "process.cancel",
+      "zh": "取消",
+      "en": "Cancel",
+      "aliases": [
+        "撤销",
+        "放弃",
+        "终止",
+        "cancellation",
+        "abort"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/circle-dashed-x.json"
+    },
+    {
+      "id": "process.output",
+      "zh": "输出",
+      "en": "Output",
+      "aliases": [
+        "结果",
+        "送出",
+        "产出",
+        "delivery",
+        "result"
+      ],
+      "categories": [
+        "process",
+        "data"
+      ],
+      "asset": "icons/logout.json"
+    },
+    {
+      "id": "process.input",
+      "zh": "输入",
+      "en": "Input",
+      "aliases": [
+        "资料录入",
+        "接收",
+        "传入",
+        "receipt",
+        "ingest"
+      ],
+      "categories": [
+        "process",
+        "data"
+      ],
+      "asset": "icons/login.json"
+    },
+    {
+      "id": "process.attachment",
+      "zh": "附件",
+      "en": "Attachment",
+      "aliases": [
+        "补充材料",
+        "关联文件",
+        "supporting material",
+        "file"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/paperclip.json"
+    },
+    {
+      "id": "process.audit",
+      "zh": "审计",
+      "en": "Audit",
+      "aliases": [
+        "审计记录",
+        "稽核",
+        "核查",
+        "audit log",
+        "compliance"
+      ],
+      "categories": [
+        "process",
+        "data"
+      ],
+      "asset": "icons/file-search.json"
+    },
+    {
+      "id": "process.team",
+      "zh": "组织部门",
+      "en": "Department",
+      "aliases": [
+        "部门",
+        "组织",
+        "团队",
+        "organization",
+        "stakeholder"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/building-skyscraper.json"
+    },
+    {
+      "id": "process.calendar",
+      "zh": "日程事件",
+      "en": "Calendar event",
+      "aliases": [
+        "预约",
+        "日程",
+        "日期",
+        "schedule",
+        "appointment"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/calendar-event.json"
+    },
+    {
+      "id": "process.sign",
+      "zh": "签署",
+      "en": "Sign",
+      "aliases": [
+        "签名",
+        "盖章",
+        "签核",
+        "signing",
+        "signature"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/signature.json"
+    },
+    {
+      "id": "process.inbox",
+      "zh": "收件待办",
+      "en": "Inbox",
+      "aliases": [
+        "工单",
+        "待办",
+        "收件箱",
+        "ticket",
+        "incoming"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/inbox.json"
+    },
+    {
+      "id": "process.checkpoint",
+      "zh": "检查点",
+      "en": "Checkpoint",
+      "aliases": [
+        "里程碑",
+        "节点",
+        "milestone",
+        "gate"
+      ],
+      "categories": [
+        "process"
+      ],
+      "asset": "icons/flag-check.json"
+    },
+    {
+      "id": "data.source",
+      "zh": "数据源",
+      "en": "Data source",
+      "aliases": [
+        "来源",
+        "源系统",
+        "上游",
+        "source system",
+        "upstream"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/database-import.json"
+    },
+    {
+      "id": "data.entity",
+      "zh": "实体",
+      "en": "Entity",
+      "aliases": [
+        "表",
+        "关系表",
+        "ER",
+        "ERD",
+        "relation"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/table.json"
+    },
+    {
+      "id": "data.field",
+      "zh": "字段",
+      "en": "Field",
+      "aliases": [
+        "列",
+        "属性",
+        "字段信息",
+        "column",
+        "attribute"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/columns-3.json"
+    },
+    {
+      "id": "data.primary-key",
+      "zh": "主键",
+      "en": "Primary key",
+      "aliases": [
+        "唯一键",
+        "标识",
+        "PK",
+        "unique key"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/circle-key.json"
+    },
+    {
+      "id": "data.foreign-key",
+      "zh": "外键",
+      "en": "Foreign key",
+      "aliases": [
+        "引用键",
+        "关联键",
+        "FK",
+        "reference"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/lock-access.json"
+    },
+    {
+      "id": "data.relationship",
+      "zh": "实体关系",
+      "en": "Relationship",
+      "aliases": [
+        "表关系",
+        "关联",
+        "基数",
+        "relation",
+        "cardinality"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/affiliate.json"
+    },
+    {
+      "id": "data.catalog",
+      "zh": "数据目录",
+      "en": "Data catalog",
+      "aliases": [
+        "元数据",
+        "目录",
+        "数据字典",
+        "metadata",
+        "dictionary"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/list-tree.json"
+    },
+    {
+      "id": "data.warehouse",
+      "zh": "数据仓库",
+      "en": "Data warehouse",
+      "aliases": [
+        "数仓",
+        "数据集市",
+        "OLAP",
+        "Snowflake"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/building-warehouse.json"
+    },
+    {
+      "id": "data.lake",
+      "zh": "数据湖",
+      "en": "Data lake",
+      "aliases": [
+        "湖仓",
+        "数据池",
+        "lakehouse",
+        "raw data"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/droplet.json"
+    },
+    {
+      "id": "data.stream",
+      "zh": "数据流",
+      "en": "Data stream",
+      "aliases": [
+        "流数据",
+        "流式",
+        "streaming",
+        "stream"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/wave-sine.json"
+    },
+    {
+      "id": "data.batch",
+      "zh": "批处理",
+      "en": "Batch processing",
+      "aliases": [
+        "离线计算",
+        "批次",
+        "batch job",
+        "offline processing"
+      ],
+      "categories": [
+        "data",
+        "cloud"
+      ],
+      "asset": "icons/box-multiple.json"
+    },
+    {
+      "id": "data.extract",
+      "zh": "抽取",
+      "en": "Extract",
+      "aliases": [
+        "采集",
+        "读取",
+        "同步",
+        "extract",
+        "collector"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/database-share.json"
+    },
+    {
+      "id": "data.transform",
+      "zh": "转换",
+      "en": "Transform",
+      "aliases": [
+        "清洗",
+        "转换逻辑",
+        "ETL",
+        "normalization"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/transform.json"
+    },
+    {
+      "id": "data.load",
+      "zh": "加载",
+      "en": "Load",
+      "aliases": [
+        "写入",
+        "落库",
+        "加载数据",
+        "write",
+        "insert data"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/database-plus.json"
+    },
+    {
+      "id": "data.query",
+      "zh": "SQL 查询",
+      "en": "SQL query",
+      "aliases": [
+        "查询",
+        "SQL",
+        "检索",
+        "query",
+        "select"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/sql.json"
+    },
+    {
+      "id": "data.filter",
+      "zh": "筛选",
+      "en": "Filter",
+      "aliases": [
+        "过滤",
+        "数据清洗",
+        "filtering",
+        "clean"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/filter.json"
+    },
+    {
+      "id": "data.aggregate",
+      "zh": "汇总",
+      "en": "Aggregate",
+      "aliases": [
+        "聚合",
+        "求和",
+        "summary",
+        "aggregation"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/sum.json"
+    },
+    {
+      "id": "data.join",
+      "zh": "关联查询",
+      "en": "Join",
+      "aliases": [
+        "连接查询",
+        "合并数据",
+        "inner join",
+        "left join"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/circles-relation.json"
+    },
+    {
+      "id": "data.sort",
+      "zh": "排序",
+      "en": "Sort",
+      "aliases": [
+        "顺序",
+        "排名",
+        "order",
+        "rank"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/sort-ascending.json"
+    },
+    {
+      "id": "data.schema",
+      "zh": "数据模型",
+      "en": "Schema",
+      "aliases": [
+        "数据结构",
+        "模式",
+        "model",
+        "structure"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/schema.json"
+    },
+    {
+      "id": "data.model",
+      "zh": "层级模型",
+      "en": "Hierarchy",
+      "aliases": [
+        "数据层级",
+        "树",
+        "父子关系",
+        "tree",
+        "parent child"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/hierarchy-2.json"
+    },
+    {
+      "id": "data.lineage",
+      "zh": "数据血缘",
+      "en": "Data lineage",
+      "aliases": [
+        "依赖",
+        "来源追溯",
+        "lineage",
+        "dependency"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/sitemap.json"
+    },
+    {
+      "id": "data.vector-store",
+      "zh": "向量库",
+      "en": "Vector database",
+      "aliases": [
+        "向量数据库",
+        "向量检索",
+        "vector store",
+        "Milvus",
+        "FAISS"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/vector-bezier.json"
+    },
+    {
+      "id": "data.embedding",
+      "zh": "嵌入",
+      "en": "Embedding",
+      "aliases": [
+        "向量化",
+        "嵌入模型",
+        "encoder",
+        "vectorization"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/components.json"
+    },
+    {
+      "id": "data.chunk",
+      "zh": "分块",
+      "en": "Chunking",
+      "aliases": [
+        "分片",
+        "文档切分",
+        "split",
+        "segment"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/layout-distribute-horizontal.json"
+    },
+    {
+      "id": "data.rerank",
+      "zh": "重排",
+      "en": "Reranking",
+      "aliases": [
+        "排序恢复",
+        "召回重排",
+        "rerank",
+        "relevance"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/list-numbers.json"
+    },
+    {
+      "id": "data.analytics",
+      "zh": "分析",
+      "en": "Analytics",
+      "aliases": [
+        "统计",
+        "数据分析",
+        "BI",
+        "analysis",
+        "statistics"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/chart-bar.json"
+    },
+    {
+      "id": "data.report",
+      "zh": "报表",
+      "en": "Report",
+      "aliases": [
+        "分析报告",
+        "报告",
+        "reporting",
+        "BI"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/report-analytics.json"
+    },
+    {
+      "id": "data.metrics",
+      "zh": "指标",
+      "en": "Metrics",
+      "aliases": [
+        "度量",
+        "指标体系",
+        "KPI",
+        "measurement"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/trending-up.json"
+    },
+    {
+      "id": "data.export",
+      "zh": "数据导出",
+      "en": "Export",
+      "aliases": [
+        "下载",
+        "数据输出",
+        "extract file",
+        "download"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/file-export.json"
+    },
+    {
+      "id": "data.import",
+      "zh": "数据导入",
+      "en": "Import",
+      "aliases": [
+        "上传",
+        "导入文件",
+        "upload",
+        "ingestion"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/file-import.json"
+    },
+    {
+      "id": "data.archive",
+      "zh": "归档",
+      "en": "Archive",
+      "aliases": [
+        "冷存储",
+        "数据归档",
+        "records retention",
+        "cold storage"
+      ],
+      "categories": [
+        "data",
+        "cloud"
+      ],
+      "asset": "icons/archive.json"
+    },
+    {
+      "id": "data.validation",
+      "zh": "数据校验",
+      "en": "Data validation",
+      "aliases": [
+        "质量检查",
+        "数据校验",
+        "quality check",
+        "validator"
+      ],
+      "categories": [
+        "data",
+        "process"
+      ],
+      "asset": "icons/file-check.json"
+    },
+    {
+      "id": "data.csv",
+      "zh": "CSV 数据",
+      "en": "CSV",
+      "aliases": [
+        "逗号分隔",
+        "文本表格",
+        "CSV file",
+        "spreadsheet"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/file-type-csv.json"
+    },
+    {
+      "id": "data.json",
+      "zh": "JSON 数据",
+      "en": "JSON",
+      "aliases": [
+        "结构化文本",
+        "JSON file",
+        "document"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/json.json"
+    },
+    {
+      "id": "data.pdf",
+      "zh": "PDF 文档",
+      "en": "PDF",
+      "aliases": [
+        "报告文件",
+        "PDF file",
+        "document"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/file-type-pdf.json"
+    },
+    {
+      "id": "data.image",
+      "zh": "图像数据",
+      "en": "Image data",
+      "aliases": [
+        "图像文件",
+        "照片",
+        "JPG",
+        "PNG"
+      ],
+      "categories": [
+        "data"
+      ],
+      "asset": "icons/file-type-jpg.json"
+    }
+  ],
+  "templates": [
+    {
+      "id": "architecture.three-tier",
+      "zh": "三层 Web 架构",
+      "en": "Three-tier web application",
+      "aliases": [
+        "三层架构",
+        "网站",
+        "Web",
+        "three tier"
+      ],
+      "categories": [
+        "architecture"
+      ],
+      "diagram": {
+        "category": "architecture",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "user",
+            "symbol_id": "infra.browser",
+            "label": "Web 客户端",
+            "label_en": "Web client",
+            "group": "clients"
+          },
+          {
+            "id": "gateway",
+            "symbol_id": "infra.gateway",
+            "label": "API 网关",
+            "label_en": "API gateway",
+            "group": "application"
+          },
+          {
+            "id": "app",
+            "symbol_id": "infra.service",
+            "label": "应用服务",
+            "label_en": "App service",
+            "group": "application"
+          },
+          {
+            "id": "cache",
+            "symbol_id": "infra.cache",
+            "label": "会话缓存",
+            "label_en": "Session cache",
+            "group": "persistence"
+          },
+          {
+            "id": "database",
+            "symbol_id": "infra.database",
+            "label": "业务数据库",
+            "label_en": "Application database",
+            "group": "persistence"
+          }
+        ],
+        "edges": [
+          {
+            "source": "user",
+            "target": "gateway",
+            "label": "HTTPS",
+            "label_en": "HTTPS"
+          },
+          {
+            "source": "gateway",
+            "target": "app",
+            "label": "路由",
+            "label_en": "Route"
+          },
+          {
+            "source": "app",
+            "target": "cache",
+            "label": "会话读写",
+            "label_en": "Read/write session"
+          },
+          {
+            "source": "app",
+            "target": "database",
+            "label": "业务数据",
+            "label_en": "Application data"
+          }
+        ],
+        "groups": [
+          {
+            "id": "clients",
+            "label": "客户端",
+            "label_en": "Clients"
+          },
+          {
+            "id": "application",
+            "label": "应用层",
+            "label_en": "Application"
+          },
+          {
+            "id": "persistence",
+            "label": "数据层",
+            "label_en": "Data"
+          }
+        ]
+      }
+    },
+    {
+      "id": "architecture.microservices",
+      "zh": "微服务架构",
+      "en": "Microservices",
+      "aliases": [
+        "服务拆分",
+        "服务网关",
+        "微服务模板",
+        "service architecture"
+      ],
+      "categories": [
+        "architecture"
+      ],
+      "diagram": {
+        "category": "architecture",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "browser",
+            "symbol_id": "infra.browser",
+            "label": "Web 客户端",
+            "label_en": "Web client"
+          },
+          {
+            "id": "gateway",
+            "symbol_id": "infra.gateway",
+            "label": "API 网关",
+            "label_en": "API gateway",
+            "group": "ingress"
+          },
+          {
+            "id": "auth",
+            "symbol_id": "infra.auth",
+            "label": "身份认证",
+            "label_en": "Authentication",
+            "group": "ingress"
+          },
+          {
+            "id": "account",
+            "symbol_id": "infra.service",
+            "label": "账户服务",
+            "label_en": "Account service",
+            "group": "services"
+          },
+          {
+            "id": "order",
+            "symbol_id": "infra.service",
+            "label": "订单服务",
+            "label_en": "Order service",
+            "group": "services"
+          },
+          {
+            "id": "payment",
+            "symbol_id": "infra.payment",
+            "label": "支付服务",
+            "label_en": "Payment service",
+            "group": "services"
+          },
+          {
+            "id": "accounts",
+            "symbol_id": "infra.database",
+            "label": "账户库",
+            "label_en": "Accounts DB",
+            "group": "storage"
+          },
+          {
+            "id": "orders",
+            "symbol_id": "infra.database",
+            "label": "订单库",
+            "label_en": "Orders DB",
+            "group": "storage"
+          }
+        ],
+        "edges": [
+          {
+            "source": "browser",
+            "target": "gateway"
+          },
+          {
+            "source": "gateway",
+            "target": "auth",
+            "label": "验证令牌",
+            "label_en": "Validate token"
+          },
+          {
+            "source": "gateway",
+            "target": "account"
+          },
+          {
+            "source": "gateway",
+            "target": "order"
+          },
+          {
+            "source": "order",
+            "target": "payment",
+            "label": "支付请求",
+            "label_en": "Payment"
+          },
+          {
+            "source": "account",
+            "target": "accounts"
+          },
+          {
+            "source": "order",
+            "target": "orders"
+          }
+        ],
+        "groups": [
+          {
+            "id": "ingress",
+            "label": "统一入口",
+            "label_en": "Ingress"
+          },
+          {
+            "id": "services",
+            "label": "业务服务",
+            "label_en": "Services"
+          },
+          {
+            "id": "storage",
+            "label": "独立存储",
+            "label_en": "Data stores"
+          }
+        ]
+      }
+    },
+    {
+      "id": "architecture.event-driven",
+      "zh": "事件驱动系统",
+      "en": "Event-driven system",
+      "aliases": [
+        "发布订阅",
+        "消息队列",
+        "events",
+        "producer",
+        "consumer"
+      ],
+      "categories": [
+        "architecture"
+      ],
+      "diagram": {
+        "category": "architecture",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "api",
+            "symbol_id": "infra.service",
+            "label": "订单服务",
+            "label_en": "Order service",
+            "group": "publish"
+          },
+          {
+            "id": "bus",
+            "symbol_id": "infra.events",
+            "label": "订单事件总线",
+            "label_en": "Order event bus",
+            "group": "publish"
+          },
+          {
+            "id": "queue",
+            "symbol_id": "infra.queue",
+            "label": "异步任务队列",
+            "label_en": "Async queue",
+            "group": "consume"
+          },
+          {
+            "id": "worker",
+            "symbol_id": "infra.worker",
+            "label": "处理进程",
+            "label_en": "Worker",
+            "group": "consume"
+          },
+          {
+            "id": "notification",
+            "symbol_id": "infra.notification",
+            "label": "通知服务",
+            "label_en": "Notification service",
+            "group": "consume"
+          },
+          {
+            "id": "storage",
+            "symbol_id": "infra.database",
+            "label": "状态库",
+            "label_en": "State database"
+          }
+        ],
+        "edges": [
+          {
+            "source": "api",
+            "target": "bus",
+            "label": "订单已创建",
+            "label_en": "Order created"
+          },
+          {
+            "source": "bus",
+            "target": "queue",
+            "label": "订阅事件",
+            "label_en": "Subscribe"
+          },
+          {
+            "source": "queue",
+            "target": "worker",
+            "label": "消费",
+            "label_en": "Consume"
+          },
+          {
+            "source": "bus",
+            "target": "notification",
+            "label": "发送通知",
+            "label_en": "Notify"
+          },
+          {
+            "source": "worker",
+            "target": "storage",
+            "label": "处理结果",
+            "label_en": "Outcome"
+          }
+        ],
+        "groups": [
+          {
+            "id": "publish",
+            "label": "事件发布",
+            "label_en": "Publish"
+          },
+          {
+            "id": "consume",
+            "label": "事件消费",
+            "label_en": "Consume"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cloud.dual-zone",
+      "zh": "双可用区部署",
+      "en": "Two availability zones",
+      "aliases": [
+        "高可用",
+        "VPC",
+        "子网",
+        "HA",
+        "AWS",
+        "availability zones"
+      ],
+      "categories": [
+        "cloud"
+      ],
+      "diagram": {
+        "category": "cloud",
+        "direction": "DOWN",
+        "nodes": [
+          {
+            "id": "internet",
+            "symbol_id": "infra.external",
+            "label": "公网流量",
+            "label_en": "Internet traffic"
+          },
+          {
+            "id": "lb",
+            "symbol_id": "infra.load-balancer",
+            "label": "负载均衡",
+            "label_en": "Load balancer",
+            "group": "cloud"
+          },
+          {
+            "id": "app-a",
+            "symbol_id": "infra.vm",
+            "label": "应用实例 A",
+            "label_en": "App instance A",
+            "group": "zone-a"
+          },
+          {
+            "id": "app-b",
+            "symbol_id": "infra.vm",
+            "label": "应用实例 B",
+            "label_en": "App instance B",
+            "group": "zone-b"
+          },
+          {
+            "id": "cache",
+            "symbol_id": "infra.cache",
+            "label": "共享缓存",
+            "label_en": "Shared cache",
+            "group": "managed"
+          },
+          {
+            "id": "database",
+            "symbol_id": "infra.managed-db",
+            "label": "托管数据库",
+            "label_en": "Managed database",
+            "group": "managed"
+          }
+        ],
+        "edges": [
+          {
+            "source": "internet",
+            "target": "lb",
+            "label": "HTTPS",
+            "label_en": "HTTPS"
+          },
+          {
+            "source": "lb",
+            "target": "app-a"
+          },
+          {
+            "source": "lb",
+            "target": "app-b"
+          },
+          {
+            "source": "app-a",
+            "target": "cache"
+          },
+          {
+            "source": "app-a",
+            "target": "database"
+          },
+          {
+            "source": "app-b",
+            "target": "cache"
+          },
+          {
+            "source": "app-b",
+            "target": "database"
+          }
+        ],
+        "groups": [
+          {
+            "id": "cloud",
+            "label": "虚拟私有云 VPC",
+            "label_en": "Virtual private cloud"
+          },
+          {
+            "id": "zone-a",
+            "label": "可用区 A 子网",
+            "label_en": "Zone A subnet",
+            "parent": "cloud"
+          },
+          {
+            "id": "zone-b",
+            "label": "可用区 B 子网",
+            "label_en": "Zone B subnet",
+            "parent": "cloud"
+          },
+          {
+            "id": "managed",
+            "label": "共享数据服务",
+            "label_en": "Shared services"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cloud.kubernetes",
+      "zh": "Kubernetes 应用部署",
+      "en": "Kubernetes application",
+      "aliases": [
+        "K8s",
+        "容器",
+        "集群",
+        "ingress",
+        "pod"
+      ],
+      "categories": [
+        "cloud"
+      ],
+      "diagram": {
+        "category": "cloud",
+        "direction": "DOWN",
+        "nodes": [
+          {
+            "id": "client",
+            "symbol_id": "infra.browser",
+            "label": "客户端",
+            "label_en": "Client"
+          },
+          {
+            "id": "ingress",
+            "symbol_id": "infra.gateway",
+            "label": "Ingress",
+            "label_en": "Ingress",
+            "group": "cluster"
+          },
+          {
+            "id": "service",
+            "symbol_id": "infra.load-balancer",
+            "label": "Service",
+            "label_en": "Service",
+            "group": "workload"
+          },
+          {
+            "id": "pod-a",
+            "symbol_id": "infra.pod",
+            "label": "副本 A",
+            "label_en": "Replica A",
+            "group": "workload"
+          },
+          {
+            "id": "pod-b",
+            "symbol_id": "infra.pod",
+            "label": "副本 B",
+            "label_en": "Replica B",
+            "group": "workload"
+          },
+          {
+            "id": "db",
+            "symbol_id": "infra.managed-db",
+            "label": "持久化数据库",
+            "label_en": "Database"
+          }
+        ],
+        "edges": [
+          {
+            "source": "client",
+            "target": "ingress",
+            "label": "HTTPS",
+            "label_en": "HTTPS"
+          },
+          {
+            "source": "ingress",
+            "target": "service"
+          },
+          {
+            "source": "service",
+            "target": "pod-a"
+          },
+          {
+            "source": "service",
+            "target": "pod-b"
+          },
+          {
+            "source": "pod-a",
+            "target": "db"
+          },
+          {
+            "source": "pod-b",
+            "target": "db"
+          }
+        ],
+        "groups": [
+          {
+            "id": "cluster",
+            "label": "Kubernetes 集群",
+            "label_en": "Kubernetes cluster"
+          },
+          {
+            "id": "workload",
+            "label": "应用命名空间",
+            "label_en": "Application namespace",
+            "parent": "cluster"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cloud.delivery",
+      "zh": "CI/CD 发布流水线",
+      "en": "CI/CD delivery",
+      "aliases": [
+        "持续集成",
+        "持续交付",
+        "GitOps",
+        "release pipeline"
+      ],
+      "categories": [
+        "cloud"
+      ],
+      "diagram": {
+        "category": "cloud",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "commit",
+            "symbol_id": "infra.repository",
+            "label": "代码仓库",
+            "label_en": "Source repository"
+          },
+          {
+            "id": "build",
+            "symbol_id": "infra.build",
+            "label": "构建",
+            "label_en": "Build",
+            "group": "ci"
+          },
+          {
+            "id": "test",
+            "symbol_id": "infra.test",
+            "label": "运行测试",
+            "label_en": "Run tests",
+            "group": "ci"
+          },
+          {
+            "id": "image",
+            "symbol_id": "infra.registry",
+            "label": "制品仓库",
+            "label_en": "Artifact registry",
+            "group": "ci"
+          },
+          {
+            "id": "stage",
+            "symbol_id": "infra.environment",
+            "label": "预发布环境",
+            "label_en": "Staging",
+            "group": "cd"
+          },
+          {
+            "id": "approval",
+            "symbol_id": "process.approve",
+            "label": "发布批准",
+            "label_en": "Approval",
+            "group": "cd"
+          },
+          {
+            "id": "prod",
+            "symbol_id": "infra.deploy",
+            "label": "部署生产",
+            "label_en": "Deploy to production",
+            "group": "cd"
+          }
+        ],
+        "edges": [
+          {
+            "source": "commit",
+            "target": "build",
+            "label": "提交",
+            "label_en": "Commit"
+          },
+          {
+            "source": "build",
+            "target": "test"
+          },
+          {
+            "source": "test",
+            "target": "image",
+            "label": "测试通过",
+            "label_en": "Tests pass"
+          },
+          {
+            "source": "image",
+            "target": "stage"
+          },
+          {
+            "source": "stage",
+            "target": "approval"
+          },
+          {
+            "source": "approval",
+            "target": "prod"
+          }
+        ],
+        "groups": [
+          {
+            "id": "ci",
+            "label": "持续集成",
+            "label_en": "Continuous integration"
+          },
+          {
+            "id": "cd",
+            "label": "持续部署",
+            "label_en": "Continuous delivery"
+          }
+        ]
+      }
+    },
+    {
+      "id": "network.office",
+      "zh": "办公室网络拓扑",
+      "en": "Office network",
+      "aliases": [
+        "办公网",
+        "局域网",
+        "路由器",
+        "LAN"
+      ],
+      "categories": [
+        "network"
+      ],
+      "diagram": {
+        "category": "network",
+        "direction": "DOWN",
+        "nodes": [
+          {
+            "id": "internet",
+            "symbol_id": "infra.external",
+            "label": "公网",
+            "label_en": "Internet"
+          },
+          {
+            "id": "firewall",
+            "symbol_id": "infra.firewall",
+            "label": "出口防火墙",
+            "label_en": "Gateway firewall",
+            "group": "core"
+          },
+          {
+            "id": "router",
+            "symbol_id": "infra.router",
+            "label": "核心路由",
+            "label_en": "Core router",
+            "group": "core"
+          },
+          {
+            "id": "switch",
+            "symbol_id": "infra.switch",
+            "label": "接入交换机",
+            "label_en": "Access switch",
+            "group": "access"
+          },
+          {
+            "id": "wireless",
+            "symbol_id": "infra.wifi",
+            "label": "无线接入点",
+            "label_en": "Wi-Fi access point",
+            "group": "access"
+          },
+          {
+            "id": "desktop",
+            "symbol_id": "infra.client",
+            "label": "办公终端",
+            "label_en": "Office workstation",
+            "group": "access"
+          },
+          {
+            "id": "printer",
+            "symbol_id": "infra.printer",
+            "label": "共享打印机",
+            "label_en": "Shared printer",
+            "group": "access"
+          }
+        ],
+        "edges": [
+          {
+            "source": "internet",
+            "target": "firewall"
+          },
+          {
+            "source": "firewall",
+            "target": "router"
+          },
+          {
+            "source": "router",
+            "target": "switch"
+          },
+          {
+            "source": "switch",
+            "target": "wireless"
+          },
+          {
+            "source": "switch",
+            "target": "desktop"
+          },
+          {
+            "source": "switch",
+            "target": "printer"
+          }
+        ],
+        "groups": [
+          {
+            "id": "core",
+            "label": "核心网络",
+            "label_en": "Core network"
+          },
+          {
+            "id": "access",
+            "label": "接入网络",
+            "label_en": "Access network"
+          }
+        ]
+      }
+    },
+    {
+      "id": "network.dmz",
+      "zh": "内外网隔离",
+      "en": "Network with DMZ",
+      "aliases": [
+        "边界防火墙",
+        "安全域",
+        "内外网",
+        "perimeter",
+        "firewall"
+      ],
+      "categories": [
+        "network"
+      ],
+      "diagram": {
+        "category": "network",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "external",
+            "symbol_id": "infra.external",
+            "label": "外部访问",
+            "label_en": "External clients"
+          },
+          {
+            "id": "firewall",
+            "symbol_id": "infra.firewall",
+            "label": "边界防火墙",
+            "label_en": "Edge firewall"
+          },
+          {
+            "id": "proxy",
+            "symbol_id": "infra.proxy",
+            "label": "反向代理",
+            "label_en": "Reverse proxy",
+            "group": "zone"
+          },
+          {
+            "id": "public-api",
+            "symbol_id": "infra.server",
+            "label": "公开入口",
+            "label_en": "Public endpoint",
+            "group": "zone"
+          },
+          {
+            "id": "internal-fw",
+            "symbol_id": "infra.firewall",
+            "label": "内部防火墙",
+            "label_en": "Internal firewall"
+          },
+          {
+            "id": "service",
+            "symbol_id": "infra.service",
+            "label": "内部应用",
+            "label_en": "Internal app",
+            "group": "private"
+          },
+          {
+            "id": "database",
+            "symbol_id": "infra.database",
+            "label": "数据服务",
+            "label_en": "Database",
+            "group": "private"
+          }
+        ],
+        "edges": [
+          {
+            "source": "external",
+            "target": "firewall",
+            "label": "HTTPS",
+            "label_en": "HTTPS"
+          },
+          {
+            "source": "firewall",
+            "target": "proxy"
+          },
+          {
+            "source": "proxy",
+            "target": "public-api"
+          },
+          {
+            "source": "public-api",
+            "target": "internal-fw",
+            "label": "许可流量",
+            "label_en": "Allowed traffic"
+          },
+          {
+            "source": "internal-fw",
+            "target": "service"
+          },
+          {
+            "source": "service",
+            "target": "database"
+          }
+        ],
+        "groups": [
+          {
+            "id": "zone",
+            "label": "DMZ",
+            "label_en": "DMZ"
+          },
+          {
+            "id": "private",
+            "label": "内部网络",
+            "label_en": "Internal network"
+          }
+        ]
+      }
+    },
+    {
+      "id": "network.site-to-site",
+      "zh": "双站点互联",
+      "en": "Site-to-site VPN",
+      "aliases": [
+        "分支机构",
+        "广域网",
+        "站点到站点",
+        "IPsec",
+        "VPN",
+        "branch"
+      ],
+      "categories": [
+        "network"
+      ],
+      "diagram": {
+        "category": "network",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "local-a",
+            "symbol_id": "infra.lan",
+            "label": "总部局域网",
+            "label_en": "HQ LAN",
+            "group": "office-a"
+          },
+          {
+            "id": "gateway-a",
+            "symbol_id": "infra.router",
+            "label": "总部网关",
+            "label_en": "HQ gateway",
+            "group": "office-a"
+          },
+          {
+            "id": "tunnel",
+            "symbol_id": "infra.vpn",
+            "label": "IPsec 隧道",
+            "label_en": "IPsec tunnel"
+          },
+          {
+            "id": "gateway-b",
+            "symbol_id": "infra.router",
+            "label": "分支网关",
+            "label_en": "Branch gateway",
+            "group": "office-b"
+          },
+          {
+            "id": "local-b",
+            "symbol_id": "infra.lan",
+            "label": "分支局域网",
+            "label_en": "Branch LAN",
+            "group": "office-b"
+          }
+        ],
+        "edges": [
+          {
+            "source": "local-a",
+            "target": "gateway-a"
+          },
+          {
+            "source": "gateway-a",
+            "target": "tunnel",
+            "label": "加密链路",
+            "label_en": "Encrypted link"
+          },
+          {
+            "source": "tunnel",
+            "target": "gateway-b"
+          },
+          {
+            "source": "gateway-b",
+            "target": "local-b"
+          }
+        ],
+        "groups": [
+          {
+            "id": "office-a",
+            "label": "总部",
+            "label_en": "Headquarters"
+          },
+          {
+            "id": "office-b",
+            "label": "分支",
+            "label_en": "Branch office"
+          }
+        ]
+      }
+    },
+    {
+      "id": "process.approval",
+      "zh": "申请审批泳道",
+      "en": "Approval swimlane",
+      "aliases": [
+        "表单审批",
+        "请假",
+        "报销",
+        "workflow",
+        "request approval"
+      ],
+      "categories": [
+        "process"
+      ],
+      "diagram": {
+        "category": "process",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "start",
+            "symbol_id": "process.start",
+            "label": "开始",
+            "label_en": "Start",
+            "group": "requester"
+          },
+          {
+            "id": "form",
+            "symbol_id": "process.form",
+            "label": "提交申请",
+            "label_en": "Submit request",
+            "group": "requester"
+          },
+          {
+            "id": "review",
+            "symbol_id": "process.review",
+            "label": "审核申请",
+            "label_en": "Review request",
+            "group": "reviewer"
+          },
+          {
+            "id": "decision",
+            "symbol_id": "process.decision",
+            "label": "是否通过",
+            "label_en": "Approve?",
+            "group": "reviewer"
+          },
+          {
+            "id": "approved",
+            "symbol_id": "process.approve",
+            "label": "记录通过",
+            "label_en": "Mark approved",
+            "group": "system"
+          },
+          {
+            "id": "rejected",
+            "symbol_id": "process.reject",
+            "label": "记录驳回",
+            "label_en": "Mark rejected",
+            "group": "system"
+          },
+          {
+            "id": "end",
+            "symbol_id": "process.end",
+            "label": "结束",
+            "label_en": "End",
+            "group": "requester"
+          }
+        ],
+        "edges": [
+          {
+            "source": "start",
+            "target": "form"
+          },
+          {
+            "source": "form",
+            "target": "review"
+          },
+          {
+            "source": "review",
+            "target": "decision"
+          },
+          {
+            "source": "decision",
+            "target": "approved",
+            "label": "通过",
+            "label_en": "Approve"
+          },
+          {
+            "source": "decision",
+            "target": "rejected",
+            "label": "驳回",
+            "label_en": "Reject"
+          },
+          {
+            "source": "approved",
+            "target": "end"
+          },
+          {
+            "source": "rejected",
+            "target": "end"
+          }
+        ],
+        "groups": [
+          {
+            "id": "requester",
+            "label": "申请人",
+            "label_en": "Requester"
+          },
+          {
+            "id": "reviewer",
+            "label": "审批人",
+            "label_en": "Reviewer"
+          },
+          {
+            "id": "system",
+            "label": "系统",
+            "label_en": "System"
+          }
+        ]
+      }
+    },
+    {
+      "id": "process.support",
+      "zh": "工单处理泳道",
+      "en": "Support ticket swimlane",
+      "aliases": [
+        "客服",
+        "工单",
+        "派单",
+        "ticket",
+        "support desk"
+      ],
+      "categories": [
+        "process"
+      ],
+      "diagram": {
+        "category": "process",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "ticket",
+            "symbol_id": "process.inbox",
+            "label": "提交工单",
+            "label_en": "Submit ticket",
+            "group": "customer"
+          },
+          {
+            "id": "classify",
+            "symbol_id": "process.review",
+            "label": "分流和评级",
+            "label_en": "Triage",
+            "group": "frontdesk"
+          },
+          {
+            "id": "assign",
+            "symbol_id": "process.handoff",
+            "label": "分派处理",
+            "label_en": "Assign",
+            "group": "frontdesk"
+          },
+          {
+            "id": "resolve",
+            "symbol_id": "process.manual",
+            "label": "排查与解决",
+            "label_en": "Resolve",
+            "group": "specialist"
+          },
+          {
+            "id": "verify",
+            "symbol_id": "process.approve",
+            "label": "确认解决",
+            "label_en": "Confirm resolution",
+            "group": "customer"
+          },
+          {
+            "id": "close",
+            "symbol_id": "process.end",
+            "label": "关闭工单",
+            "label_en": "Close ticket",
+            "group": "frontdesk"
+          }
+        ],
+        "edges": [
+          {
+            "source": "ticket",
+            "target": "classify"
+          },
+          {
+            "source": "classify",
+            "target": "assign"
+          },
+          {
+            "source": "assign",
+            "target": "resolve"
+          },
+          {
+            "source": "resolve",
+            "target": "verify"
+          },
+          {
+            "source": "verify",
+            "target": "close"
+          }
+        ],
+        "groups": [
+          {
+            "id": "customer",
+            "label": "客户",
+            "label_en": "Customer"
+          },
+          {
+            "id": "frontdesk",
+            "label": "客服",
+            "label_en": "Support"
+          },
+          {
+            "id": "specialist",
+            "label": "技术人员",
+            "label_en": "Specialist"
+          }
+        ]
+      }
+    },
+    {
+      "id": "process.handoff",
+      "zh": "跨部门交接",
+      "en": "Department handoff",
+      "aliases": [
+        "业务交接",
+        "跨团队",
+        "部门流程",
+        "handover",
+        "transfer"
+      ],
+      "categories": [
+        "process"
+      ],
+      "diagram": {
+        "category": "process",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "gather",
+            "symbol_id": "process.document",
+            "label": "准备资料",
+            "label_en": "Prepare materials",
+            "group": "sender"
+          },
+          {
+            "id": "handoff",
+            "symbol_id": "process.handoff",
+            "label": "发出交接",
+            "label_en": "Send handoff",
+            "group": "sender"
+          },
+          {
+            "id": "receive",
+            "symbol_id": "process.input",
+            "label": "接收资料",
+            "label_en": "Receive materials",
+            "group": "receiver"
+          },
+          {
+            "id": "inspect",
+            "symbol_id": "process.review",
+            "label": "检查完整性",
+            "label_en": "Check completeness",
+            "group": "receiver"
+          },
+          {
+            "id": "sign",
+            "symbol_id": "process.sign",
+            "label": "签收",
+            "label_en": "Sign off",
+            "group": "receiver"
+          },
+          {
+            "id": "audit",
+            "symbol_id": "process.audit",
+            "label": "归档记录",
+            "label_en": "Archive records",
+            "group": "archive"
+          }
+        ],
+        "edges": [
+          {
+            "source": "gather",
+            "target": "handoff"
+          },
+          {
+            "source": "handoff",
+            "target": "receive"
+          },
+          {
+            "source": "receive",
+            "target": "inspect"
+          },
+          {
+            "source": "inspect",
+            "target": "sign"
+          },
+          {
+            "source": "sign",
+            "target": "audit"
+          }
+        ],
+        "groups": [
+          {
+            "id": "sender",
+            "label": "发起部门",
+            "label_en": "Sending team"
+          },
+          {
+            "id": "receiver",
+            "label": "接收部门",
+            "label_en": "Receiving team"
+          },
+          {
+            "id": "archive",
+            "label": "记录与完成",
+            "label_en": "Record and close"
+          }
+        ]
+      }
+    },
+    {
+      "id": "data.etl",
+      "zh": "批处理 ETL",
+      "en": "Batch ETL",
+      "aliases": [
+        "抽取转换加载",
+        "数据管道",
+        "数据仓库",
+        "batch",
+        "data pipeline"
+      ],
+      "categories": [
+        "data"
+      ],
+      "diagram": {
+        "category": "data",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "source-a",
+            "symbol_id": "data.source",
+            "label": "业务数据库",
+            "label_en": "Operational DB",
+            "group": "sources"
+          },
+          {
+            "id": "source-b",
+            "symbol_id": "data.csv",
+            "label": "批量文件",
+            "label_en": "Batch files",
+            "group": "sources"
+          },
+          {
+            "id": "extract",
+            "symbol_id": "data.extract",
+            "label": "抽取",
+            "label_en": "Extract",
+            "group": "pipeline"
+          },
+          {
+            "id": "transform",
+            "symbol_id": "data.transform",
+            "label": "清洗与转换",
+            "label_en": "Clean and transform",
+            "group": "pipeline"
+          },
+          {
+            "id": "validation",
+            "symbol_id": "data.validation",
+            "label": "规则校验",
+            "label_en": "Validate",
+            "group": "pipeline"
+          },
+          {
+            "id": "store",
+            "symbol_id": "data.warehouse",
+            "label": "数据仓库",
+            "label_en": "Warehouse",
+            "group": "products"
+          },
+          {
+            "id": "report",
+            "symbol_id": "data.report",
+            "label": "业务报表",
+            "label_en": "Reports",
+            "group": "products"
+          }
+        ],
+        "edges": [
+          {
+            "source": "source-a",
+            "target": "extract"
+          },
+          {
+            "source": "source-b",
+            "target": "extract"
+          },
+          {
+            "source": "extract",
+            "target": "transform"
+          },
+          {
+            "source": "transform",
+            "target": "validation"
+          },
+          {
+            "source": "validation",
+            "target": "store",
+            "label": "通过",
+            "label_en": "Pass"
+          },
+          {
+            "source": "store",
+            "target": "report"
+          }
+        ],
+        "groups": [
+          {
+            "id": "sources",
+            "label": "来源",
+            "label_en": "Sources"
+          },
+          {
+            "id": "pipeline",
+            "label": "处理流水线",
+            "label_en": "Pipeline"
+          },
+          {
+            "id": "products",
+            "label": "下游数据产品",
+            "label_en": "Outputs"
+          }
+        ]
+      }
+    },
+    {
+      "id": "data.rag",
+      "zh": "RAG 检索链路",
+      "en": "RAG retrieval pipeline",
+      "aliases": [
+        "检索增强生成",
+        "向量检索",
+        "知识库",
+        "embedding",
+        "retrieval"
+      ],
+      "categories": [
+        "data"
+      ],
+      "diagram": {
+        "category": "data",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "documents",
+            "symbol_id": "process.document",
+            "label": "知识文档",
+            "label_en": "Knowledge documents",
+            "group": "ingest"
+          },
+          {
+            "id": "chunks",
+            "symbol_id": "data.chunk",
+            "label": "分块",
+            "label_en": "Chunk",
+            "group": "ingest"
+          },
+          {
+            "id": "embed",
+            "symbol_id": "data.embedding",
+            "label": "嵌入",
+            "label_en": "Embed",
+            "group": "ingest"
+          },
+          {
+            "id": "vector",
+            "symbol_id": "data.vector-store",
+            "label": "向量索引",
+            "label_en": "Vector index"
+          },
+          {
+            "id": "query",
+            "symbol_id": "infra.messaging",
+            "label": "用户问题",
+            "label_en": "User query",
+            "group": "online"
+          },
+          {
+            "id": "search",
+            "symbol_id": "infra.search",
+            "label": "相似度检索",
+            "label_en": "Similarity search",
+            "group": "online"
+          },
+          {
+            "id": "model",
+            "symbol_id": "infra.model",
+            "label": "生成回答",
+            "label_en": "Generate answer",
+            "group": "online"
+          }
+        ],
+        "edges": [
+          {
+            "source": "documents",
+            "target": "chunks"
+          },
+          {
+            "source": "chunks",
+            "target": "embed"
+          },
+          {
+            "source": "embed",
+            "target": "vector",
+            "label": "写入向量",
+            "label_en": "Write vectors"
+          },
+          {
+            "source": "query",
+            "target": "search"
+          },
+          {
+            "source": "vector",
+            "target": "search",
+            "label": "候选片段",
+            "label_en": "Retrieved passages"
+          },
+          {
+            "source": "search",
+            "target": "model",
+            "label": "上下文与问题",
+            "label_en": "Context and query"
+          }
+        ],
+        "groups": [
+          {
+            "id": "ingest",
+            "label": "文档索引",
+            "label_en": "Document indexing"
+          },
+          {
+            "id": "online",
+            "label": "在线问答",
+            "label_en": "Online inference"
+          }
+        ]
+      }
+    },
+    {
+      "id": "data.ecommerce-er",
+      "zh": "电商实体关系图",
+      "en": "E-commerce ER diagram",
+      "aliases": [
+        "ER",
+        "ERD",
+        "订单",
+        "数据模型",
+        "entity relationship"
+      ],
+      "categories": [
+        "data"
+      ],
+      "diagram": {
+        "category": "data",
+        "direction": "RIGHT",
+        "nodes": [
+          {
+            "id": "users",
+            "symbol_id": "data.entity",
+            "label": "用户 · PK user_id",
+            "label_en": "User · PK user_id"
+          },
+          {
+            "id": "orders",
+            "symbol_id": "data.entity",
+            "label": "订单 · PK order_id · FK user_id",
+            "label_en": "Order · PK order_id · FK user_id"
+          },
+          {
+            "id": "items",
+            "symbol_id": "data.entity",
+            "label": "订单明细 · FK order_id、product_id",
+            "label_en": "Line item · FK order_id, product_id"
+          },
+          {
+            "id": "products",
+            "symbol_id": "data.entity",
+            "label": "商品 · PK product_id",
+            "label_en": "Product · PK product_id"
+          },
+          {
+            "id": "payments",
+            "symbol_id": "data.entity",
+            "label": "付款 · PK payment_id · FK order_id",
+            "label_en": "Payment · PK payment_id · FK order_id"
+          }
+        ],
+        "edges": [
+          {
+            "source": "users",
+            "target": "orders",
+            "label": "1 → 0..N",
+            "label_en": "1 → 0..N"
+          },
+          {
+            "source": "orders",
+            "target": "items",
+            "label": "1 → 1..N",
+            "label_en": "1 → 1..N"
+          },
+          {
+            "source": "products",
+            "target": "items",
+            "label": "1 → 0..N",
+            "label_en": "1 → 0..N"
+          },
+          {
+            "source": "orders",
+            "target": "payments",
+            "label": "1 → 0..N",
+            "label_en": "1 → 0..N"
+          }
+        ]
+      }
+    }
+  ]
+}

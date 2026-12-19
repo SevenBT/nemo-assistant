@@ -3,14 +3,15 @@ Main floating window.
 
 Layout:
   ┌─ TitleBar ───────────────────────────────────────────────────┐
-  │ [≡] Nemo Assistant ── [聊天] [笔记] ── [截图] [─] [□] [✕]  │
+  │ [≡] Nemo Assistant ── [聊天] [笔记] [画布] ── [截图] [─] [□] [✕]  │
   ├──────────────────────────────────────────────────────────────┤
   │ FluentWindow stackedWidget                                   │
   │  page 0: SessionPanel | ChatWidget + InputWidget             │
   │  page 1: NotesPanel                                          │
+  │  page 2: Canvas library                                      │
   └──────────────────────────────────────────────────────────────┘
 
-主浮窗。无边框透明窗口，两页（聊天 / 笔记）通过 stackedWidget 切换。
+主浮窗。无边框透明窗口，通过 stackedWidget 切换聊天、笔记和画布库。
 """
 import threading
 from pathlib import Path
@@ -61,6 +62,9 @@ from qfluentwidgets import FluentWindow, FluentIcon
 
 
 # ─────────────────────────────────────────────────────────────────────
+_CANVAS_VIEW_INDEX = 2
+
+
 class MainWindow(FluentWindow):
     # 将调度器后台回调 marshal 到主线程
     _notify_signal = pyqtSignal(str, str)  # 标题, 正文
@@ -108,6 +112,7 @@ class MainWindow(FluentWindow):
         self._snap_mgr: EdgeSnapManager | None = None
 
         self._build_window()
+        self._canvas_library = None
         self._build_ui()
         self._screenshot_controller = ScreenshotController(
             self,
@@ -156,6 +161,7 @@ class MainWindow(FluentWindow):
             self._chat_session_controller.regenerate_last
         )
         self._chat.edit_message.connect(self._chat_session_controller.edit_last)
+        self._chat.open_canvas_requested.connect(self._open_chat_canvas)
         # 识图：每次截图动作新建一个会话，附上图片并按动作处理（自动发送或等输入）
         self._screenshot_controller.set_chat_callbacks(
             vision_callback=self._chat_session_controller.start_vision_session,
@@ -214,6 +220,15 @@ class MainWindow(FluentWindow):
             extra={"memory_mgr": self._memory_mgr},
         )
         load_builtin_tools(ctx, self._registry)
+        from app.canvas.chat_creation import CreateCanvasFromChatTool
+        from app.storage.canvas_store import CanvasDocumentStore
+        from app.ui.canvas_conversion import CanvasConversionHost
+
+        self._canvas_store = CanvasDocumentStore()
+        self._canvas_conversion = CanvasConversionHost(self)
+        self._registry.register(CreateCanvasFromChatTool(
+            self._canvas_store, self._canvas_conversion.convert,
+        ))
         # 全新用户首次启动：把高风险/有成本工具播种为默认关闭（只播一次，
         # 之后尊重用户在设置页的选择）。必须在 apply_saved_states 之前，
         # 让播种的默认值一并生效。
@@ -444,17 +459,22 @@ class MainWindow(FluentWindow):
         self._notes_panel.setObjectName("notesInterface")
         self._notes_panel.note_updated.connect(self._on_note_updated)
 
+        self._canvas_page = QWidget()
+        self._canvas_page.setObjectName("canvasInterface")
+        canvas_layout = QVBoxLayout(self._canvas_page)
+        canvas_layout.setContentsMargins(0, 0, 0, 0)
+
         # 注册页面到 FluentWindow（switchTo 需要）
         self.addSubInterface(chat_page, FluentIcon.CHAT, t("nav.chat"))
         self.addSubInterface(self._notes_panel, FluentIcon.EDIT, t("nav.notes"))
+        self.addSubInterface(self._canvas_page, FluentIcon.PENCIL_INK, t("nav.canvas"))
 
         # 保存页面引用供 _switch_view 使用
-        self._pages = [chat_page, self._notes_panel]
+        self._pages = [chat_page, self._notes_panel, self._canvas_page]
 
         # 连接标题栏搜索框到各面板的过滤器
         self._title_bar.session_search_changed.connect(self._session_panel.apply_search)
         self._title_bar.notes_search_changed.connect(self._notes_panel.apply_search)
-
         self.setMinimumSize(320, 420)
         self.setMouseTracking(True)
 
@@ -567,9 +587,10 @@ class MainWindow(FluentWindow):
         self._show_window()
 
     def _show_shortcuts(self):
-        from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QTreeWidget, QTreeWidgetItem
+        from PyQt6.QtWidgets import QDialogButtonBox, QTreeWidget, QTreeWidgetItem
         from app.ui.hotkey_settings_widget import _fmt
-        dialog = QDialog(self)
+        from app.ui.style import ThemedDialog
+        dialog = ThemedDialog(self)
         dialog.setWindowTitle(t("hotkeys.action.overview"))
         dialog.resize(640, 480)
         layout = QVBoxLayout(dialog)
@@ -734,9 +755,27 @@ class MainWindow(FluentWindow):
         self._chat.refresh_theme()
 
     def _switch_view(self, index: int):
-        if 0 <= index < len(self._pages):
-            self.switchTo(self._pages[index])
+        if not 0 <= index < len(self._pages):
+            return
+        page = self._pages[index]
+        if index == _CANVAS_VIEW_INDEX and self._canvas_library is None:
+            from app.ui.canvas_library import CanvasLibrary
+
+            self._canvas_library = CanvasLibrary(
+                store=getattr(self, "_canvas_store", None), llm_gateway=self._llm_gateway, parent=page,
+            )
+            page.layout().addWidget(self._canvas_library)
+        self.switchTo(page)
         self._title_bar.set_active_view(index)
+
+    def _open_chat_canvas(self, document_id: str):
+        self._switch_view(_CANVAS_VIEW_INDEX)
+        try:
+            opened = self._canvas_library.open_document(document_id)
+        except (OSError, ValueError):
+            opened = False
+        if not opened:
+            self._on_notify(t("nav.canvas"), t("canvas.chat.missing"))
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -907,6 +946,9 @@ class MainWindow(FluentWindow):
 
     def cleanup(self):
         """停止所有后台 worker，在应用退出前调用。"""
+        if self._canvas_library is not None:
+            if not self._canvas_library.close_editors():
+                return False
         self._hotkey_mgr.stop()
         self._notes_panel._flush_current()
         self._sticky_reminders.stop()
@@ -914,8 +956,11 @@ class MainWindow(FluentWindow):
         if hasattr(self, "_selection_monitor"):
             self._selection_monitor.stop()
         self._chat_session_controller.cleanup()
+        if hasattr(self, "_canvas_conversion"):
+            self._canvas_conversion.shutdown()
         self._llm_gateway.close()
         self._selection_controller.cleanup()
+        return True
 
     def _show_sticky_reminders(self, note_ids):
         from app.ui.sticky_reminders import StickyReminderCard
@@ -931,5 +976,5 @@ class MainWindow(FluentWindow):
         if self.isVisible():
             self._persist_layout()
         cfg.save()
-        self.cleanup()
-        QApplication.instance().quit()
+        if self.cleanup():
+            QApplication.instance().quit()

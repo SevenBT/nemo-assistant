@@ -31,6 +31,7 @@ class Session:
     sort_order: int = 0   # 自定义排序序号（越小越靠前）
     source: str = SOURCE_MANUAL  # 会话来源（manual / selection）
     archived: bool = False  # 是否已归档（软删除：不显示在列表，可在设置中恢复）
+    loaded_tool_ids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -44,6 +45,7 @@ class Session:
             "sort_order": self.sort_order,
             "source": self.source,
             "archived": self.archived,
+            "loaded_tool_ids": list(self.loaded_tool_ids),
         }
 
     @classmethod
@@ -51,6 +53,11 @@ class Session:
         from app.models.message import Message
 
         messages = [Message.from_dict(m) for m in d.get("messages", [])]
+        tool_ids = d.get("loaded_tool_ids")
+        loaded_tool_ids = (
+            list(dict.fromkeys(name for name in tool_ids if isinstance(name, str) and name))
+            if isinstance(tool_ids, list) else []
+        )
         return cls(
             id=d.get("id", str(uuid.uuid4())),
             title=d.get("title", default_session_title()),
@@ -62,4 +69,5 @@ class Session:
             sort_order=d.get("sort_order", 0),
             source=d.get("source", SOURCE_MANUAL),
             archived=d.get("archived", False),
+            loaded_tool_ids=loaded_tool_ids,
         )

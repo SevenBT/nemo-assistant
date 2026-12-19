@@ -46,6 +46,7 @@ from typing import Any
 
 from app.tools.base import BuiltinTool
 from app.i18n import t
+from app.runtime.cancellation import CancellationToken
 
 logger = logging.getLogger(__name__)
 
@@ -223,7 +224,9 @@ class ToolRegistry:
     def tool_names(self) -> list[str]:
         return list(self._tools.keys())
 
-    def execute(self, name: str, params: dict[str, Any]) -> dict[str, Any]:
+    def execute(
+        self, name: str, params: dict[str, Any], *, cancel_token: CancellationToken | None = None,
+    ) -> dict[str, Any]:
         """
         执行工具：cast → validate → execute，含错误分类和自动重试。
 
@@ -247,9 +250,11 @@ class ToolRegistry:
                 t("tool.common.param_validation_failed", errors='; '.join(errors)),
             )
 
-        return self._execute_with_retry(tool, params)
+        return self._execute_with_retry(tool, params, cancel_token)
 
-    def _execute_with_retry(self, tool: BuiltinTool, params: dict[str, Any]) -> dict[str, Any]:
+    def _execute_with_retry(
+        self, tool: BuiltinTool, params: dict[str, Any], cancel_token: CancellationToken | None = None,
+    ) -> dict[str, Any]:
         """
         执行工具，对明确可重试的瞬态错误按配置重试。
 
@@ -264,7 +269,7 @@ class ToolRegistry:
 
         for attempt in range(1, 10):  # 上限足够大，由每次错误类型控制实际次数
             try:
-                result = _normalize_result(tool.execute(params))
+                result = _normalize_result(tool.execute_with_cancellation(params, cancel_token))
             except Exception as e:
                 error_type = _classify(e)
                 logger.warning(

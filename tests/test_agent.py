@@ -62,7 +62,7 @@ class _FakeRegistry:
     def get_openai_functions(self):
         return []
 
-    def execute(self, name, params):
+    def execute(self, name, params, *, cancel_token=None):
         if self._execute_fn:
             return self._execute_fn(name, params)
         return {"status": "success", "data": {}}

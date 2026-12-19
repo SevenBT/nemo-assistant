@@ -23,6 +23,7 @@ from typing import Any, TYPE_CHECKING
 from app.i18n import t
 
 if TYPE_CHECKING:
+    from app.runtime.cancellation import CancellationToken
     from app.tools.context import ToolContext
 
 # JSON Schema type → Python 类型的映射表，用于 validate_params 中的类型检查
@@ -91,6 +92,11 @@ class BuiltinTool(ABC):
             统一格式: {"status": "success"|"error", "data": {...}}
         """
         ...
+
+    def execute_with_cancellation(
+        self, params: dict[str, Any], cancel_token: CancellationToken | None,
+    ) -> dict[str, Any]:
+        return self.execute(params)
 
     @property
     def read_only(self) -> bool:

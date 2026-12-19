@@ -10,7 +10,7 @@ import sys
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QMouseEvent, QPainter, QPainterPath, QPalette, QPen
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -178,7 +178,8 @@ class TitleBar(QWidget):
         nav_layout.addSpacing(4)
 
         self._chat_search = self._make_search(t("titlebar.searchSessions"), self.session_search_changed)
-        self._chat_search.setFixedWidth(180)
+        self._chat_search.setMaximumWidth(180)
+        self._chat_search.setMinimumWidth(80)
         nav_layout.addWidget(self._chat_search)
 
         # Notes controls
@@ -190,7 +191,8 @@ class TitleBar(QWidget):
         nav_layout.addSpacing(4)
 
         self._notes_search = self._make_search(t("titlebar.searchNotes"), self.notes_search_changed)
-        self._notes_search.setFixedWidth(180)
+        self._notes_search.setMaximumWidth(180)
+        self._notes_search.setMinimumWidth(80)
         self._notes_search.hide()
         nav_layout.addWidget(self._notes_search)
 
@@ -205,6 +207,7 @@ class TitleBar(QWidget):
         )
         self._nav.addItem("chat", t("nav.chat"), icon=FluentIcon.CHAT)
         self._nav.addItem("notes", t("nav.notes"), icon=FluentIcon.EDIT)
+        self._nav.addItem("canvas", t("nav.canvas"), icon=FluentIcon.PENCIL_INK)
         self._nav.setCurrentItem("chat")
         self._nav.currentItemChanged.connect(self._on_nav_changed)
         nav_layout.addWidget(self._nav)
@@ -258,16 +261,17 @@ class TitleBar(QWidget):
         return edit
 
     # ── Navigation ────────────────────────────────────────────────────
-    _NAV_MAP = {"chat": 0, "notes": 1}
+    _NAV_KEYS = ("chat", "notes", "canvas")
 
     def _on_nav_changed(self, key: str):
-        index = self._NAV_MAP.get(key, 0)
-        self._win._switch_view(index)
+        if key in self._NAV_KEYS:
+            self._win._switch_view(self._NAV_KEYS.index(key))
 
     def set_active_view(self, index: int):
-        keys = list(self._NAV_MAP.keys())
-        if 0 <= index < len(keys):
-            self._nav.setCurrentItem(keys[index])
+        if not 0 <= index < len(self._NAV_KEYS):
+            return
+        with QSignalBlocker(self._nav):
+            self._nav.setCurrentItem(self._NAV_KEYS[index])
         self._chat_toggle.setVisible(index == 0)
         self._chat_search.setVisible(index == 0)
         self._notes_toggle.setVisible(index == 1)
