@@ -775,12 +775,12 @@ class _ThemeWidgetFilter(QObject):
     """Apply theme details to newly shown dialogs and Fluent primary buttons."""
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        if event.type() == QEvent.Type.Show and isinstance(obj, PrimaryPushButton):
+        if isinstance(obj, PrimaryPushButton) and event.type() == QEvent.Type.Show:
             _style_primary_button(obj, get_theme(_current_theme_name))
         if (
-            event.type() == QEvent.Type.Show
-            and isinstance(obj, QDialog)
+            isinstance(obj, QDialog)
             and sys.platform == "win32"
+            and event.type() == QEvent.Type.Show
         ):
             try:
                 hwnd = int(obj.winId())

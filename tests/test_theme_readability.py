@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 
 import pytest
-from PyQt6.QtCore import QPoint
+from PyQt6.QtCore import QObject, QPoint
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QDialogButtonBox, QLabel, QMenu, QPushButton
 from qfluentwidgets import PrimaryPushButton
@@ -29,6 +29,16 @@ def theme_session(qapp):
     previous = style._current_theme_name
     yield
     style.apply_theme(previous)
+
+
+def test_theme_filter_ignores_events_for_unrelated_objects(qapp):
+    class UnreadableEvent:
+        def type(self):
+            raise AssertionError("Unrelated widget events should be ignored")
+
+    theme_filter = style._ThemeWidgetFilter(qapp)
+
+    assert theme_filter.eventFilter(QObject(), UnreadableEvent()) is False
 
 
 @pytest.mark.parametrize("name", style.THEMES)
