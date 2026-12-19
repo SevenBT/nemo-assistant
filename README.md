@@ -124,6 +124,8 @@ After the first launch, open **Settings → API**, add a model, and set it as th
 
 Web search tools can use DuckDuckGo without an API key. Bing, Tavily, Brave, and Bocha search can be enabled from **Settings → Tools** by selecting a provider and saving its API key in the system keyring.
 
+[Firecrawl](https://firecrawl.dev) is also available as an opt-in search engine in **Settings → Tools**. It returns search results with page content as Markdown, and the same Firecrawl API key reaches data providers through [Firecrawl Alexandria](https://alexandria.firecrawl.dev).
+
 <p align="center">
   <img src="assets/screenshots/api.png" alt="API and model settings" width="760">
 </p>

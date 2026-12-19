@@ -32,6 +32,7 @@ _SEARCH_PROVIDERS = [
     ("brave", "settings.tools.providerBrave"),
     ("bocha", "settings.tools.providerBocha"),
     ("keenable", "settings.tools.providerKeenable"),
+    ("firecrawl", "settings.tools.providerFirecrawl"),
 ]
 
 _KEY_HINT_KEYS = {
@@ -41,6 +42,7 @@ _KEY_HINT_KEYS = {
     "brave": "settings.tools.keyHintBrave",
     "bocha": "settings.tools.keyHintBocha",
     "keenable": "settings.tools.keyHintKeenable",
+    "firecrawl": "settings.tools.keyHintFirecrawl",
 }
 
 
