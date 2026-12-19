@@ -290,7 +290,8 @@ class SelectionController(QObject):
         if source_focus is not None and int(source_focus.window().winId()) != self._source_window:
             source_focus = None
         self._bubble.hide()
-        dialog = QDialog(self._window)
+        from app.ui.style import ThemedDialog
+        dialog = ThemedDialog(self._window)
         dialog.setWindowTitle(t("resultbubble.editTitle"))
         dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
         dialog.resize(520, 360)

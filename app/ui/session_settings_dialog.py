@@ -1,7 +1,6 @@
 """会话设置对话框。"""
 
 from PyQt6.QtWidgets import (
-    QDialog,
     QDialogButtonBox,
     QLabel,
     QPlainTextEdit,
@@ -10,9 +9,10 @@ from PyQt6.QtWidgets import (
 
 from app.i18n import t
 from app.models.session import Session
+from app.ui.style import ThemedDialog
 
 
-class SessionSettingsDialog(QDialog):
+class SessionSettingsDialog(ThemedDialog):
     """会话设置对话框"""
 
     def __init__(self, session: Session, parent=None):

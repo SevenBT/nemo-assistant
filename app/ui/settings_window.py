@@ -4,7 +4,6 @@ Settings window — PyCharm-style left nav + right stacked pages.
 
 from PyQt6.QtWidgets import (
     QApplication,
-    QDialog,
     QDialogButtonBox,
     QHBoxLayout,
     QListWidget,
@@ -16,9 +15,10 @@ from PyQt6.QtWidgets import (
 
 from app.config.config import cfg
 from app.i18n import t
+from app.ui.style import ThemedDialog
 
 
-class SettingsWindow(QDialog):
+class SettingsWindow(ThemedDialog):
     """Main settings dialog with left navigation and right content area."""
 
     # (i18n key, page id) — 导航标签运行时按当前语言取。

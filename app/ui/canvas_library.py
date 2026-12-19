@@ -21,7 +21,7 @@ from qfluentwidgets import (
 from app.i18n import current_language, t
 from app.storage.canvas_store import CanvasDocument, CanvasDocumentStore
 from app.ui.canvas_preview import CanvasPreview
-from app.ui.style import get_current_theme, menu_stylesheet, theme_text_color
+from app.ui.style import get_current_theme, menu_stylesheet, style_primary_button, theme_text_color
 
 if TYPE_CHECKING:
     from app.ui.canvas_window import CanvasWindow
@@ -204,6 +204,7 @@ class CanvasLibrary(QWidget):
         self._header_layout.addLayout(metadata, 1)
 
         self._open_button = PrimaryPushButton(FluentIcon.EDIT, t("canvas.library.open"), self._header)
+        style_primary_button(self._open_button)
         self._open_button.clicked.connect(self._open_selected)
         self._more_button = ToolButton(FluentIcon.MORE, self._header)
         self._more_button.setAccessibleName(t("canvas.library.more"))

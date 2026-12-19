@@ -587,9 +587,10 @@ class MainWindow(FluentWindow):
         self._show_window()
 
     def _show_shortcuts(self):
-        from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QTreeWidget, QTreeWidgetItem
+        from PyQt6.QtWidgets import QDialogButtonBox, QTreeWidget, QTreeWidgetItem
         from app.ui.hotkey_settings_widget import _fmt
-        dialog = QDialog(self)
+        from app.ui.style import ThemedDialog
+        dialog = ThemedDialog(self)
         dialog.setWindowTitle(t("hotkeys.action.overview"))
         dialog.resize(640, 480)
         layout = QVBoxLayout(dialog)

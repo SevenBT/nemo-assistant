@@ -9,7 +9,6 @@ import ctypes
 import sys
 from typing import Any, Dict
 
-from PyQt6.QtCore import QEvent, QObject
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QApplication, QDialog
 from qfluentwidgets import PrimaryPushButton, Theme, setCustomStyleSheet, setTheme, setThemeColor
@@ -771,31 +770,6 @@ _current_surface: str = "#2A2724"
 _current_bg: str = "#221F1C"
 
 
-class _ThemeWidgetFilter(QObject):
-    """Apply theme details to newly shown dialogs and Fluent primary buttons."""
-
-    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        if isinstance(obj, PrimaryPushButton) and event.type() == QEvent.Type.Show:
-            _style_primary_button(obj, get_theme(_current_theme_name))
-        if (
-            isinstance(obj, QDialog)
-            and sys.platform == "win32"
-            and event.type() == QEvent.Type.Show
-        ):
-            try:
-                hwnd = int(obj.winId())
-                if hwnd:
-                    dwmapi = ctypes.windll.dwmapi
-                    value = ctypes.c_int(1 if _current_dark_mode else 0)
-                    dwmapi.DwmSetWindowAttribute(
-                        hwnd, 20, ctypes.byref(value), ctypes.sizeof(value)
-                    )
-            except Exception:
-                pass
-        return False
-
-
-_filter_instance: _ThemeWidgetFilter | None = None
 _current_theme_name = DEFAULT_THEME
 
 
@@ -806,7 +780,7 @@ def apply_theme(
     opacity: float = 1.0,
 ) -> str:
     """应用 Fluent 主题并返回应用特有元素的自定义 QSS。"""
-    global _current_dark_mode, _filter_instance, _current_text_color, _current_accent, _current_surface, _current_bg, _current_theme_name
+    global _current_dark_mode, _current_text_color, _current_accent, _current_surface, _current_bg, _current_theme_name
     theme = THEMES.get(theme_name, THEMES[DEFAULT_THEME])
     _current_theme_name = theme_name
     dark = theme["mode"] == Theme.DARK
@@ -818,11 +792,7 @@ def apply_theme(
     setTheme(theme["mode"])
     setThemeColor(QColor(theme["accent"]))
     _apply_palette(theme)
-    # 安装事件过滤器，处理后续弹出的对话框
     app = QApplication.instance()
-    if app is not None and _filter_instance is None:
-        _filter_instance = _ThemeWidgetFilter(app)
-        app.installEventFilter(_filter_instance)
     if app is not None:
         for widget in app.allWidgets():
             if isinstance(widget, PrimaryPushButton):
@@ -868,6 +838,22 @@ def set_dark_titlebar(widget, dark: bool) -> None:
             )
     except Exception:
         pass
+
+
+class ThemedDialog(QDialog):
+    """QDialog that applies the current Windows title-bar theme when shown."""
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        set_dark_titlebar(self, _current_dark_mode)
+        theme = get_theme(_current_theme_name)
+        for button in self.findChildren(PrimaryPushButton):
+            _style_primary_button(button, theme)
+
+
+def style_primary_button(button: PrimaryPushButton) -> None:
+    """Apply the current accent and readable text colors to a new primary button."""
+    _style_primary_button(button, get_theme(_current_theme_name))
 
 
 def _apply_palette(theme: dict) -> None:
