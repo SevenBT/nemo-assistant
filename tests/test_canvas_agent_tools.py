@@ -7,6 +7,7 @@ import pytest
 from app.agent.contracts import ToolExecutionContext
 from app.agent.request_context import validate_messages
 from app.canvas.agent_tools import CanvasToolRuntime, canvas_state, model_request
+from app.canvas.tool_contract import CANVAS_CONTRACT, CANVAS_CONTRACT_VERSION
 from app.runtime.cancellation import CancellationToken
 
 
@@ -35,6 +36,30 @@ def test_revision_markers_survive_complete_tool_history():
     replay, next_user = model_request([user, assistant], "A little more", updated)
     validate_messages(replay)
     assert next_user["canvas_context"] == updated
+
+
+def test_model_history_omits_a_cancelled_canvas_turn():
+    cancelled_turn = {
+        "role": "user",
+        "content": "Add many more workflow steps",
+        "canvas_context": canvas_state("document", "revision-1", [], []),
+        "canvas_cancelled": True,
+    }
+    partial_tool_call = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{"id": "unfinished", "function": {"name": "create_diagram", "arguments": "{}"}}],
+    }
+    current = canvas_state(
+        "document", "revision-2", [{"id": "current-node", "type": "geometry"}], [],
+    )
+
+    messages, next_user = model_request([cancelled_turn, partial_tool_call], "Rename the current node", current)
+
+    assert len(messages) == 2
+    assert messages[-1]["role"] == "user"
+    assert "Add many more workflow steps" not in messages[-1]["content"]
+    assert next_user["canvas_context"] == current
 
 
 def test_canvas_read_pages_bind_to_the_revision():
@@ -101,15 +126,61 @@ def test_canvas_tools_validate_before_crossing_to_the_ui():
     assert len(calls) == 2
 
 
+def test_canvas_tool_definitions_use_the_shared_versioned_contract():
+    runtime = CanvasToolRuntime(lambda _command: None, "contract")
+    tools = {
+        tool["function"]["name"]: tool["function"]["parameters"]
+        for tool in runtime.definitions()
+    }
+
+    assert CANVAS_CONTRACT_VERSION == CANVAS_CONTRACT["version"]
+    assert tools == CANVAS_CONTRACT["tools"]
+
+
+def test_create_diagram_schema_requires_fields_for_each_format():
+    runtime = CanvasToolRuntime(lambda _command: pytest.fail("invalid tool input reached the UI"), "contract")
+    invalid_requests = [
+        {"base_revision": "r", "format": "markdown"},
+        {"base_revision": "r", "format": "library"},
+        {"base_revision": "r", "format": "markdown", "definition": "# Main", "mode": "replace"},
+    ]
+
+    for arguments in invalid_requests:
+        result = runtime.execute("create_diagram", arguments, _context())
+        assert result["data"]["error_type"] == "param_invalid"
+    missing_definition = runtime.execute("create_diagram", invalid_requests[0], _context())
+    assert "definition" in missing_definition["data"]["message"]
+
+
 def test_layout_refinement_does_not_expose_graph_mutations():
     runtime = CanvasToolRuntime(lambda _command: pytest.fail("unexpected dispatch"), "layout", layout_only=True)
-    assert [tool["function"]["name"] for tool in runtime.definitions()] == ["get_canvas_state", "edit_canvas"]
+    tools = {tool["function"]["name"]: tool["function"] for tool in runtime.definitions()}
+    assert list(tools) == ["get_canvas_state", "edit_canvas"]
+    allowed_operations = tools["edit_canvas"]["parameters"]["properties"]["operations"]["items"]["anyOf"]
+    assert {item["properties"]["type"]["enum"][0] for item in allowed_operations} == {
+        "move", "resize", "set_style",
+    }
     rejected = runtime.execute(
         "edit_canvas",
         {"base_revision": "r", "operations": [{"type": "delete", "id": "node-1"}]},
         _context(),
     )
     assert rejected["data"]["error_type"] == "param_invalid"
+
+
+def test_shared_contract_rejects_partial_position_and_empty_updates():
+    runtime = CanvasToolRuntime(lambda _command: pytest.fail("invalid contract input reached the UI"), "contract")
+    invalid_operations = [
+        {"type": "insert_symbol", "symbol_id": "database", "x": 10},
+        {"type": "set_style", "id": "node-1"},
+        {"type": "update_edge", "id": "edge-1"},
+    ]
+
+    for operation in invalid_operations:
+        result = runtime.execute(
+            "edit_canvas", {"base_revision": "revision", "operations": [operation]}, _context()
+        )
+        assert result["data"]["error_type"] == "param_invalid"
 
 
 @pytest.fixture

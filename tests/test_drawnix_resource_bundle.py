@@ -8,6 +8,7 @@ from PyQt6.QtWebEngineCore import QWebEngineScript
 
 from app import i18n
 from app.canvas.agent_tools import summarize_element
+from app.canvas.tool_contract import CANVAS_CONTRACT_VERSION
 from app.config.runtime_paths import BUNDLE_DIR
 from app.storage.canvas_store import CanvasDocumentStore
 from app.ui.canvas_window import CanvasWindow
@@ -304,6 +305,7 @@ def test_whole_canvas_layout_keeps_the_elk_result_when_refinement_stops(
     qtbot.waitUntil(lambda: window._renderer_ready, timeout=15000)
     with qtbot.waitSignal(bridge.aiApplicationCompleted, timeout=15000) as created:
         bridge.aiOperationsRequested.emit(json.dumps({
+            "protocolVersion": CANVAS_CONTRACT_VERSION,
             "requestId": "seed-flowchart", "expectedElementRevision": bridge.renderer_element_revision,
             "operations": [{"type": "create_flowchart",
                             "mermaid": "flowchart TD\nA[Start] --> B[Continue] --> C[Finish]"}],
@@ -321,6 +323,10 @@ def test_whole_canvas_layout_keeps_the_elk_result_when_refinement_stops(
     expected = i18n.t("canvas.ai.refinementCancelled" if cancel else "canvas.ai.refinementFailed")
     if cancel:
         assert window._ai_panel._status.text() == expected
+        cancelled_prompt = next(
+            message for message in reversed(window._document.conversation) if message.get("role") == "user"
+        )
+        assert cancelled_prompt["canvas_cancelled"] is True
     else:
         assert window._document.conversation[-1]["content"] == expected
     _trigger_history(window, qtbot, "Undo")
@@ -348,11 +354,13 @@ def test_pinned_drawnix_build_is_available_in_bundle_resources():
     assert "nativeCanvas" in bundled_javascript
     assert "thumbnailRequested" in bundled_javascript
     assert "thumbnailRendered" in bundled_javascript
+    assert "1200/Math.max(" in bundled_javascript
     assert "documentChanged" in bundled_javascript
     assert "exportPngRequested" in bundled_javascript
     assert "selectionChanged" in bundled_javascript
     assert "aiOperationsRequested" in bundled_javascript
     assert "aiOperationsApplied" in bundled_javascript
+    assert "protocolVersion" in bundled_javascript
     assert "add_mind_child" in bundled_javascript
     assert "insertNodes" in bundled_javascript
     assert "expectedElementRevision" in bundled_javascript
@@ -385,6 +393,7 @@ def test_renderer_layout_and_followup_edit_share_a_single_undo(qtbot, tmp_path, 
         request_id = uuid4().hex
         with qtbot.waitSignal(bridge.aiApplicationCompleted, timeout=12000) as finished:
             bridge.aiOperationsRequested.emit(json.dumps({
+                "protocolVersion": CANVAS_CONTRACT_VERSION,
                 "requestId": request_id,
                 "expectedElementRevision": bridge.renderer_element_revision,
                 "transactionId": transaction,
@@ -539,6 +548,7 @@ def test_renderer_adds_many_mind_children_to_a_nested_node_in_one_batch(qtbot, t
         request_id = uuid4().hex
         with qtbot.waitSignal(bridge.aiApplicationCompleted, timeout=12000) as finished:
             bridge.aiOperationsRequested.emit(json.dumps({
+                "protocolVersion": CANVAS_CONTRACT_VERSION,
                 "requestId": request_id,
                 "expectedElementRevision": bridge.renderer_element_revision,
                 "operations": operations,

@@ -16,9 +16,12 @@ from uuid import uuid4
 
 from app.agent.contracts import ToolDescriptor, ToolExecutionContext, ToolFailureKind, ToolResult
 from app.agent.request_context import validate_tool_calls
+from app.canvas.tool_contract import (
+    CANVAS_TOOL_SCHEMAS,
+    edit_tool_schema,
+)
 from app.canvas.canvas_catalog import (
     CATALOG_PATH,
-    MAX_SEARCH_RESULTS,
     CatalogUnavailableError,
     load_catalog,
     search_catalog,
@@ -27,8 +30,6 @@ from app.runtime.cancellation import CancellationToken
 
 
 MAX_PROMPT = 8_000
-MAX_DEFINITION = 10_000
-MAX_OPERATIONS = 100
 MAX_STATE_CHARS = 14_000
 MAX_HISTORY_CHARS = 70_000
 MAX_PAGE_SIZE = 120
@@ -69,127 +70,9 @@ error with a failed operation index, correct that operation before retrying; do 
 unchanged failing batch.
 Never claim you changed the canvas without a successful tool result. Respond briefly in the user's language."""
 
-SHAPES = [
-    "rectangle", "ellipse", "diamond", "parallelogram", "terminal", "database", "document",
-    "roundRectangle", "triangle", "hexagon", "octagon", "trapezoid", "process",
-    "decision", "data", "connector",
-]
-
-
-def _string(maximum: int) -> dict:
-    return {"type": "string", "minLength": 1, "maxLength": maximum}
-
-
-def _number(minimum: float, maximum: float) -> dict:
-    return {"type": "number", "minimum": minimum, "maximum": maximum}
-
-
-def _choice(*values: str) -> dict:
-    return {"type": "string", "enum": list(values)}
-
-
-def _object(fields: dict, required: list[str]) -> dict:
-    return {"type": "object", "properties": fields, "required": required, "additionalProperties": False}
-
-
-_ID = _string(120)
-_COORD = _number(-100_000, 100_000)
-_SIZE = _number(20, 2_000)
-_TEXT = _string(2_000)
-_LIBRARY_LABEL = _string(240)
-_OPTIONAL_LIBRARY_LABEL = {"type": "string", "maxLength": 240}
-_COLOR = {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"}
-_POSITION = {"x": _COORD, "y": _COORD}
-_DIMENSIONS = {"width": _SIZE, "height": _SIZE}
-_EDGE_STYLE = {
-    "text": {"type": "string", "maxLength": 2_000},
-    "arrow": _choice("none", "arrow", "open-triangle", "solid-triangle", "sharp-arrow",
-                     "one-side-up", "one-side-down", "hollow-triangle", "single-slash"),
-    "stroke": _COLOR,
-    "stroke_width": _number(0.1, 20),
-    "line_style": _choice("solid", "dashed", "dotted"),
-    "shape": _choice("straight", "curve", "elbow"),
-}
-
-
-def _operation(name: str, fields: dict, required: list[str]) -> dict:
-    return _object({"type": _choice(name), **fields}, ["type", *required])
-
-
-_OPERATIONS = {
-    "move": _operation("move", {"id": _ID, **_POSITION}, ["id", "x", "y"]),
-    "resize": _operation("resize", {"id": _ID, **_DIMENSIONS}, ["id", "width", "height"]),
-    "add_text": _operation("add_text", {"text": _TEXT, **_POSITION}, ["text"]),
-    "add_shape": _operation(
-        "add_shape", {"shape": _choice(*SHAPES), "text": _TEXT, **_POSITION, **_DIMENSIONS},
-        ["shape", "x", "y", "width", "height"],
-    ),
-    "update_text": _operation("update_text", {"id": _ID, "text": _TEXT}, ["id", "text"]),
-    "set_style": _operation(
-        "set_style", {"id": _ID, "fill": _COLOR, "stroke": _COLOR, "opacity": _number(0, 1),
-                      "stroke_width": _number(0.1, 20)}, ["id"],
-    ),
-    "delete": _operation("delete", {"id": _ID}, ["id"]),
-    "add_mind_child": _operation("add_mind_child", {"parent_id": _ID, "text": _TEXT}, ["parent_id", "text"]),
-    "add_edge": _operation(
-        "add_edge", {"source_id": _ID, "target_id": _ID, **_EDGE_STYLE}, ["source_id", "target_id"],
-    ),
-    "update_edge": _operation(
-        "update_edge", {"id": _ID, "source_id": _ID, "target_id": _ID, **_EDGE_STYLE}, ["id"],
-    ),
-    "delete_edge": _operation("delete_edge", {"id": _ID}, ["id"]),
-    "insert_symbol": _operation(
-        "insert_symbol", {"symbol_id": _ID, "text": _LIBRARY_LABEL, **_POSITION}, ["symbol_id"],
-    ),
-    "replace_symbol": _operation("replace_symbol", {"id": _ID, "symbol_id": _ID}, ["id", "symbol_id"]),
-    "insert_template": _operation("insert_template", {"template_id": _ID, **_POSITION}, ["template_id"]),
-}
-_READ_SCHEMA = _object({
-    "ids": {"type": "array", "items": _ID, "minItems": 1, "maxItems": 25},
-    "cursor": _string(150),
-}, [])
-_SEARCH_SCHEMA = _object({
-    "query": {"type": "string", "maxLength": 240},
-    "kind": _choice("symbol", "template"),
-    "category": _ID,
-    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SEARCH_RESULTS},
-}, [])
-_LIBRARY_DIAGRAM_SCHEMA = _object({
-    "category": _ID,
-    "direction": _choice("RIGHT", "DOWN"),
-    "groups": {
-        "type": "array", "minItems": 0, "maxItems": 20,
-        "items": _object({"id": _ID, "label": _LIBRARY_LABEL, "parent": _ID}, ["id", "label"]),
-    },
-    "nodes": {
-        "type": "array", "minItems": 1, "maxItems": 100,
-        "items": _object(
-            {"id": _ID, "label": _LIBRARY_LABEL, "symbol_id": _ID, "group": _ID},
-            ["id", "label", "symbol_id"],
-        ),
-    },
-    "edges": {
-        "type": "array", "minItems": 0, "maxItems": 200,
-        "items": _object(
-            {"source": _ID, "target": _ID, "label": _OPTIONAL_LIBRARY_LABEL}, ["source", "target"],
-        ),
-    },
-}, ["category", "nodes", "edges"])
-_CREATE_SCHEMA = _object({
-    "base_revision": _ID,
-    "format": _choice("markdown", "mermaid", "library"),
-    "definition": _string(MAX_DEFINITION),
-    "diagram": _LIBRARY_DIAGRAM_SCHEMA,
-    "mode": _choice("append", "replace"),
-}, ["base_revision", "format"])
-
-
-def _edit_schema(kinds) -> dict:
-    variants = [_OPERATIONS[kind] for kind in kinds]
-    return _object({
-        "base_revision": _ID,
-        "operations": {"type": "array", "items": {"anyOf": variants}, "minItems": 1, "maxItems": MAX_OPERATIONS},
-    }, ["base_revision", "operations"])
+_READ_SCHEMA = CANVAS_TOOL_SCHEMAS["get_canvas_state"]
+_SEARCH_SCHEMA = CANVAS_TOOL_SCHEMAS["search_canvas_library"]
+_CREATE_SCHEMA = CANVAS_TOOL_SCHEMAS["create_diagram"]
 
 
 def _definition(name: str, description: str, schema: dict) -> dict:
@@ -197,6 +80,37 @@ def _definition(name: str, description: str, schema: dict) -> dict:
 
 
 def _validate(value, schema: dict, label: str) -> None:
+    if "anyOf" in schema:
+        variants = schema["anyOf"]
+        if isinstance(value, dict) and variants:
+            common_fields = set(variants[0].get("properties", {}))
+            for variant in variants[1:]:
+                common_fields.intersection_update(variant.get("properties", {}))
+            for field_name in common_fields:
+                if field_name not in value:
+                    continue
+                field_schemas = [variant["properties"][field_name] for variant in variants]
+                if not all("enum" in field_schema for field_schema in field_schemas):
+                    continue
+                selected = [
+                    variant
+                    for variant, field_schema in zip(variants, field_schemas)
+                    if value[field_name] in field_schema["enum"]
+                ]
+                if len(selected) == 1:
+                    _validate(value, selected[0], label)
+                    return
+                if not selected:
+                    raise ValueError(f"{label} has an unsupported {field_name}")
+        failures = []
+        for variant in variants:
+            try:
+                _validate(value, variant, label)
+                return
+            except (TypeError, ValueError) as exc:
+                failures.append(exc)
+        raise ValueError(f"{label} does not match any supported schema") from failures[-1]
+
     kind = schema.get("type")
     if "enum" in schema and value not in schema["enum"]:
         raise ValueError(f"{label} must be one of {', '.join(schema['enum'])}")
@@ -204,8 +118,17 @@ def _validate(value, schema: dict, label: str) -> None:
         if not isinstance(value, dict):
             raise ValueError(f"{label} must be an object")
         fields = schema["properties"]
-        if value.keys() - fields.keys() or set(schema["required"]) - value.keys():
-            raise ValueError(f"{label} has unsupported fields or is missing required fields")
+        unsupported_fields = value.keys() - fields.keys()
+        if unsupported_fields:
+            raise ValueError(f"{label} has unsupported fields: {', '.join(sorted(unsupported_fields))}")
+        missing_fields = set(schema["required"]) - value.keys()
+        if missing_fields:
+            raise ValueError(f"{label} is missing required fields: {', '.join(sorted(missing_fields))}")
+        if len(value) < schema.get("minProperties", 0):
+            raise ValueError(f"{label} must include at least one editable property")
+        for key, dependencies in schema.get("dependentRequired", {}).items():
+            if key in value and set(dependencies) - value.keys():
+                raise ValueError(f"{label} is missing fields required by {key}")
         for key, child in value.items():
             _validate(child, fields[key], key)
     elif kind == "array":
@@ -224,14 +147,9 @@ def _validate(value, schema: dict, label: str) -> None:
         allowed_types = (int,) if kind == "integer" else (int, float)
         if type(value) not in allowed_types or not schema["minimum"] <= value <= schema["maximum"]:
             raise ValueError(f"{label} must be a finite number within the stated range")
-    elif "anyOf" in schema:
-        operation_type = value.get("type") if isinstance(value, dict) else None
-        selected = next(
-            (entry for entry in schema["anyOf"] if entry["properties"]["type"]["enum"] == [operation_type]), None,
-        )
-        if selected is None:
-            raise ValueError("Unsupported canvas operation")
-        _validate(value, selected, "operation")
+    elif kind == "boolean":
+        if not isinstance(value, bool):
+            raise ValueError(f"{label} must be a boolean")
 
 
 def _validate_library_diagram(diagram: dict, catalog: dict) -> None:
@@ -272,8 +190,6 @@ def _validate_library_operations(operations: list[dict], catalog_path: Path) -> 
     symbols = {entry["id"] for entry in catalog["symbols"]}
     templates = {entry["id"] for entry in catalog["templates"]}
     for operation in library_writes:
-        if ("x" in operation) != ("y" in operation):
-            raise ValueError("Specify both x and y to position a library item, or omit both.")
         if "symbol_id" in operation and operation["symbol_id"] not in symbols:
             raise ValueError(f"Unknown symbol {operation['symbol_id']!r}. Call search_canvas_library for available IDs.")
         if "template_id" in operation and operation["template_id"] not in templates:
@@ -471,6 +387,8 @@ def model_history(conversation: list[dict]) -> tuple[list[dict], set[str]]:
     known = set()
     chars = 0
     for group in reversed(groups):
+        if any(message.get("canvas_cancelled") is True for message in group):
+            continue
         messages, revisions = _replay_group(group)
         size = len(json.dumps(messages, ensure_ascii=False))
         if history and chars + size > MAX_HISTORY_CHARS:
@@ -566,7 +484,7 @@ class CanvasToolRuntime:
         self.refinement_requested = False
         self.refinement_applied = False
         self._refinement_ids: frozenset[str] | None = None
-        self._edit = _edit_schema(("move", "resize") if layout_only else _OPERATIONS)
+        self._edit = edit_tool_schema(("move", "resize", "set_style") if layout_only else None)
 
     @property
     def refining(self) -> bool:
@@ -641,21 +559,13 @@ class CanvasToolRuntime:
                 if self.created:
                     raise ValueError("This request already created a diagram. Refine it with edit_canvas.")
                 if arguments["format"] == "library":
-                    if "diagram" not in arguments or "definition" in arguments:
-                        raise ValueError("The library format requires diagram and accepts an optional mode.")
                     _validate_library_diagram(arguments["diagram"], load_catalog(self._catalog_path))
-                elif "definition" not in arguments or {"diagram", "mode"} & arguments.keys():
-                    raise ValueError("Markdown and Mermaid formats require definition.")
             else:
                 if self.refinement_applied:
                     raise ValueError("The diagram already received its refinement batch.")
                 if self.refining and not self.refinement_requested:
                     raise ValueError("Review the new canvas state before refining the layout.")
                 _validate(arguments, self._edit, name)
-                if any(
-                    op["type"] in {"update_edge", "set_style"} and len(op) == 2 for op in arguments["operations"]
-                ):
-                    raise ValueError("An update must specify at least one property.")
                 if self._refinement_ids is not None and any(
                     op["id"] not in self._refinement_ids for op in arguments["operations"]
                 ):
@@ -703,7 +613,7 @@ class CanvasToolRuntime:
         if result["status"] == "success":
             if name == "create_diagram":
                 self.created = True
-                self._edit = _edit_schema(("move", "resize", "set_style"))
+                self._edit = edit_tool_schema(("move", "resize", "set_style"))
                 if arguments["format"] == "library":
                     self._refinement_ids = frozenset(data.get("inserted_ids", ()))
                     if data.get("diagnostics"):

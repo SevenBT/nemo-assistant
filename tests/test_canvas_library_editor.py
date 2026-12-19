@@ -7,6 +7,7 @@ from PyQt6.QtGui import QImage
 
 from app import i18n
 from app.canvas.agent_tools import summarize_element
+from app.canvas.tool_contract import CANVAS_CONTRACT_VERSION
 from app.config.runtime_paths import BUNDLE_DIR
 from app.storage.canvas_store import CanvasDocumentStore
 from app.ui import canvas_window
@@ -36,6 +37,7 @@ def test_library_symbol_renders_connects_and_exports(qtbot, tmp_path, monkeypatc
         request_id = uuid4().hex
         with qtbot.waitSignal(bridge.aiApplicationCompleted, timeout=12000) as finished:
             bridge.aiOperationsRequested.emit(json.dumps({
+                "protocolVersion": CANVAS_CONTRACT_VERSION,
                 "requestId": request_id,
                 "expectedElementRevision": bridge.renderer_element_revision,
                 "transactionId": "",

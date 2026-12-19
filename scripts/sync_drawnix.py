@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
@@ -58,7 +59,20 @@ def install_nemo_adapter(source_tree: Path) -> None:
     for source in ADAPTER_SOURCE.parent.glob("nemo-*"):
         if source.is_file():
             shutil.copyfile(source, app_source / source.name)
+    (app_source / "nemo-canvas-contract.ts").write_text(
+        _typescript_contract_module(), encoding="utf-8", newline=""
+    )
     entry.write_text("import './nemo-canvas';\n", encoding="utf-8", newline="")
+
+
+def _typescript_contract_module() -> str:
+    root = str(ROOT)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from app.canvas.tool_contract import CANVAS_CONTRACT
+
+    serialized = json.dumps(CANVAS_CONTRACT, ensure_ascii=False, separators=(",", ":"))
+    return f"export const CANVAS_CONTRACT = {serialized} as const;\n"
 
 
 def _is_contained_path(root: Path, relative: str) -> Path:
@@ -238,6 +252,7 @@ def _validate_nemo_adapter_build(source_dist: Path) -> None:
         "selectionChanged",
         "aiOperationsRequested",
         "aiOperationsApplied",
+        "protocolVersion",
         "nemoConvertDiagram",
         "elk-worker",
         "add_mind_child",

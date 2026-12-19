@@ -9,6 +9,7 @@ import {
 import { getRectangleByNode, MindElement, PlaitMind, type MindNode } from '@plait/mind';
 import ELK, { type ElkExtendedEdge, type ElkNode, type ElkPoint } from 'elkjs/lib/elk-api';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
+import { CANVAS_CONTRACT } from './nemo-canvas-contract';
 
 type Direction = 'RIGHT' | 'DOWN' | 'LEFT' | 'UP';
 type Bounds = { x: number; y: number; width: number; height: number };
@@ -18,7 +19,7 @@ const REGION_ROUTE_CLEARANCE = 18;
 const MAX_ROUTE_OBSTACLES = 24;
 const MAX_ROUTE_RETRIES = 4;
 
-const MAX_LAYOUT_ELEMENTS = 2_000;
+const MAX_LAYOUT_ELEMENTS = CANVAS_CONTRACT.limits.maxLayoutElements;
 
 function mindBounds(node: MindNode): Bounds {
   const rectangles = [getRectangleByNode(node)];

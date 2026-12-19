@@ -6,6 +6,7 @@ from threading import Event
 import pytest
 
 from app.i18n import t
+from app.canvas.tool_contract import CANVAS_CONTRACT_VERSION
 from app.storage.canvas_store import CanvasDocumentStore
 from app.canvas.agent_tools import summarize_element
 from app.ui.canvas_window import CanvasWindow, _drawnix_file_payload
@@ -106,17 +107,33 @@ def test_canvas_applies_after_viewport_change_and_matches_acknowledgement(editor
     gateway.release.set()
     qtbot.waitUntil(lambda: bool(sent_batches), timeout=3000)
 
+    assert sent_batches[0]["protocolVersion"] == CANVAS_CONTRACT_VERSION
     assert sent_batches[0]["expectedElementRevision"] == 3
-    window._bridge.aiOperationsApplied(json.dumps({"ok": False, "message": "stale", "requestId": "old"}))
+    request_id = sent_batches[0]["requestId"]
+    window._bridge.aiOperationsApplied(json.dumps({
+        "protocolVersion": CANVAS_CONTRACT_VERSION,
+        "ok": False,
+        "message": "stale",
+        "requestId": "old",
+    }))
     assert window._applying_ai_operations
     assert window._document.conversation[-1]["role"] == "user"
 
-    request_id = sent_batches[0]["requestId"]
+    window._bridge.aiOperationsApplied(json.dumps({
+        "protocolVersion": True,
+        "ok": False,
+        "message": "invalid protocol version type",
+        "requestId": request_id,
+        "expectedElementRevision": 3,
+    }))
+    assert window._applying_ai_operations
+
     snapshot = window._bridge.currentSnapshot()
     snapshot = {**snapshot, "elements": [{**snapshot["elements"][0], "points": [[40, 80], [120, 140]]}]}
     window._bridge.aiOperationsApplied(
         json.dumps(
             {
+                "protocolVersion": CANVAS_CONTRACT_VERSION,
                 "ok": True,
                 "message": "",
                 "requestId": request_id,

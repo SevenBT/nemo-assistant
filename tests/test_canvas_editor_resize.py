@@ -3,6 +3,7 @@ import json
 import pytest
 from PyQt6.QtWidgets import QMainWindow
 
+from app.canvas.tool_contract import CANVAS_CONTRACT_VERSION
 from app.config.config import cfg
 from app.config.runtime_paths import BUNDLE_DIR
 from app.storage.canvas_store import CanvasDocumentStore
@@ -183,6 +184,7 @@ def test_editor_centers_all_branches_of_asymmetric_mind_map(qtbot, qapp, tmp_pat
     )
     with qtbot.waitSignal(window._bridge.aiApplicationCompleted, timeout=15000) as applied:
         window._bridge.aiOperationsRequested.emit(json.dumps({
+            "protocolVersion": CANVAS_CONTRACT_VERSION,
             "requestId": "mind-map-resize",
             "operations": [{
                 "type": "create_mindmap",

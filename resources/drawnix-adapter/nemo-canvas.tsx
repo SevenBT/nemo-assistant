@@ -61,6 +61,7 @@ import { withFreehand } from '../../../packages/drawnix/src/plugins/freehand/wit
 import { getSymbol, loadCatalog, localizedDiagram, type CatalogKind, type Diagram, type TemplateEntry } from './nemo-catalog';
 import { CanvasLibraryPanel, LIBRARY_DRAG_TYPE } from './nemo-library-panel';
 import { makeSymbol, makeSymbolMetadata, SYMBOL_HEIGHT, SYMBOL_WIDTH, toCompatibleElements, withNemoSymbols } from './nemo-symbol';
+import { CANVAS_CONTRACT } from './nemo-canvas-contract';
 
 type EdgeProperties = {
   source_id?: string;
@@ -216,11 +217,11 @@ const SHAPES = new Set([
   'document',
   'database',
 ]);
-const MAX_COORDINATE = 100_000;
-const MAX_OPERATIONS = 100;
-const MAX_TEXT_LENGTH = 2_000;
-const MAX_DIAGRAM_LENGTH = 10_000;
-const MAX_GENERATED_ELEMENTS = 500;
+const MAX_COORDINATE = CANVAS_CONTRACT.limits.maxCoordinate;
+const MAX_OPERATIONS = CANVAS_CONTRACT.limits.maxOperations;
+const MAX_TEXT_LENGTH = CANVAS_CONTRACT.limits.maxTextLength;
+const MAX_DIAGRAM_LENGTH = CANVAS_CONTRACT.limits.maxDefinition;
+const MAX_GENERATED_ELEMENTS = CANVAS_CONTRACT.limits.maxGeneratedElements;
 
 async function convertDiagram(kind: string, source: string): Promise<PlaitElement[]> {
   assertText(source, 'Diagram definition', MAX_DIAGRAM_LENGTH);
@@ -259,25 +260,99 @@ async function convertDiagram(kind: string, source: string): Promise<PlaitElemen
   return elements;
 }
 
+type ContractSchema = {
+  type?: 'object' | 'array' | 'string' | 'number' | 'integer' | 'boolean';
+  enum?: readonly unknown[];
+  properties?: Record<string, ContractSchema>;
+  required?: readonly string[];
+  additionalProperties?: boolean;
+  minProperties?: number;
+  dependentRequired?: Record<string, readonly string[]>;
+  items?: ContractSchema;
+  minItems?: number;
+  maxItems?: number;
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+  minimum?: number;
+  maximum?: number;
+  anyOf?: readonly ContractSchema[];
+};
+
 function assertObject(value: unknown, label: string): asserts value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${label} must be an object.`);
   }
 }
 
-function assertKeys(value: Record<string, unknown>, allowed: string[], label: string) {
-  if (Object.keys(value).some((key) => !allowed.includes(key))) {
-    throw new Error(`${label} contains unsupported fields.`);
-  }
+function hasOwn(value: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(value, key);
 }
 
-function assertCoordinate(value: unknown, label: string): asserts value is number {
-  if (
-    typeof value !== 'number' ||
-    !Number.isFinite(value) ||
-    Math.abs(value) > MAX_COORDINATE
-  ) {
-    throw new Error(`${label} is outside the supported range.`);
+function validateContractValue(value: unknown, schema: ContractSchema, label: string): void {
+  if (schema.anyOf) {
+    const operation = value && typeof value === 'object' ? (value as Record<string, unknown>).type : undefined;
+    const selected = schema.anyOf.find((variant) => variant.properties?.type?.enum?.includes(operation));
+    if (!selected) throw new Error(`${label} is not a supported Canvas operation.`);
+    validateContractValue(value, selected, label);
+    return;
+  }
+
+  if (schema.enum && !schema.enum.includes(value)) {
+    throw new Error(`${label} has an unsupported value.`);
+  }
+
+  if (schema.type === 'object') {
+    assertObject(value, label);
+    const fields = schema.properties ?? {};
+    const keys = Object.keys(value);
+    if (
+      (schema.additionalProperties === false && keys.some((key) => !hasOwn(fields, key))) ||
+      (schema.required ?? []).some((key) => !hasOwn(value, key)) ||
+      keys.length < (schema.minProperties ?? 0)
+    ) {
+      throw new Error(`${label} has unsupported or missing fields.`);
+    }
+    for (const [key, dependencies] of Object.entries(schema.dependentRequired ?? {})) {
+      if (hasOwn(value, key) && dependencies.some((dependency) => !hasOwn(value, dependency))) {
+        throw new Error(`${label} is missing fields required by ${key}.`);
+      }
+    }
+    for (const [key, child] of Object.entries(value)) {
+      const childSchema = hasOwn(fields, key) ? fields[key] : undefined;
+      if (childSchema) validateContractValue(child, childSchema, key);
+    }
+  } else if (schema.type === 'array') {
+    if (
+      !Array.isArray(value) ||
+      value.length < (schema.minItems ?? 0) ||
+      value.length > (schema.maxItems ?? Number.MAX_SAFE_INTEGER)
+    ) {
+      throw new Error(`${label} has an invalid number of entries.`);
+    }
+    if (schema.items) value.forEach((item) => validateContractValue(item, schema.items!, label));
+  } else if (schema.type === 'string') {
+    if (
+      typeof value !== 'string' ||
+      value.length < (schema.minLength ?? 0) ||
+      value.length > (schema.maxLength ?? Number.MAX_SAFE_INTEGER) ||
+      ((schema.minLength ?? 0) > 0 && !value.trim()) ||
+      (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value))
+    ) {
+      throw new Error(`${label} must be a string within the supported range.`);
+    }
+  } else if (schema.type === 'number' || schema.type === 'integer') {
+    if (
+      typeof value !== 'number' ||
+      !Number.isFinite(value) ||
+      (schema.type === 'integer' && !Number.isInteger(value)) ||
+      value < (schema.minimum ?? Number.NEGATIVE_INFINITY) ||
+      value > (schema.maximum ?? Number.POSITIVE_INFINITY)
+    ) {
+      throw new Error(`${label} must be a number within the supported range.`);
+    }
+  } else if (schema.type === 'boolean' && typeof value !== 'boolean') {
+    throw new Error(`${label} must be a boolean.`);
   }
 }
 
@@ -287,164 +362,9 @@ function assertText(value: unknown, label: string, maximum = MAX_TEXT_LENGTH) {
   }
 }
 
-function assertDimension(value: unknown) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 20 || value > 2_000) {
-    throw new Error('Width and height must be between 20 and 2000.');
-  }
-}
-
-function assertColor(value: unknown) {
-  if (value !== undefined && (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value))) {
-    throw new Error('Colors must be six-digit hexadecimal values.');
-  }
-}
-
-function assertStrokeWidth(value: unknown) {
-  if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0.1 || value > 20)) {
-    throw new Error('Stroke width must be between 0.1 and 20.');
-  }
-}
-
 function validateOperation(value: unknown): CanvasOperation {
-  assertObject(value, 'An AI operation');
-  const type = value.type;
-  if (type === 'create_mindmap' || type === 'create_flowchart') {
-    assertKeys(value, ['type', type === 'create_mindmap' ? 'markdown' : 'mermaid'], type);
-    const definition = type === 'create_mindmap' ? value.markdown : value.mermaid;
-    assertText(
-      definition,
-      type === 'create_mindmap' ? 'Mind map definition' : 'Flowchart definition',
-      MAX_DIAGRAM_LENGTH
-    );
-    return value as CanvasOperation;
-  }
-  if (type === 'create_library_diagram') {
-    assertKeys(value, ['type', 'diagram', 'mode'], type);
-    if (value.mode !== undefined && value.mode !== 'append' && value.mode !== 'replace') {
-      throw new Error('The library diagram mode is invalid.');
-    }
-    return value as CanvasOperation;
-  }
-  if (type === 'insert_symbol' || type === 'insert_template') {
-    assertKeys(value, type === 'insert_symbol' ? ['type', 'symbol_id', 'text', 'x', 'y'] :
-      ['type', 'template_id', 'x', 'y'], type);
-    assertId(type === 'insert_symbol' ? value.symbol_id : value.template_id);
-    if (value.text !== undefined) assertText(value.text, 'Symbol label', 240);
-    if (value.x !== undefined || value.y !== undefined) {
-      assertCoordinate(value.x, 'Insertion X position');
-      assertCoordinate(value.y, 'Insertion Y position');
-    }
-    return value as CanvasOperation;
-  }
-  if (type === 'replace_symbol') {
-    assertKeys(value, ['type', 'id', 'symbol_id'], type);
-    assertId(value.id);
-    assertId(value.symbol_id);
-    return value as CanvasOperation;
-  }
-  if (type === 'add_mind_child') {
-    assertKeys(value, ['type', 'parent_id', 'text'], type);
-    assertId(value.parent_id);
-    assertText(value.text, 'Mind map child text');
-    return value as CanvasOperation;
-  }
-  if (type === 'add_text') {
-    assertKeys(value, ['type', 'text', 'x', 'y'], type);
-    assertText(value.text, 'Text');
-    assertCoordinate(value.x, 'Text X position');
-    assertCoordinate(value.y, 'Text Y position');
-    return value as CanvasOperation;
-  }
-  if (type === 'add_shape') {
-    assertKeys(value, ['type', 'shape', 'x', 'y', 'width', 'height', 'text'], type);
-    if (typeof value.shape !== 'string' || !SHAPES.has(value.shape)) {
-      throw new Error('The requested shape is not supported.');
-    }
-    assertCoordinate(value.x, 'Shape X position');
-    assertCoordinate(value.y, 'Shape Y position');
-    assertDimension(value.width);
-    assertDimension(value.height);
-    if (value.text !== undefined) assertText(value.text, 'Shape text');
-    return value as CanvasOperation;
-  }
-  if (type === 'update_text') {
-    assertKeys(value, ['type', 'id', 'text'], type);
-    assertId(value.id);
-    assertText(value.text, 'Updated text');
-    return value as CanvasOperation;
-  }
-  if (type === 'move') {
-    assertKeys(value, ['type', 'id', 'x', 'y'], type);
-    assertId(value.id);
-    assertCoordinate(value.x, 'Target X position');
-    assertCoordinate(value.y, 'Target Y position');
-    return value as CanvasOperation;
-  }
-  if (type === 'resize') {
-    assertKeys(value, ['type', 'id', 'width', 'height'], type);
-    assertId(value.id);
-    assertDimension(value.width);
-    assertDimension(value.height);
-    return value as CanvasOperation;
-  }
-  if (type === 'set_style') {
-    assertKeys(value, ['type', 'id', 'fill', 'stroke', 'opacity', 'stroke_width'], type);
-    assertId(value.id);
-    const properties = ['fill', 'stroke', 'opacity', 'stroke_width'].filter((key) => value[key] !== undefined);
-    if (!properties.length) throw new Error('A style operation must include a style value.');
-    assertColor(value.fill);
-    assertColor(value.stroke);
-    assertStrokeWidth(value.stroke_width);
-    if (
-      value.opacity !== undefined &&
-      (typeof value.opacity !== 'number' || !Number.isFinite(value.opacity) || value.opacity < 0 || value.opacity > 1)
-    ) {
-      throw new Error('Opacity must be between 0 and 1.');
-    }
-    return value as CanvasOperation;
-  }
-  if (type === 'add_edge' || type === 'update_edge' || type === 'reconnect') {
-    const fields = ['source_id', 'target_id', 'text', 'arrow', 'stroke', 'stroke_width', 'line_style', 'shape'];
-    assertKeys(value, type === 'add_edge' ? ['type', ...fields] : ['type', 'id', ...fields], type);
-    if (type !== 'add_edge') {
-      assertId(value.id);
-      if (!fields.some((field) => value[field] !== undefined)) throw new Error('An edge update needs a property.');
-    }
-    if (type === 'add_edge' || value.source_id !== undefined) assertId(value.source_id);
-    if (type === 'add_edge' || value.target_id !== undefined) assertId(value.target_id);
-    if (value.text !== undefined && value.text !== '') assertText(value.text, 'Edge label');
-    if (value.arrow !== undefined && !Object.values(ArrowLineMarkerType).includes(value.arrow as ArrowLineMarkerType)) {
-      throw new Error('The edge marker is not supported.');
-    }
-    if (value.line_style !== undefined && !Object.values(StrokeStyle).includes(value.line_style as StrokeStyle)) {
-      throw new Error('The edge stroke style is not supported.');
-    }
-    if (value.shape !== undefined && !Object.values(ArrowLineShape).includes(value.shape as ArrowLineShape)) {
-      throw new Error('The edge shape is not supported.');
-    }
-    assertColor(value.stroke);
-    assertStrokeWidth(value.stroke_width);
-    return value as CanvasOperation;
-  }
-  if (type === 'delete' || type === 'delete_edge') {
-    assertKeys(value, ['type', 'id'], type);
-    assertId(value.id);
-    return value as CanvasOperation;
-  }
-  if (type === 'layout') {
-    assertKeys(value, ['type', 'direction'], type);
-    if (value.direction !== undefined && !['RIGHT', 'DOWN', 'LEFT', 'UP'].includes(value.direction as string)) {
-      throw new Error('The layout direction is not supported.');
-    }
-    return value as CanvasOperation;
-  }
-  throw new Error('The requested operation is not supported.');
-}
-
-function assertId(value: unknown): asserts value is string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 200) {
-    throw new Error('The operation has an invalid element ID.');
-  }
+  validateContractValue(value, CANVAS_CONTRACT.editorOperations, 'An AI operation');
+  return value as CanvasOperation;
 }
 
 function findElement(board: PlaitBoard, id: string): PlaitElement | undefined {
@@ -986,6 +906,7 @@ async function applyAiOperations(
   const controller = new AbortController();
   try {
     const payload = JSON.parse(serializedOperations) as {
+      protocolVersion?: unknown;
       requestId?: unknown;
       expectedElementRevision?: unknown;
       transactionId?: unknown;
@@ -993,6 +914,9 @@ async function applyAiOperations(
       operations?: unknown;
     };
     requestId = typeof payload?.requestId === 'string' ? payload.requestId : undefined;
+    if (payload?.protocolVersion !== CANVAS_CONTRACT.version) {
+      throw new Error('The Canvas operation contract version is not supported.');
+    }
     if (requestId) {
       if (activeOperations.has(requestId)) throw new Error('An operation with this request ID is already active.');
       activeOperations.set(requestId, controller);
@@ -1140,6 +1064,7 @@ async function applyAiOperations(
       }
     }
     bridge.aiOperationsApplied(JSON.stringify({
+      protocolVersion: CANVAS_CONTRACT.version,
       requestId, expectedElementRevision, ok: true, message: '',
       ...(prepared.some((operation) => operation.type === 'insert_library') ? {
         insertedIds: allElements(snapshot.elements).filter((element) => !initialElementIds.has(element.id))
@@ -1168,6 +1093,7 @@ async function applyAiOperations(
     }));
     bridge.aiOperationsApplied(
       JSON.stringify({
+        protocolVersion: CANVAS_CONTRACT.version,
         requestId, expectedElementRevision, ok: false, message, errorCode,
         operationCount, failedOperationIndex, failedOperationType,
         failedOperationId,
@@ -1329,7 +1255,7 @@ async function renderThumbnail(board: PlaitBoard): Promise<string> {
     return await Promise.race([
       boardToImage(board, {
         elements,
-        ratio: Math.min(2, 900 / Math.max(width, height)),
+        ratio: Math.min(2, 1200 / Math.max(width, height)),
         fillStyle: getBackgroundColor(board) || 'white',
       }).then((thumbnail) => thumbnail ?? ''),
       new Promise<string>((resolve) => { timer = setTimeout(() => resolve(''), 1000); }),

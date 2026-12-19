@@ -29,6 +29,7 @@ from qfluentwidgets import FluentIcon
 
 from app.agent.agent_context import AgentContext
 from app.agent.contracts import ToolFailureKind
+from app.canvas.tool_contract import CANVAS_CONTRACT_VERSION
 from app.canvas.agent_tools import (
     MAX_PROMPT, CanvasCommand, CanvasToolRuntime, canvas_state, error_result,
     model_request,
@@ -336,10 +337,12 @@ class _CanvasDocumentBridge(QObject):
             if (
                 not isinstance(result, dict)
                 or set(result) - {
-                    "ok", "message", "requestId", "expectedElementRevision", "elementRevision", "snapshot",
+                    "protocolVersion", "ok", "message", "requestId", "expectedElementRevision", "elementRevision", "snapshot",
                     "errorCode", "operationCount", "failedOperationIndex", "failedOperationType",
                     "failedOperationId", "manualEditLocked", "insertedIds", "diagnostics",
                 }
+                or type(result.get("protocolVersion")) is not int
+                or result.get("protocolVersion") != CANVAS_CONTRACT_VERSION
                 or not isinstance(result.get("ok"), bool)
                 or not isinstance(result.get("message"), str)
                 or ("manualEditLocked" in result and not isinstance(result["manualEditLocked"], bool))
@@ -383,6 +386,16 @@ class _CanvasDocumentBridge(QObject):
         self._document.conversation.extend(messages)
         self._conversation_dirty = True
         return self.flush()
+
+    def mark_last_conversation_turn_cancelled(self) -> bool:
+        if self._document is None:
+            return False
+        for message in reversed(self._document.conversation):
+            if message.get("role") == "user":
+                message["canvas_cancelled"] = True
+                self._conversation_dirty = True
+                return self.flush()
+        return False
 
     @property
     def revision(self) -> str:
@@ -899,6 +912,7 @@ class CanvasWindow(QMainWindow):
         if messages:
             self._bridge.extend_conversation(messages)
         if self._ai_request_cancelled or result.get("status") == "cancelled":
+            self._bridge.mark_last_conversation_turn_cancelled()
             self._ai_panel.discard_streamed_response()
             self._ai_panel.set_status(t(
                 "canvas.ai.refinementCancelled" if runtime.refining and not runtime.refinement_applied
@@ -1034,6 +1048,7 @@ class CanvasWindow(QMainWindow):
         self._update_tool_actions()
         self._command_timer.start(max(1, int((command.deadline - monotonic()) * 1000)))
         bridge.aiOperationsRequested.emit(json.dumps({
+            "protocolVersion": CANVAS_CONTRACT_VERSION,
             "requestId": command.request_id,
             "transactionId": command.transaction_id,
             "expectedElementRevision": expected_revision,

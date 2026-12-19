@@ -7,12 +7,12 @@ import json
 from pathlib import Path
 import unicodedata
 
+from app.canvas.tool_contract import MAX_SEARCH_RESULTS
 from app.config.runtime_paths import BUNDLE_DIR
 
 
 CATALOG_RELATIVE_PATH = Path("assets", "canvas-catalog", "catalog.json")
 CATALOG_PATH = BUNDLE_DIR / "drawnix" / CATALOG_RELATIVE_PATH
-MAX_SEARCH_RESULTS = 20
 DEFAULT_SEARCH_RESULTS = 10
 
 

@@ -4,6 +4,7 @@ import pytest
 from PyQt6.QtGui import QImage
 
 from app import i18n
+from app.canvas.tool_contract import CANVAS_CONTRACT_VERSION
 from app.config.runtime_paths import BUNDLE_DIR
 from app.storage.canvas_store import CanvasDocumentStore
 from app.ui import canvas_window
@@ -37,6 +38,7 @@ def test_whole_layout_routes_from_nested_region_around_sibling_node(qtbot, tmp_p
     qtbot.waitUntil(lambda: window._renderer_ready, timeout=15000)
     with qtbot.waitSignal(bridge.aiApplicationCompleted, timeout=15000) as applied:
         bridge.aiOperationsRequested.emit(json.dumps({
+            "protocolVersion": CANVAS_CONTRACT_VERSION,
             "requestId": "arrange-nested-region",
             "expectedElementRevision": bridge.renderer_element_revision,
             "operations": [{"type": "layout", "direction": "RIGHT"}],
@@ -93,6 +95,7 @@ def test_shared_resource_edges_use_elk_label_positions(qtbot, tmp_path, monkeypa
     }
     with qtbot.waitSignal(bridge.aiApplicationCompleted, timeout=15000) as applied:
         bridge.aiOperationsRequested.emit(json.dumps({
+            "protocolVersion": CANVAS_CONTRACT_VERSION,
             "requestId": "shared-resource-diagram",
             "expectedElementRevision": bridge.renderer_element_revision,
             "operations": [{"type": "create_library_diagram", "diagram": diagram, "mode": "replace"}],

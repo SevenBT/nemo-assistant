@@ -6,6 +6,7 @@ import pytest
 from PyQt6.QtCore import Qt
 
 from app import i18n
+from app.canvas.tool_contract import CANVAS_CONTRACT_VERSION
 from app.config.runtime_paths import BUNDLE_DIR
 from app.storage.canvas_store import CanvasDocumentStore
 from app.ui.canvas_window import CanvasWindow, _drawnix_file_payload
@@ -128,6 +129,7 @@ def test_manual_drag_groups_each_complete_gesture_into_one_step(qtbot, tmp_path,
         bridge = window._bridge
         with qtbot.waitSignal(bridge.aiApplicationCompleted, timeout=10000) as ready:
             bridge.aiOperationsRequested.emit(json.dumps({
+                "protocolVersion": CANVAS_CONTRACT_VERSION,
                 "requestId": "setup",
                 "expectedElementRevision": bridge.renderer_element_revision,
                 "operations": [{"type": "add_shape", "shape": "rectangle", "text": "Move me",

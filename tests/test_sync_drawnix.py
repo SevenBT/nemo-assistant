@@ -5,6 +5,8 @@ import sys
 
 import pytest
 
+from app.canvas.tool_contract import CANVAS_CONTRACT
+
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "sync_drawnix.py"
 SCRIPT_SPEC = importlib.util.spec_from_file_location("sync_drawnix", SCRIPT_PATH)
 sync_drawnix = importlib.util.module_from_spec(SCRIPT_SPEC)
@@ -106,6 +108,7 @@ def test_install_nemo_adapter_replaces_only_the_web_entry(tmp_path):
 
     assert entry.read_text(encoding="utf-8") == "import './nemo-canvas';\n"
     adapter_source = (app_source / "nemo-canvas.tsx").read_text(encoding="utf-8")
+    generated_contract = (app_source / "nemo-canvas-contract.ts").read_text(encoding="utf-8")
     assert "nativeCanvas" in adapter_source
     assert "documentChanged(JSON.stringify(nextSnapshot))" in adapter_source
     assert "saveAsPng(boardRef.current)" in adapter_source
@@ -118,9 +121,15 @@ def test_install_nemo_adapter_replaces_only_the_web_entry(tmp_path):
     assert "cacheSelectedElements" not in adapter_source
     assert "type === 'align'" not in adapter_source
     assert "type === 'distribute'" not in adapter_source
-    assert "const MAX_COORDINATE = 100_000;" in adapter_source
-    assert "const MAX_TEXT_LENGTH = 2_000;" in adapter_source
-    assert "const MAX_DIAGRAM_LENGTH = 10_000;" in adapter_source
+    assert "CANVAS_CONTRACT.editorOperations" in adapter_source
+    assert "payload?.protocolVersion !== CANVAS_CONTRACT.version" in adapter_source
+    assert "protocolVersion: CANVAS_CONTRACT.version" in adapter_source
+    generated_prefix = "export const CANVAS_CONTRACT = "
+    generated_json = generated_contract.removeprefix(generated_prefix).removesuffix(" as const;\n")
+    assert json.loads(generated_json) == CANVAS_CONTRACT
+    assert "CANVAS_CONTRACT.limits.maxCoordinate" in adapter_source
+    assert "CANVAS_CONTRACT.limits.maxTextLength" in adapter_source
+    assert "CANVAS_CONTRACT.limits.maxDefinition" in adapter_source
     assert "MAX_DIAGRAM_LENGTH" in adapter_source
     assert "new URLSearchParams(window.location.search).get('lang')" in adapter_source
     assert "initialLanguage={initialLanguage}" in adapter_source
@@ -136,7 +145,7 @@ def test_validate_nemo_adapter_build_requires_host_bridge_symbols(tmp_path):
     (dist / "assets" / "app.js").write_text(
         "nativeCanvas documentChanged exportPngRequested selectionChanged "
         "aiOperationsRequested aiOperationsApplied thumbnailRequested thumbnailRendered "
-        "add_mind_child insertNodes nemoConvertDiagram elk-worker",
+        "add_mind_child insertNodes nemoConvertDiagram elk-worker protocolVersion",
         encoding="utf-8",
     )
 
@@ -166,7 +175,7 @@ def test_sync_adapted_dist_marks_bundle_as_host_integrated(tmp_path):
     (dist / "assets" / "app.js").write_text(
         "nativeCanvas documentChanged exportPngRequested selectionChanged "
         "aiOperationsRequested aiOperationsApplied thumbnailRequested thumbnailRendered "
-        "add_mind_child insertNodes nemoConvertDiagram elk-worker",
+        "add_mind_child insertNodes nemoConvertDiagram elk-worker protocolVersion",
         encoding="utf-8",
     )
 

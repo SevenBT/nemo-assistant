@@ -76,6 +76,23 @@ def test_library_reads_saved_image_or_placeholder(qtbot, tmp_path):
     assert store.load_thumbnail(roadmap.document_id) is None
 
 
+def test_thumbnail_storage_accepts_the_1200_pixel_preview_limit(tmp_path):
+    store = CanvasDocumentStore(tmp_path / "canvases")
+    document = store.create("Preview size")
+    image = QImage(1200, 1200, QImage.Format.Format_RGB32)
+    image.fill(QColor("white"))
+    image_path = tmp_path / "thumbnail.png"
+    assert image.save(str(image_path))
+
+    assert store.save_thumbnail(document.document_id, image_path.read_bytes())
+
+    oversized = QImage(1201, 1, QImage.Format.Format_RGB32)
+    oversized.fill(QColor("white"))
+    oversized_path = tmp_path / "oversized.png"
+    assert oversized.save(str(oversized_path))
+    assert not store.save_thumbnail(document.document_id, oversized_path.read_bytes())
+
+
 def test_editor_saves_full_canvas_thumbnail(qtbot, tmp_path, isolate_canvas_editor_geometry):
     from app.ui.canvas_window import CanvasWindow
 

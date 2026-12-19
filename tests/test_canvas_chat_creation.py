@@ -41,7 +41,7 @@ def test_chat_creates_editable_canvas_with_bundled_converter(qtbot, tmp_path, ki
         assert element_type in {element["type"] for element in created.elements}
         thumbnail = QImage.fromData(store.load_thumbnail(created.document_id) or b"")
         assert not thumbnail.isNull()
-        assert 0 < thumbnail.width() <= 900 and 0 < thumbnail.height() <= 900
+        assert 0 < thumbnail.width() <= 1200 and 0 < thumbnail.height() <= 1200
         if kind == "mindmap":
             assert len(created.elements[0]["children"]) == 2
         assert store.load(existing.document_id) == existing

@@ -7,6 +7,7 @@ import pytest
 
 from PyQt6.QtCore import Qt, QUrl
 from app.canvas.agent_tools import _text as _element_text
+from app.canvas.tool_contract import CANVAS_CONTRACT_VERSION
 from app.ui.canvas_library import CanvasLibrary
 
 from app.ui.canvas_window import (
@@ -756,6 +757,7 @@ def test_bundled_drawnix_loads_and_connects_native_channel(qapp, qtbot, tmp_path
     acknowledgements = []
     window._bridge.aiApplicationCompleted.connect(acknowledgements.append)
     window._bridge.aiOperationsRequested.emit(json.dumps({
+        "protocolVersion": CANVAS_CONTRACT_VERSION,
         "requestId": "stale-renderer-revision",
         "expectedElementRevision": 7,
         "operations": [{"type": "add_text", "text": "must not be added", "x": 10, "y": 10}],
@@ -766,6 +768,28 @@ def test_bundled_drawnix_loads_and_connects_native_channel(qapp, qtbot, tmp_path
     assert not acknowledgements[0]["ok"]
     assert "canvas changed" in acknowledgements[0]["message"].lower()
     assert not store.load(document.document_id).elements
+
+    window._bridge.aiOperationsRequested.emit(json.dumps({
+        "protocolVersion": CANVAS_CONTRACT_VERSION + 1,
+        "requestId": "unsupported-contract-version",
+        "expectedElementRevision": window._bridge.renderer_element_revision,
+        "operations": [{"type": "add_text", "text": "ignored", "x": 10, "y": 10}],
+    }))
+    qtbot.waitUntil(lambda: len(acknowledgements) == 2, timeout=5000)
+    assert not acknowledgements[1]["ok"]
+    assert "contract version" in acknowledgements[1]["message"].lower()
+
+    window._bridge.aiOperationsRequested.emit(json.dumps({
+        "protocolVersion": CANVAS_CONTRACT_VERSION,
+        "requestId": "unsupported-operation-field",
+        "expectedElementRevision": window._bridge.renderer_element_revision,
+        "operations": [{
+            "type": "move", "id": "missing-node", "x": 10, "y": 10, "unrecognized": True,
+        }],
+    }))
+    qtbot.waitUntil(lambda: len(acknowledgements) == 3, timeout=5000)
+    assert not acknowledgements[2]["ok"]
+    assert "unsupported" in acknowledgements[2]["message"].lower()
 
     def run_javascript(script):
         value = [None]
@@ -971,6 +995,7 @@ def test_canvas_delete_batch_skips_descendants_removed_by_parent(qapp, qtbot, tm
     def apply_operations(request_id, operations):
         expected_count = len(acknowledgements) + 1
         window._bridge.aiOperationsRequested.emit(json.dumps({
+            "protocolVersion": CANVAS_CONTRACT_VERSION,
             "requestId": request_id,
             "expectedElementRevision": window._bridge.renderer_element_revision,
             "operations": operations,
