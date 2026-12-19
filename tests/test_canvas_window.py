@@ -6,16 +6,16 @@ from unittest.mock import Mock
 import pytest
 
 from PyQt6.QtCore import Qt, QUrl
+from app.canvas.agent_tools import _text as _element_text
+from app.ui.canvas_library import CanvasLibrary
 
 from app.ui.canvas_window import (
     _EMPTY_SNAPSHOT,
     _BoundedHandler,
     _CanvasDocumentBridge,
     _drawnix_file_payload,
-    _compact_ai_message,
     _is_allowed_canvas_request,
     _read_drawnix_file,
-    CanvasLibrary,
     _LocalPage,
     CanvasWindow,
     resolve_drawnix_dist,
@@ -24,12 +24,47 @@ from app.ui.canvas_window import (
 pytestmark = pytest.mark.usefixtures("isolate_canvas_editor_geometry")
 
 
-def test_compact_ai_message_keeps_visible_summary_short():
-    assert _compact_ai_message("Moved the node. Changed its color. Added a third detail.") == (
-        "Moved the node. Changed its color."
-    )
-    assert _compact_ai_message("已移动节点。已调整颜色。还执行了其他内部操作。") == "已移动节点。已调整颜色。"
-    assert len(_compact_ai_message("x" * 500)) <= 240
+def _canvas_context(messages):
+    user_message = next(message for message in reversed(messages) if message["role"] == "user")
+    return json.loads(user_message["content"].split("[Nemo canvas context]\n")[-1])
+
+
+def _scripted_canvas_stream(gateway, messages, tools, cancel_token):
+    gateway.requests.append({"messages": messages, "tools": tools, "cancel_token": cancel_token})
+    if messages[-1]["role"] == "tool":
+        assert json.loads(messages[-1]["content"])["status"] == "success"
+        yield {"type": "text", "delta": gateway.current_response["message"]}
+    else:
+        response = gateway.current_response = gateway.responses.pop(0)
+        revision = _canvas_context(messages)["revision"]
+        operations = response["operations"]
+        if operations[0]["type"] == "create_mindmap":
+            name = "create_diagram"
+            arguments = {"base_revision": revision, "format": "markdown", "definition": operations[0]["markdown"]}
+        elif operations[0]["type"] == "create_flowchart":
+            name = "create_diagram"
+            arguments = {"base_revision": revision, "format": "mermaid", "definition": operations[0]["mermaid"]}
+        else:
+            name = "edit_canvas"
+            arguments = {"base_revision": revision, "operations": operations}
+        yield {"type": "tool_call", "id": f"call-{len(gateway.requests)}", "name": name, "arguments": arguments}
+    yield {"type": "done"}
+
+
+def _trigger_canvas_undo(window, qtbot):
+    outcome = []
+    window._page.runJavaScript("""
+        (() => {
+            const button = document.querySelector('button[aria-label="Undo"]');
+            if (!button || button.disabled) return false;
+            const pointer = {bubbles:true,cancelable:true,pointerId:1,pointerType:'mouse',
+                             isPrimary:true,button:0,buttons:1};
+            button.dispatchEvent(new PointerEvent('pointerdown', pointer));
+            button.dispatchEvent(new PointerEvent('pointerup', pointer));
+            return true;
+        })()
+    """, outcome.append)
+    qtbot.waitUntil(lambda: outcome == [True], timeout=5000)
 
 
 def test_resolve_drawnix_dist_uses_explicit_directory(tmp_path):
@@ -60,6 +95,26 @@ def test_bounded_handler_rejects_parent_traversal(tmp_path):
     assert inside == root / "index.html"
     assert outside.parent == root
     assert outside.name == "__nemo_missing_resource__"
+
+
+def test_drawnix_http_host_serves_files_without_a_console(tmp_path, monkeypatch):
+    from functools import partial
+    from http.server import ThreadingHTTPServer
+    from threading import Thread
+    from urllib.request import urlopen
+
+    (tmp_path / "index.html").write_text("canvas bundle", encoding="utf-8")
+    monkeypatch.setattr("sys.stderr", None)
+    handler = partial(_BoundedHandler, directory=str(tmp_path))
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+        worker.start()
+        try:
+            with urlopen(f"http://127.0.0.1:{server.server_port}/index.html", timeout=3) as page:
+                assert page.read() == b"canvas bundle"
+        finally:
+            server.shutdown()
+            worker.join(timeout=1)
 
 
 def test_canvas_window_without_dist_shows_recoverable_message(qapp, qtbot, tmp_path, monkeypatch):
@@ -456,8 +511,6 @@ def test_application_quit_stops_when_canvas_editor_cannot_close(qtbot, tmp_path,
     library = CanvasLibrary(store=CanvasDocumentStore(tmp_path / "documents"))
     qtbot.addWidget(library)
     main._canvas_library = library
-    preview_shutdown = Mock()
-    monkeypatch.setattr(library, "shutdown_preview", preview_shutdown)
     editor = Mock()
     editor.close.return_value = False
     library._editors["open-document"] = editor
@@ -469,13 +522,11 @@ def test_application_quit_stops_when_canvas_editor_cannot_close(qtbot, tmp_path,
     editor.close.assert_called_once_with()
     assert library._editors["open-document"] is editor
     main._hotkey_mgr.stop.assert_not_called()
-    preview_shutdown.assert_not_called()
     app.quit.assert_not_called()
 
     editor.close.return_value = True
     main_window.MainWindow._on_quit(main)
     assert not library._editors
-    preview_shutdown.assert_called_once_with()
     app.quit.assert_called_once_with()
 
 
@@ -483,15 +534,17 @@ def test_application_quit_stops_when_canvas_editor_cannot_close(qtbot, tmp_path,
 def test_canvas_ai_sends_current_context_in_one_request(qtbot, tmp_path, select_node):
     from app.storage.canvas_store import CanvasDocumentStore
 
+    answer = "Which color?\nA dark fill works well here.\nA brighter fill can highlight the node."
+
     class FakeGateway:
         def __init__(self):
             self.requests = []
 
-        def chat_stream(self, messages, *, tools, cancel_token, trace_id, stream_timeout):
+        def chat_stream(self, messages, tools, **kwargs):
             self.requests.append({"messages": messages, "tools": tools})
             yield {
                 "type": "text",
-                "delta": json.dumps({"kind": "clarification", "message": "Which color?"}),
+                "delta": answer,
             }
             yield {"type": "done"}
 
@@ -523,6 +576,7 @@ def test_canvas_ai_sends_current_context_in_one_request(qtbot, tmp_path, select_
 
     with qtbot.waitSignal(window._view.loadFinished, timeout=15000):
         window.show()
+    window._bridge.documentChanged(json.dumps({**window._bridge.currentSnapshot(), "elementRevision": 0}))
     if select_node:
         window._bridge.selectionChanged(json.dumps([{"id": "node-1"}]))
     window._submit_canvas_prompt("Change the rectangle's fill")
@@ -530,17 +584,22 @@ def test_canvas_ai_sends_current_context_in_one_request(qtbot, tmp_path, select_
 
     assert len(gateway.requests) == 1
     request = gateway.requests[0]
-    context = request["messages"][0]["content"]
+    context = request["messages"][-1]["content"]
     assert "node-1" in context
     assert "Quarterly plan" in context
-    assert ("mind-child" in context) is not select_node
-    assert ("Metrics" in context) is not select_node
+    assert "mind-child" in context
+    assert "Metrics" in context
+    selected = _canvas_context(request["messages"])["selection"]
+    assert bool(selected) is select_node
     assert "private-pixels" not in context
-    assert request["tools"] is None
-    assert window._ai_panel._status.text() == "Which color?"
-    assert store.load(document.document_id).conversation == [
-        {"role": "user", "content": "Change the rectangle's fill"},
-        {"role": "assistant", "content": "Which color?"},
+    assert {tool["function"]["name"] for tool in request["tools"]} == {
+        "create_diagram", "get_canvas_state", "edit_canvas",
+    }
+    assert window._ai_panel._history.toPlainText().count(answer) == 1
+    assert not window._ai_panel._status.text()
+    assert [(item["role"], item["content"]) for item in store.load(document.document_id).conversation] == [
+        ("user", "Change the rectangle's fill"),
+        ("assistant", answer),
     ]
     window.close()
 
@@ -622,15 +681,8 @@ def test_bundled_drawnix_loads_and_connects_native_channel(qapp, qtbot, tmp_path
                 },
             ]
 
-        def chat_stream(self, messages, *, tools, cancel_token, trace_id, stream_timeout):
-            self.requests.append({
-                "messages": messages,
-                "tools": tools,
-                "cancel_token": cancel_token,
-            })
-            response = self.responses.pop(0)
-            yield {"type": "text", "delta": json.dumps(response)}
-            yield {"type": "done"}
+        def chat_stream(self, messages, tools, *, cancel_token, **kwargs):
+            yield from _scripted_canvas_stream(self, messages, tools, cancel_token)
 
     store = CanvasDocumentStore(tmp_path / "documents")
     document = store.create("Bundled Drawnix")
@@ -743,7 +795,7 @@ def test_bundled_drawnix_loads_and_connects_native_channel(qapp, qtbot, tmp_path
     assert saved_document.elements[1]["type"] == "geometry"
     assert saved_document.elements[1]["shape"] == "ellipse"
     assert "Labeled shape" in json.dumps(saved_document.elements[2])
-    assert gateway.requests[0]["tools"] is None
+    assert gateway.requests[0]["tools"]
 
     undo_result = run_javascript(
         "(() => {"
@@ -787,7 +839,7 @@ def test_bundled_drawnix_loads_and_connects_native_channel(qapp, qtbot, tmp_path
         timeout=10000,
     )
     edited_rectangle = store.load(document.document_id).elements[0]
-    assert '"selected":true' in gateway.requests[1]["messages"][0]["content"]
+    assert _canvas_context(gateway.requests[2]["messages"])["selection"][0]["id"] == rectangle_id
     assert edited_rectangle["points"][0] == [250.0, 260.0]
     assert edited_rectangle["fill"] == "#abc123"
     assert edited_rectangle["opacity"] == 0.7
@@ -821,8 +873,10 @@ def test_bundled_drawnix_loads_and_connects_native_channel(qapp, qtbot, tmp_path
     assert restored_rectangle["points"][0] == [250.0, 260.0]
     assert restored_rectangle["fill"] == "#abc123"
     assert "Updated plan" in json.dumps(restored_rectangle)
-    assert all(request["tools"] is None for request in gateway.requests)
-    assert len(store.load(document.document_id).conversation) == 6
+    assert all(request["tools"] for request in gateway.requests)
+    assert [message["role"] for message in store.load(document.document_id).conversation] == [
+        "user", "assistant", "tool", "assistant",
+    ] * 3
     saved_document = store.load(document.document_id)
 
     exported_path = tmp_path / "upstream-round-trip.drawnix"
@@ -855,6 +909,99 @@ def test_bundled_drawnix_loads_and_connects_native_channel(qapp, qtbot, tmp_path
     assert reopened_page.args == [True]
     assert json.loads(reopened._bridge.loadDocument())["elements"] == saved_document.elements
     reopened.close()
+
+
+def test_canvas_delete_batch_skips_descendants_removed_by_parent(qapp, qtbot, tmp_path):
+    from app.config.runtime_paths import BUNDLE_DIR
+    from app.storage.canvas_store import CanvasDocumentStore
+
+    store = CanvasDocumentStore(tmp_path / "documents")
+    document = store.create("Cascading deletes")
+    window = CanvasWindow(
+        document=document,
+        store=store,
+        dist_dir=BUNDLE_DIR / "drawnix",
+    )
+    qtbot.addWidget(window)
+
+    with qtbot.waitSignal(window._view.loadFinished, timeout=30000) as loaded:
+        window.show()
+    assert loaded.args == [True]
+    qtbot.waitUntil(lambda: window._bridge.renderer_element_revision is not None, timeout=10000)
+
+    acknowledgements = []
+    window._bridge.aiApplicationCompleted.connect(acknowledgements.append)
+
+    def apply_operations(request_id, operations):
+        expected_count = len(acknowledgements) + 1
+        window._bridge.aiOperationsRequested.emit(json.dumps({
+            "requestId": request_id,
+            "expectedElementRevision": window._bridge.renderer_element_revision,
+            "operations": operations,
+        }))
+        qtbot.waitUntil(lambda: len(acknowledgements) == expected_count, timeout=10000)
+        return acknowledgements[-1]
+
+    created = apply_operations("create-delete-fixture", [{
+        "type": "create_mindmap",
+        "markdown": "# Root\n## Branch\n"
+        + "\n".join(f"### Child {index}" for index in range(1, 95))
+        + "\n## Keep",
+    }])
+    assert created["ok"]
+    qtbot.waitUntil(lambda: bool(store.load(document.document_id).elements), timeout=5000)
+
+    def flatten(elements):
+        return [
+            element
+            for parent in elements
+            for element in [parent, *flatten(parent.get("children", []))]
+        ]
+
+    elements = store.load(document.document_id).elements
+    flattened = flatten(elements)
+    branch = next(
+        element for element in flattened
+        if _element_text(element.get("data", {}).get("topic")) == "Branch"
+    )
+    descendants = [
+        element for element in flatten(branch.get("children", []))
+        if element.get("id")
+    ]
+    assert len(descendants) == 94
+    delete_operations = [
+        {"type": "update_text", "id": element["id"], "text": f"Java overview {index}"}
+        for index, element in enumerate(descendants[:4])
+    ]
+    delete_operations.append({"type": "delete", "id": branch["id"]})
+    delete_operations.extend(
+        {"type": "delete", "id": element["id"]} for element in descendants
+    )
+    assert len(delete_operations) == 99
+
+    deleted = apply_operations("delete-branch-and-descendants", delete_operations)
+    assert deleted["ok"]
+    qtbot.waitUntil(
+        lambda: "Branch" not in json.dumps(store.load(document.document_id).elements)
+        and "Keep" in json.dumps(store.load(document.document_id).elements),
+        timeout=10000,
+    )
+
+    rejected = apply_operations("delete-unknown-element", [{
+        "type": "delete",
+        "id": "missing-element",
+    }])
+    assert not rejected["ok"]
+    assert rejected["failedOperationId"] == "missing-element"
+    assert rejected["failedOperationIndex"] == 0
+    assert "no longer exists" in rejected["message"]
+    _trigger_canvas_undo(window, qtbot)
+    qtbot.waitUntil(
+        lambda: "Branch" in json.dumps(store.load(document.document_id).elements)
+        and "Keep" in json.dumps(store.load(document.document_id).elements),
+        timeout=10000,
+    )
+    window.close()
 
 
 def test_bundled_drawnix_ai_updates_mind_topics_and_recovers_legacy_documents(
@@ -910,13 +1057,8 @@ def test_bundled_drawnix_ai_updates_mind_topics_and_recovers_legacy_documents(
             ]
             self.requests = []
 
-        def chat_stream(self, messages, *, tools, cancel_token, trace_id, stream_timeout):
-            self.requests.append({"messages": messages, "tools": tools})
-            yield {
-                "type": "text",
-                "delta": json.dumps(self.responses.pop(0), ensure_ascii=False),
-            }
-            yield {"type": "done"}
+        def chat_stream(self, messages, tools, *, cancel_token, **kwargs):
+            yield from _scripted_canvas_stream(self, messages, tools, cancel_token)
 
     store = CanvasDocumentStore(tmp_path / "documents")
     document = store.create("AI diagram persistence")
@@ -967,9 +1109,7 @@ def test_bundled_drawnix_ai_updates_mind_topics_and_recovers_legacy_documents(
     window._submit_canvas_prompt("Create a product roadmap")
     wait_for_persisted_text("Prototype")
     assert window._bridge.renderer_element_revision is not None
-
-    window._submit_canvas_prompt("Create a release flowchart")
-    wait_for_persisted_text("Revise")
+    release_flowchart_response = gateway.responses.pop(0)
 
     saved_document = store.load(document.document_id)
     roadmap_root = None
@@ -985,32 +1125,9 @@ def test_bundled_drawnix_ai_updates_mind_topics_and_recovers_legacy_documents(
                 return nested
         return None
 
-    from app.ui.canvas_window import _element_text
-
     roadmap_root = find_roadmap(saved_document.elements)
     assert roadmap_root is not None
 
-    from app.ui.canvas_preview import CanvasPreview
-
-    legacy_preview_document = deepcopy(saved_document)
-    legacy_preview_root = find_roadmap(legacy_preview_document.elements)
-    assert legacy_preview_root is not None
-    legacy_preview_root["data"]["topic"] = "Product roadmap"
-    preview = CanvasPreview(dist_dir=BUNDLE_DIR / "drawnix")
-    qtbot.addWidget(preview)
-    preview.resize(640, 480)
-    preview.show()
-    preview.set_document(legacy_preview_document)
-    qtbot.waitUntil(lambda: preview._rendered, timeout=20000)
-    assert legacy_preview_root["data"]["topic"] == "Product roadmap"
-    preview_text = []
-    preview._view.page().runJavaScript(
-        f"document.querySelector('[plait-data-id=\"{legacy_preview_root['id']}\"]')?.textContent.includes('Product roadmap')",
-        preview_text.append,
-    )
-    qtbot.waitUntil(lambda: preview_text == [True], timeout=10000)
-    preview.shutdown()
-    preview.close()
 
     gateway.responses.append(
         {
@@ -1055,13 +1172,19 @@ def test_bundled_drawnix_ai_updates_mind_topics_and_recovers_legacy_documents(
     assert "学习计划" in serialized_elements
     assert "Research" in serialized_elements
     assert "Prototype" in serialized_elements
-    assert "Start" in serialized_elements
-    assert "Ready?" in serialized_elements
-    assert "Ship" in serialized_elements
-    assert "Revise" in serialized_elements
-    assert len(saved_document.elements) >= 2
-    assert len(gateway.requests) == 4
-    assert all(request["tools"] is None for request in gateway.requests)
+    assert len(saved_document.elements) == 1
+    assert len(gateway.requests) == 6
+    assert all(request["tools"] for request in gateway.requests)
+    gateway.responses.append(release_flowchart_response)
+    window._submit_canvas_prompt("Create a release flowchart")
+    wait_for_persisted_text("Revise")
+    flowchart = json.dumps(store.load(document.document_id).elements, ensure_ascii=False)
+    assert "学习计划" not in flowchart
+    assert "Revise" in flowchart
+    assert "Ready?" in flowchart
+    _trigger_canvas_undo(window, qtbot)
+    qtbot.waitUntil(lambda: find_roadmap(store.load(document.document_id).elements, "学习计划") is not None, timeout=5000)
+    saved_document = store.load(document.document_id)
     window.close()
 
     document_path = store.directory / f"{document.document_id}.json"
@@ -1114,9 +1237,7 @@ def test_bundled_drawnix_ai_adds_text_shape_and_undoes_as_one_operation(qapp, qt
         def __init__(self):
             self.requests = []
 
-        def chat_stream(self, messages, *, tools, cancel_token, trace_id, stream_timeout):
-            self.requests.append({"messages": messages, "tools": tools})
-            response = {
+            self.responses = [{
                 "kind": "response",
                 "message": "Added a budget review shape.",
                 "operations": [{
@@ -1128,9 +1249,10 @@ def test_bundled_drawnix_ai_adds_text_shape_and_undoes_as_one_operation(qapp, qt
                     "height": 100,
                     "text": "Quarterly budget review",
                 }],
-            }
-            yield {"type": "text", "delta": json.dumps(response, ensure_ascii=False)}
-            yield {"type": "done"}
+            }]
+
+        def chat_stream(self, messages, tools, *, cancel_token, **kwargs):
+            yield from _scripted_canvas_stream(self, messages, tools, cancel_token)
 
     store = CanvasDocumentStore(tmp_path / "documents")
     document = store.create("Text shape transaction")
@@ -1194,8 +1316,8 @@ def test_bundled_drawnix_ai_adds_text_shape_and_undoes_as_one_operation(qapp, qt
     assert saved_elements[0]["points"] == [[180, 140], [400, 240]]
     assert "Quarterly budget review" in json.dumps(saved_elements[0], ensure_ascii=False)
     qtbot.waitUntil(is_text_shape_rendered, timeout=10000)
-    assert len(gateway.requests) == 1
-    assert gateway.requests[0]["tools"] is None
+    assert len(gateway.requests) == 2
+    assert gateway.requests[0]["tools"]
 
     undo_button_is_enabled = (
         "(() => Array.from(document.querySelectorAll('button')).some((item) => {"

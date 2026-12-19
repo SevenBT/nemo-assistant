@@ -67,7 +67,11 @@ class SelectionController(QObject):
         self._notify = notify
         self._on_note_saved = on_note_saved
 
-        self._popup = TextActionPopup(window)
+        # Showing a topmost owned popup on Windows can raise the main window
+        # over the selection source, even while the source keeps focus.
+        self._popup = TextActionPopup()
+        self._popup.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.destroyed.connect(self._popup.close)
         self._popup.action_chosen.connect(self._on_action_bubble)
 
         self._bubble = ResultBubble(window)

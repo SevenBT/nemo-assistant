@@ -13,6 +13,11 @@ shipped behavior — check each document's header.
 | [file-upload-implementation](file-upload-implementation.md) | Drag-and-drop file upload implementation |
 | [memory-module-design](memory-module-design.md) | Long-term memory module design |
 | [memory-optimization-plan](memory-optimization-plan.md) | Runtime memory measurement and staged optimization proposal — not implemented |
+| [drawnix-canvas-module-plan](drawnix-canvas-module-plan.md) / [中文](drawnix-canvas-module-plan.zh-CN.md) | Drawnix canvas integration, AI editing and verification progress |
+| [drawnix-canvas-ai-interaction-design.zh-CN](drawnix-canvas-ai-interaction-design.zh-CN.md) | Nemo Canvas natural-language creation, editing, layout and state synchronization design |
+| [tool-injection-design.zh-CN](tool-injection-design.zh-CN.md) | Global core tools, page-scoped tool groups and on-demand schema discovery |
+| [drawnix-static-resource-build](drawnix-static-resource-build.md) | Pinned Drawnix production resource build and bundle notes |
+| [Drawnix host feasibility spike](../../spikes/drawnix-canvas-host/REPORT.md) | Phase 0 prototype results and remaining validation |
 | [prd-model-settings](prd-model-settings.md) | Model settings & system prompt design |
 | [security-eval-guide](security-eval-guide.md) | Observability / security / eval walkthrough |
 | [evaluation-extraction-design](evaluation-extraction-design.md) | Evaluation extraction — implemented core, verification and supported scope |

@@ -5,7 +5,8 @@ from PyQt6.QtCore import QRect, Qt
 from PyQt6.QtWidgets import QMainWindow
 
 from app.config.config import cfg
-from app.ui.canvas_window import CanvasLibrary, CanvasWindow
+from app.ui.canvas_library import CanvasLibrary
+from app.ui.canvas_window import CanvasWindow
 
 pytestmark = pytest.mark.usefixtures("isolate_canvas_editor_geometry")
 

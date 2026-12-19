@@ -1,14 +1,14 @@
-"""Compact AI conversation controls for the canvas editor."""
+"""Right-side AI conversation for the canvas editor."""
 
-from PyQt6.QtCore import QEvent, QRect, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QCursor, QKeyEvent, QPalette, QTextCursor
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QKeyEvent, QPalette, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
-    QSizePolicy,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -19,154 +19,100 @@ from app.ui import style
 
 
 class CanvasEditorSurface(QWidget):
-    """Full-size canvas with a bottom-center composer overlay."""
+    """Give the canvas and conversation their own adjustable space."""
 
-    def __init__(self, view, parent=None):
+    def __init__(self, view: QWidget, parent: QWidget | None = None):
         super().__init__(parent)
-        layout = QVBoxLayout(self)
+        self._sidebar_width = 320
+        self._initial_sidebar_size = True
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(view)
-        self._view = view
-        view.setMouseTracking(True)
-        if view.focusProxy() is not None:
-            view.focusProxy().setMouseTracking(True)
-            view.focusProxy().installEventFilter(self)
-        view.installEventFilter(self)
+        layout.setSpacing(0)
 
-        # The composer is sized independently of the canvas viewport.
-        self.panel = CanvasAIPanel(self)
-        self.panel.hide()
-        self._marker = QPushButton(self)
-        self._marker.setObjectName("canvasAIActivator")
-        self._marker.setFixedSize(36, 36)
-        self._marker.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._marker.setToolTip(t("canvas.ai.open"))
-        self._marker.setAccessibleName(t("canvas.ai.open"))
-        self._marker.clicked.connect(self.focus_composer)
-        self._apply_marker_palette(QApplication.palette())
-        self._marker.show()
-        self._hide_timer = QTimer(self)
-        self._hide_timer.setSingleShot(True)
-        self._hide_timer.setInterval(180)
-        self._hide_timer.timeout.connect(self._hide_if_idle)
-        self.panel.retentionChanged.connect(self._update_retention)
-        app = QApplication.instance()
-        app.focusChanged.connect(self._schedule_hide)
-        app.paletteChanged.connect(self._apply_marker_palette)
-        app.installEventFilter(self)
+        self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._splitter.setObjectName("canvasEditorSplitter")
+        self._splitter.setHandleWidth(5)
+        self._splitter.setChildrenCollapsible(False)
+        view.setMinimumWidth(320)
+        self._splitter.addWidget(view)
+        self.panel = CanvasAIPanel(self._splitter)
+        self.panel.setMinimumWidth(250)
+        self.panel.setMaximumWidth(560)
+        self.panel.collapseRequested.connect(lambda: self.set_sidebar_visible(False))
+        self._splitter.addWidget(self.panel)
+        self._splitter.setStretchFactor(0, 1)
+        self._splitter.setStretchFactor(1, 0)
+        self._splitter.splitterMoved.connect(self._remember_sidebar_width)
+        layout.addWidget(self._splitter, 1)
 
-    def _activation_rect(self) -> QRect:
-        width = min(260, self.width())
-        return QRect((self.width() - width) // 2, self.height() - 48, width, 48)
+        self._rail = QWidget(self)
+        self._rail.setObjectName("canvasAIRail")
+        self._rail.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        rail = QVBoxLayout(self._rail)
+        rail.setContentsMargins(5, 9, 5, 0)
+        self._reopen = QPushButton(self._rail)
+        self._reopen.setObjectName("canvasAIReopen")
+        self._reopen.setFixedSize(30, 30)
+        self._reopen.setIconSize(QSize(16, 16))
+        self._reopen.setToolTip(t("canvas.ai.open"))
+        self._reopen.setAccessibleName(t("canvas.ai.open"))
+        self._reopen.clicked.connect(self.focus_composer)
+        rail.addWidget(self._reopen)
+        rail.addStretch(1)
+        layout.addWidget(self._rail)
+        self._rail.hide()
 
-    def _place_marker(self) -> None:
-        size = self._marker.width()
-        self._marker.setGeometry(
-            (self.width() - size) // 2,
-            max(0, self.height() - size - 8),
-            size,
-            size,
-        )
+        self._apply_palette(QApplication.palette())
+        QApplication.instance().paletteChanged.connect(self._apply_palette)
 
-    def _apply_marker_palette(self, _palette: QPalette) -> None:
+    def _apply_palette(self, _palette: QPalette) -> None:
         theme = style.get_current_theme()
         surface = theme["surface_raised"]
         border = theme["border_solid"]
-        accent = theme["accent"]
-        self._marker.setStyleSheet(
-            f"QPushButton#canvasAIActivator {{ background: {surface}; border: 1px solid {border}; "
-            f"border-radius: 18px; }} QPushButton#canvasAIActivator:hover {{ border-color: {accent}; }}"
-        )
-        self._marker.setIcon(FluentIcon.CHAT.icon(color=QColor(style.contrasting_text(surface))))
-        self._place_marker()
-        self._marker.raise_()
+        accent = style.readable_color(theme["accent"], surface, minimum=3)
+        ink = style.theme_text_color("text", theme, background=surface)
+        self._reopen.setIcon(FluentIcon.CHAT.icon(color=QColor(ink)))
+        self.setStyleSheet(f"""
+            QWidget#canvasAIRail {{ background: {surface}; border-left: 1px solid {border}; }}
+            QSplitter#canvasEditorSplitter::handle {{ background: {border}; }}
+            QSplitter#canvasEditorSplitter::handle:hover {{ background: {accent}; }}
+            QPushButton#canvasAIReopen {{
+                background: transparent; border: 1px solid transparent; border-radius: 6px;
+            }}
+            QPushButton#canvasAIReopen:hover {{ background: {theme['accent_light']}; }}
+            QPushButton#canvasAIReopen:focus {{ border-color: {accent}; }}
+        """)
 
-    def _sync_marker(self) -> None:
-        self._marker.setVisible(self.panel.isHidden())
-        if self._marker.isVisible():
-            self._place_marker()
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._initial_sidebar_size:
+            self._initial_sidebar_size = False
+            self._restore_sidebar_width()
 
-    def _hide_panel(self) -> None:
-        self._hide_timer.stop()
-        if self.panel.isVisible():
-            self.panel.hide()
-        self._sync_marker()
+    def _restore_sidebar_width(self) -> None:
+        canvas_width = max(0, self.width() - self._splitter.handleWidth() - self._sidebar_width)
+        self._splitter.setSizes([canvas_width, self._sidebar_width])
 
-    def _is_canvas_widget(self, watched) -> bool:
-        if not isinstance(watched, QWidget):
-            return False
-        proxy = self._view.focusProxy()
-        return (
-            watched is self._view
-            or self._view.isAncestorOf(watched)
-            or watched is proxy
-            or (proxy is not None and proxy.isAncestorOf(watched))
-        )
+    def _remember_sidebar_width(self) -> None:
+        if not self.panel.isHidden():
+            self._sidebar_width = self._splitter.sizes()[1]
 
-    def _place_panel(self) -> None:
-        width = min(500, max(0, self.width() - 24))
-        height = self.panel.sizeHint().height()
-        self.panel.setGeometry((self.width() - width) // 2, self.height() - height - 16, width, height)
-
-    def _reveal(self) -> None:
-        self._hide_timer.stop()
-        if self.panel.isHidden():
-            self._place_panel()
+    def set_sidebar_visible(self, visible: bool) -> None:
+        if visible == (not self.panel.isHidden()):
+            return
+        if visible:
+            self._rail.hide()
             self.panel.show()
-            self.panel.raise_()
-        self._marker.hide()
+            self._restore_sidebar_width()
+        else:
+            self._remember_sidebar_width()
+            self.panel.hide()
+            self._rail.show()
+            self._reopen.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def focus_composer(self) -> None:
-        self._reveal()
+        self.set_sidebar_visible(True)
         self.panel.focus_input()
-
-    def _update_retention(self) -> None:
-        if self.panel.has_active_content():
-            self._reveal()
-        else:
-            self._schedule_hide()
-
-    def _schedule_hide(self) -> None:
-        if self.panel.isVisible() and not self._hide_timer.isActive():
-            self._hide_timer.start()
-
-    def _hide_if_idle(self) -> None:
-        cursor = self.mapFromGlobal(QCursor.pos())
-        focus = QApplication.focusWidget()
-        if (
-            self.panel.has_active_content()
-            or (focus is not None and self.panel.isAncestorOf(focus))
-            or self.panel.geometry().contains(cursor)
-            or self._activation_rect().contains(cursor)
-        ):
-            return
-        self._hide_panel()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._place_panel()
-        self._place_marker()
-
-    def eventFilter(self, watched, event) -> bool:
-        kind = event.type()
-        if kind == QEvent.Type.LayoutRequest and watched is self.panel:
-            self._place_panel()
-        elif kind == QEvent.Type.MouseButtonPress and self._is_canvas_widget(watched):
-            self._hide_panel()
-        elif kind == QEvent.Type.MouseMove and self.isVisible() and isinstance(watched, QWidget):
-            if watched is self._marker:
-                self._reveal()
-            elif self._is_canvas_widget(watched):
-                cursor = self.mapFromGlobal(event.globalPosition().toPoint())
-                if self._activation_rect().contains(cursor) and not event.buttons():
-                    self._reveal()
-                else:
-                    self._schedule_hide()
-        elif kind == QEvent.Type.Leave and watched in (self, self.panel, self._marker):
-            self._schedule_hide()
-        elif kind == QEvent.Type.Hide and watched is self.panel:
-            self._sync_marker()
-        return False
 
 
 class _PromptEdit(QPlainTextEdit):
@@ -180,20 +126,24 @@ class _PromptEdit(QPlainTextEdit):
 
 
 class CanvasAIPanel(QWidget):
-    """Bottom-pinned prompt composer with opt-in conversation history."""
+    """Scrollable conversation with a fixed composer and separate run status."""
 
     promptSubmitted = pyqtSignal(str)
     cancelRequested = pyqtSignal()
-    retentionChanged = pyqtSignal()
+    collapseRequested = pyqtSignal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("canvasAIPanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self._running = False
         self._applying = False
-        self._stream_buffer = ""
         self._stream_start_position: int | None = None
         self._english = current_language() == "en"
+        self._speaker_format = QTextCharFormat()
+        self._speaker_format.setFontWeight(QFont.Weight.DemiBold)
+        self._body_format = QTextCharFormat()
+        self._body_format.setFontWeight(QFont.Weight.Normal)
         self._build()
         self._apply_palette(QApplication.palette())
         QApplication.instance().paletteChanged.connect(self._apply_palette)
@@ -201,45 +151,39 @@ class CanvasAIPanel(QWidget):
     def _apply_palette(self, palette: QPalette) -> None:
         for edit in (self._prompt, self._history):
             edit.setPalette(palette)
-        self._status.setPalette(palette)
         theme = style.get_current_theme()
         surface = theme["surface_solid"]
         card = theme["surface_raised"]
         border = theme["border_solid"]
-        accent = theme["accent"]
-        card_ink = style.theme_text_color("accent", theme, background=card)
         field_ink = style.theme_text_color("text_secondary", theme, background=surface)
-        action_bg = style.readable_color(accent, surface, minimum=3)
+        card_ink = style.theme_text_color("text", theme, background=card)
+        action_bg = style.readable_color(theme["accent"], surface, minimum=3)
         self.setStyleSheet(f"""
-            QWidget#canvasAICard {{
-                background: {card}; border: 1px solid {border}; border-radius: 14px;
+            QWidget#canvasAIPanel {{ background: {surface}; }}
+            QWidget#canvasAIHeader {{
+                background: {card}; border-bottom: 1px solid {border};
             }}
             QLabel#canvasAIHeading, QLabel#canvasAIStatus {{
-                background: transparent; color: {theme['text']};
+                background: transparent; color: {card_ink};
             }}
             QLabel#canvasAIHeading {{ font-weight: bold; }}
-            QWidget#canvasAIComposer, QPlainTextEdit#canvasConversationHistory {{
-                background: {surface}; border: 1px solid {border}; border-radius: 9px;
+            QLabel#canvasAIStatus {{ color: {theme['text']}; }}
+            QPlainTextEdit#canvasConversationHistory {{
+                background: {surface}; color: {theme['text']}; border: none;
             }}
-            QPlainTextEdit#canvasConversationHistory {{ color: {theme['text']}; }}
+            QWidget#canvasAIComposer {{
+                background: {card}; border: 1px solid {border}; border-radius: 9px;
+            }}
             QPlainTextEdit#canvasAIPrompt {{
                 color: {theme['text']}; placeholder-text-color: {field_ink}; background: {surface};
                 border: 1px solid transparent; border-radius: 5px;
             }}
             QPlainTextEdit#canvasAIPrompt:focus {{ border-color: {action_bg}; }}
-            QPushButton#canvasHistoryToggle {{
-                color: {card_ink}; background: transparent; border: 1px solid transparent;
-                border-radius: 5px; padding: 3px 7px;
+            QPushButton#canvasAICollapse {{
+                background: transparent; border: 1px solid transparent; border-radius: 6px;
             }}
-            QPushButton#canvasHistoryToggle:hover, QPushButton#canvasHistoryToggle:checked {{
-                background: {theme['accent_light']};
-            }}
-            QPushButton#canvasHistoryToggle:pressed {{
-                border-color: {border};
-            }}
-            QPushButton#canvasHistoryToggle:focus {{
-                border-color: {action_bg};
-            }}
+            QPushButton#canvasAICollapse:hover {{ background: {theme['accent_light']}; }}
+            QPushButton#canvasAICollapse:focus {{ border-color: {action_bg}; }}
             QPushButton#canvasAISend {{
                 background: {action_bg}; border: 2px solid transparent; border-radius: 7px;
             }}
@@ -249,6 +193,7 @@ class CanvasAIPanel(QWidget):
             }}
             QPushButton#canvasAISend:disabled {{ background: {card}; border-color: {border}; }}
         """)
+        self._collapse.setIcon(FluentIcon.CHEVRON_RIGHT.icon(color=QColor(card_ink)))
         self._action_color = QColor(style.contrasting_text(action_bg))
         self._disabled_action_color = QColor(style.theme_text_color("text_secondary", theme, background=card))
         self._update_send_icon()
@@ -257,54 +202,50 @@ class CanvasAIPanel(QWidget):
         return english if self._english else chinese
 
     def _build(self) -> None:
-        outer = QHBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        self._card = QWidget(self)
-        self._card.setObjectName("canvasAICard")
-        self._card.setMaximumWidth(500)
-        self._card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        outer.addStretch(0)
-        outer.addWidget(self._card, 1)
-        outer.addStretch(0)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        root = QVBoxLayout(self._card)
-        root.setContentsMargins(10, 8, 10, 10)
-        root.setSpacing(6)
-
-        history_bar = QHBoxLayout()
-        history_bar.setContentsMargins(4, 0, 0, 0)
-        heading = QLabel(t("canvas.ai.heading"), self._card)
+        header = QWidget(self)
+        header.setObjectName("canvasAIHeader")
+        header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(14, 8, 10, 8)
+        heading = QLabel(t("canvas.ai.heading"), header)
         heading.setObjectName("canvasAIHeading")
-        history_bar.addWidget(heading)
-        history_bar.addStretch(1)
-        self._history_toggle = QPushButton(t("canvas.ai.history"), self._card)
-        self._history_toggle.setCheckable(True)
-        self._history_toggle.setObjectName("canvasHistoryToggle")
-        self._update_history_button(False)
-        history_bar.addWidget(self._history_toggle)
-        root.addLayout(history_bar)
+        header_layout.addWidget(heading)
+        header_layout.addStretch(1)
+        self._collapse = QPushButton(header)
+        self._collapse.setObjectName("canvasAICollapse")
+        self._collapse.setFixedSize(28, 28)
+        self._collapse.setIconSize(QSize(12, 12))
+        action = self._text("Collapse Canvas AI", "收起画布 AI")
+        self._collapse.setToolTip(action)
+        self._collapse.setAccessibleName(action)
+        self._collapse.clicked.connect(self.collapseRequested)
+        header_layout.addWidget(self._collapse)
+        root.addWidget(header)
 
+        body = QVBoxLayout()
+        body.setContentsMargins(10, 8, 10, 10)
+        body.setSpacing(6)
         self._history = QPlainTextEdit(self)
         self._history.setObjectName("canvasConversationHistory")
+        self._history.setAccessibleName(t("canvas.ai.history"))
         self._history.setReadOnly(True)
         self._history.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self._history.setMaximumHeight(136)
-        self._history.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self._history.hide()
-        root.addWidget(self._history)
-        self._history_toggle.toggled.connect(self._history.setVisible)
-        self._history_toggle.toggled.connect(self._update_history_button)
-        self._history_toggle.toggled.connect(self.retentionChanged)
+        self._history.setTabChangesFocus(True)
+        self._history.document().setDocumentMargin(5)
+        body.addWidget(self._history, 1)
 
         self._status = QLabel(self)
         self._status.setObjectName("canvasAIStatus")
         self._status.setTextFormat(Qt.TextFormat.PlainText)
         self._status.setWordWrap(True)
         self._status.hide()
-        root.addWidget(self._status)
+        body.addWidget(self._status)
 
-        self._composer = QWidget(self._card)
+        self._composer = QWidget(self)
         self._composer.setObjectName("canvasAIComposer")
         self._composer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         composer = QVBoxLayout(self._composer)
@@ -313,17 +254,15 @@ class CanvasAIPanel(QWidget):
         self._prompt = _PromptEdit(self._composer)
         self._prompt.setObjectName("canvasAIPrompt")
         self._prompt.setPlaceholderText(t("canvas.ai.promptPlaceholder"))
-        self._prompt.setAccessibleName(t("canvas.ai.heading"))
-        self._prompt.setMinimumHeight(36)
-        self._prompt.setMaximumHeight(42)
+        self._prompt.setAccessibleName(t("canvas.ai.promptPlaceholder"))
+        self._prompt.setMinimumHeight(54)
+        self._prompt.setMaximumHeight(68)
         self._prompt.setTabChangesFocus(True)
         self._prompt.submitted.connect(self._submit)
         self._prompt.textChanged.connect(self._update_send_enabled)
         composer.addWidget(self._prompt)
         actions = QHBoxLayout()
-        actions.setSpacing(6)
         actions.addStretch(1)
-
         self._send = QPushButton(self._composer)
         self._send.setObjectName("canvasAISend")
         self._send.setFixedSize(31, 28)
@@ -331,18 +270,16 @@ class CanvasAIPanel(QWidget):
         self._send.clicked.connect(self._on_action_clicked)
         actions.addWidget(self._send)
         composer.addLayout(actions)
-        root.addWidget(self._composer)
+        body.addWidget(self._composer)
+        root.addLayout(body, 1)
         self._send_icon = FluentIcon.UP
         self._send.setToolTip(t("canvas.ai.send"))
         self._send.setAccessibleName(t("canvas.ai.send"))
         self._send.setEnabled(False)
 
     def focus_input(self) -> None:
-        target = self._prompt if self._prompt.isEnabled() else self._history_toggle
+        target = self._prompt if self._prompt.isEnabled() else self._history
         target.setFocus(Qt.FocusReason.ShortcutFocusReason)
-
-    def has_active_content(self) -> bool:
-        return self._running or self._history_toggle.isChecked() or not self._status.isHidden()
 
     def _submit(self) -> None:
         if self._running:
@@ -370,53 +307,61 @@ class CanvasAIPanel(QWidget):
     def append_message(self, role: str, content: str) -> None:
         if role not in {"user", "assistant"}:
             raise ValueError("role must be 'user' or 'assistant'")
-        if self._stream_buffer and role == "assistant":
-            cursor = self._history.textCursor()
-            cursor.movePosition(QTextCursor.MoveOperation.End)
-            stream_end = cursor.position()
-            cursor.setPosition(self._stream_start_position)
-            cursor.setPosition(stream_end, QTextCursor.MoveMode.KeepAnchor)
-            cursor.insertText(self._assistant_prefix() + content.rstrip() + "\n")
-            self._history.setTextCursor(cursor)
-            self._stream_buffer = ""
-            self._stream_start_position = None
-            return
-
         label = self._user_prefix() if role == "user" else self._assistant_prefix()
-        cursor = self._history.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        cursor.insertText(label + content.rstrip() + "\n")
-        self._history.setTextCursor(cursor)
-        self._history.ensureCursorVisible()
+        cursor, scroll_position = self._history_end()
+        if self._stream_start_position is not None and role == "assistant":
+            cursor.setPosition(self._stream_start_position, QTextCursor.MoveMode.KeepAnchor)
+            if cursor.selectedText().replace("\u2029", "\n") == label + content.rstrip():
+                cursor.clearSelection()
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+            else:
+                cursor.removeSelectedText()
+                self._insert_message(cursor, label, content.rstrip())
+            self._stream_start_position = None
+        else:
+            self._insert_message(cursor, label, content.rstrip())
+        cursor.insertText("\n\n", self._body_format)
+        self._update_history_view(cursor, scroll_position)
 
     def append_delta(self, text: str) -> None:
         if not text:
             return
-        cursor = self._history.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        if not self._stream_buffer:
+        cursor, scroll_position = self._history_end()
+        if self._stream_start_position is None:
             self._stream_start_position = cursor.position()
-            cursor.insertText(self._assistant_prefix())
-        cursor.insertText(text)
-        self._history.setTextCursor(cursor)
-        self._history.ensureCursorVisible()
-        self._stream_buffer += text
+            self._insert_message(cursor, self._assistant_prefix(), text)
+        else:
+            cursor.insertText(text, self._body_format)
+        self._update_history_view(cursor, scroll_position)
 
     def discard_streamed_response(self) -> None:
         if self._stream_start_position is None:
             return
-        cursor = self._history.textCursor()
-        cursor.setPosition(self._stream_start_position)
-        cursor.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+        cursor, scroll_position = self._history_end()
+        cursor.setPosition(self._stream_start_position, QTextCursor.MoveMode.KeepAnchor)
         cursor.removeSelectedText()
-        self._history.setTextCursor(cursor)
-        self._stream_buffer = ""
         self._stream_start_position = None
+        self._update_history_view(cursor, scroll_position)
 
-    def _update_history_button(self, visible: bool) -> None:
-        action = self._text("Hide history", "收起记录") if visible else self._text("Show history", "显示记录")
-        self._history_toggle.setToolTip(action)
-        self._history_toggle.setAccessibleName(action)
+    def _history_end(self) -> tuple[QTextCursor, int | None]:
+        scrollbar = self._history.verticalScrollBar()
+        following = scrollbar.value() == scrollbar.maximum() and not self._history.textCursor().hasSelection()
+        cursor = QTextCursor(self._history.document())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        return cursor, None if following else scrollbar.value()
+
+    def _update_history_view(self, cursor: QTextCursor, scroll_position: int | None) -> None:
+        if scroll_position is None:
+            self._history.setTextCursor(cursor)
+            self._history.ensureCursorVisible()
+            scrollbar = self._history.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
+        else:
+            self._history.verticalScrollBar().setValue(scroll_position)
+
+    def _insert_message(self, cursor: QTextCursor, label: str, text: str) -> None:
+        cursor.insertText(label, self._speaker_format)
+        cursor.insertText(text, self._body_format)
 
     def set_running(self, running: bool) -> None:
         self._set_request_state(bool(running), applying=False)
@@ -427,8 +372,6 @@ class CanvasAIPanel(QWidget):
     def _set_request_state(self, running: bool, *, applying: bool) -> None:
         self._running = running
         self._applying = applying
-        if running:
-            self.set_status("")
         if applying:
             icon, action = FluentIcon.SYNC, t("canvas.ai.applying")
         elif running:
@@ -438,30 +381,20 @@ class CanvasAIPanel(QWidget):
         self._send_icon = icon
         self._send.setToolTip(action)
         self._send.setAccessibleName(action)
-        placeholder = t("canvas.ai.promptPlaceholder")
-        if applying:
-            placeholder = t("canvas.ai.applying")
-        elif running:
-            placeholder = t("canvas.ai.working")
-        self._prompt.setPlaceholderText(placeholder)
+        if running:
+            self.set_status(t("canvas.ai.applying" if applying else "canvas.ai.working"))
         self._prompt.setEnabled(not running)
         self._update_send_enabled()
-        self.retentionChanged.emit()
 
     def set_status(self, message: str) -> None:
         self._status.setText(message)
         self._status.setVisible(bool(message))
-        self.retentionChanged.emit()
 
     def clear_prompt(self) -> None:
         self._prompt.clear()
-
-    def set_history_visible(self, visible: bool) -> None:
-        self._history_toggle.setChecked(bool(visible))
 
     def _user_prefix(self) -> str:
         return self._text("You: ", "你：")
 
     def _assistant_prefix(self) -> str:
         return self._text("AI: ", "AI：")
-

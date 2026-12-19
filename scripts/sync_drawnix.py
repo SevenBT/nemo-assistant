@@ -19,6 +19,7 @@ PINNED_COMMIT = "b138ff867943ddff6c4c79560e10ab6ee3b5600e"
 RESOURCE_DIR = ROOT / "drawnix"
 ADAPTER_SOURCE = ROOT / "resources" / "drawnix-adapter" / "nemo-canvas.tsx"
 DESKTOP_MENU_PATCH = ADAPTER_SOURCE.with_name("desktop-menu.patch")
+LAYOUT_SOURCE = ADAPTER_SOURCE.with_name("nemo-layout.ts")
 RESOURCE_MARKER = "NEMO_DRAWNIX_RESOURCES.json"
 QWEBCHANNEL_SCRIPT = '<script src="qrc:///qtwebchannel/qwebchannel.js"></script>'
 ANALYTICS_SCRIPT = re.compile(
@@ -55,6 +56,7 @@ def install_nemo_adapter(source_tree: Path) -> None:
         raise FileNotFoundError(f"Nemo Drawnix adapter is missing: {ADAPTER_SOURCE}")
 
     shutil.copyfile(ADAPTER_SOURCE, app_source / "nemo-canvas.tsx")
+    shutil.copyfile(LAYOUT_SOURCE, app_source / "nemo-layout.ts")
     entry.write_text("import './nemo-canvas';\n", encoding="utf-8", newline="")
 
 
@@ -209,6 +211,10 @@ def build_and_sync(source_checkout: Path, destination: Path = RESOURCE_DIR) -> d
             env=build_environment,
         )
         build_dist = build_tree / "dist" / "apps" / "web"
+        shutil.copyfile(
+            build_tree / "node_modules" / "elkjs" / "LICENSE.md",
+            build_dist / "assets" / "elkjs-LICENSE.md",
+        )
         return sync_adapted_drawnix_dist(build_dist, destination)
 
 
@@ -223,13 +229,15 @@ def _validate_nemo_adapter_build(source_dist: Path) -> None:
     )
     required_symbols = (
         "nativeCanvas",
-        "nativePreview",
-        "snapshotChanged",
+        "thumbnailRequested",
+        "thumbnailRendered",
         "documentChanged",
         "exportPngRequested",
         "selectionChanged",
         "aiOperationsRequested",
         "aiOperationsApplied",
+        "nemoConvertDiagram",
+        "elk-worker",
         "add_mind_child",
         "insertNodes",
     )

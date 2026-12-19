@@ -62,6 +62,8 @@ def test_editor_resizes_legacy_board_and_preserves_manual_focus(qtbot, qapp, tmp
     _set_initial_normal_geometry(qtbot, screen)
     window = CanvasWindow(document, store, dist_dir=BUNDLE_DIR / "drawnix")
     qtbot.addWidget(window)
+    surface = window.centralWidget()
+    surface.set_sidebar_visible(False)
     window.show()
 
     def evaluate(script):
@@ -120,29 +122,30 @@ def test_editor_resizes_legacy_board_and_preserves_manual_focus(qtbot, qapp, tmp
 
     qtbot.waitUntil(check_manual_scale, timeout=5000)
 
-    before_history = evaluate(_BOARD_GEOMETRY)
+    before_sidebar = evaluate(_BOARD_GEOMETRY)
     history_zoom = manual_viewport()["zoom"]
-    window._ai_panel.set_history_visible(True)
+    surface.set_sidebar_visible(True)
 
-    def check_history_overlay():
+    def check_sidebar_open():
         geometry = evaluate(_BOARD_GEOMETRY)
         assert window._ai_panel._history.isVisible()
-        assert geometry == before_history
+        assert geometry["width"] < before_sidebar["width"]
+        assert geometry["height"] == before_sidebar["height"]
         viewport = manual_viewport()
-        assert viewport["zoom"] == history_zoom
         assert center(geometry, viewport) == pytest.approx(manual_center, abs=2)
 
-    qtbot.waitUntil(check_history_overlay, timeout=5000)
-    window._ai_panel.set_history_visible(False)
+    qtbot.waitUntil(check_sidebar_open, timeout=5000)
+    surface.set_sidebar_visible(False)
 
-    def check_history_restored():
+    def check_sidebar_closed():
         geometry = evaluate(_BOARD_GEOMETRY)
-        assert geometry["height"] == before_history["height"]
+        assert geometry["height"] == before_sidebar["height"]
+        assert geometry["width"] == before_sidebar["width"]
         viewport = manual_viewport()
-        assert viewport["zoom"] == history_zoom
+        assert viewport["zoom"] == pytest.approx(history_zoom, abs=0.01)
         assert center(geometry, viewport) == pytest.approx(manual_center, abs=2)
 
-    qtbot.waitUntil(check_history_restored, timeout=5000)
+    qtbot.waitUntil(check_sidebar_closed, timeout=5000)
     evaluate("""
         document.querySelector('.zoom-menu-trigger').dispatchEvent(
             new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse' }));
@@ -172,6 +175,7 @@ def test_editor_centers_all_branches_of_asymmetric_mind_map(qtbot, qapp, tmp_pat
     document = store.create("Product release plan")
     window = CanvasWindow(document, store, dist_dir=BUNDLE_DIR / "drawnix")
     qtbot.addWidget(window)
+    window.centralWidget().set_sidebar_visible(False)
     window.show()
     qtbot.waitUntil(
         lambda: _evaluate(window, qtbot, "Boolean(document.querySelector('.element-host'))"),

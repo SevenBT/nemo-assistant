@@ -111,8 +111,8 @@ def test_install_nemo_adapter_replaces_only_the_web_entry(tmp_path):
     assert "saveAsPng(boardRef.current)" in adapter_source
     assert "selectionChanged(JSON.stringify(selection))" in adapter_source
     assert "aiOperationsRequested.connect" in adapter_source
-    assert "JSON.stringify({ requestId, expectedElementRevision, ok: true" in adapter_source
-    assert "expectedElementRevision !== getElementRevision()" in adapter_source
+    assert "requestId, expectedElementRevision, ok: true" in adapter_source
+    assert "expectedElementRevision !== initialSnapshot.elementRevision" in adapter_source
     assert "elementRevision?: number" in adapter_source
     assert "AlignTransform" not in adapter_source
     assert "cacheSelectedElements" not in adapter_source
@@ -126,6 +126,7 @@ def test_install_nemo_adapter_replaces_only_the_web_entry(tmp_path):
     assert "initialLanguage={initialLanguage}" in adapter_source
     assert "Loading canvas" in adapter_source
     assert "正在加载画布" in adapter_source
+    assert (app_source / "nemo-layout.ts").is_file()
 
 
 def test_validate_nemo_adapter_build_requires_host_bridge_symbols(tmp_path):
@@ -134,8 +135,8 @@ def test_validate_nemo_adapter_build_requires_host_bridge_symbols(tmp_path):
     (dist / "index.html").write_text("<html></html>", encoding="utf-8")
     (dist / "assets" / "app.js").write_text(
         "nativeCanvas documentChanged exportPngRequested selectionChanged "
-        "aiOperationsRequested aiOperationsApplied nativePreview snapshotChanged "
-        "add_mind_child insertNodes",
+        "aiOperationsRequested aiOperationsApplied thumbnailRequested thumbnailRendered "
+        "add_mind_child insertNodes nemoConvertDiagram elk-worker",
         encoding="utf-8",
     )
 
@@ -164,8 +165,8 @@ def test_sync_adapted_dist_marks_bundle_as_host_integrated(tmp_path):
     )
     (dist / "assets" / "app.js").write_text(
         "nativeCanvas documentChanged exportPngRequested selectionChanged "
-        "aiOperationsRequested aiOperationsApplied nativePreview snapshotChanged "
-        "add_mind_child insertNodes",
+        "aiOperationsRequested aiOperationsApplied thumbnailRequested thumbnailRendered "
+        "add_mind_child insertNodes nemoConvertDiagram elk-worker",
         encoding="utf-8",
     )
 

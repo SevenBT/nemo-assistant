@@ -51,6 +51,16 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Eclipse Layout Kernel (elkjs)
+
+- Upstream: https://github.com/kieler/elkjs
+- Corresponding source: https://github.com/kieler/elkjs/tree/0.9.3
+- Published JavaScript package: https://registry.npmjs.org/elkjs/-/elkjs-0.9.3.tgz
+- Version: 0.9.3 (Drawnix's pinned npm lockfile)
+- License: EPL-2.0, included at `drawnix/assets/elkjs-LICENSE.md`
+
+Nemo bundles the published ELK JavaScript and runs layout in a local Web Worker.
+
 ---
 
 ## Drawnix static web application

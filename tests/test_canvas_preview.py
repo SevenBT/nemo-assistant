@@ -1,13 +1,19 @@
+import os
+from pathlib import Path
+import subprocess
+import sys
+
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QImage
 
 from app.config.runtime_paths import BUNDLE_DIR
+from app.i18n import t
 from app.storage.canvas_store import CanvasDocumentStore
-from app.ui.canvas_window import CanvasLibrary
+from app.ui.canvas_library import CanvasLibrary
 
 
 def _save_rectangle(store, title, element_id, color):
-    document = store.create(title)
-    document.elements = [{
+    return store.create(title, elements=[{
         "id": element_id,
         "type": "geometry",
         "shape": "rectangle",
@@ -15,58 +21,85 @@ def _save_rectangle(store, title, element_id, color):
         "fill": color,
         "strokeColor": color,
         "strokeWidth": 2,
-    }]
-    document.viewport = {"zoom": 2, "offset": [0, 0]}
-    return store.save(document)
+    }])
 
 
-def test_library_uses_bundled_drawnix_for_read_only_preview(qtbot, tmp_path):
-    store = CanvasDocumentStore(tmp_path / "documents")
+def test_library_does_not_load_webengine(qtbot, tmp_path):
+    store = CanvasDocumentStore(tmp_path)
+    _save_rectangle(store, "Product Roadmap", "roadmap-shape", "#177f98")
+    code = """
+import sys
+from PyQt6.QtWidgets import QApplication
+from app.storage.canvas_store import CanvasDocumentStore
+from app.ui.canvas_library import CanvasLibrary
+app = QApplication([])
+library = CanvasLibrary(store=CanvasDocumentStore(sys.argv[1]))
+library.resize(850, 510)
+library.show()
+app.processEvents()
+assert library._documents.count() == 1
+assert 'app.ui.canvas_window' not in sys.modules
+assert not any(name.startswith('PyQt6.QtWebEngine') for name in sys.modules)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_library_reads_saved_image_or_placeholder(qtbot, tmp_path):
+    store = CanvasDocumentStore(tmp_path)
     roadmap = _save_rectangle(store, "Product Roadmap", "roadmap-shape", "#177f98")
-    release = _save_rectangle(store, "Release Plan", "release-shape", "#558037")
+    _save_rectangle(store, "Release Plan", "release-shape", "#558037")
+    image = QImage(64, 32, QImage.Format.Format_RGB32)
+    image.fill(QColor("#177f98"))
+    img_path = tmp_path / "input.png"
+    assert image.save(str(img_path))
+    assert store.save_thumbnail(roadmap.document_id, img_path.read_bytes())
 
-    library = CanvasLibrary(store=store, dist_dir=BUNDLE_DIR / "drawnix")
+    library = CanvasLibrary(store=store)
     qtbot.addWidget(library)
     library.resize(850, 510)
     library.show()
     library._search.setText("Release")
-    preview = library._preview
-    qtbot.waitUntil(lambda: preview._view is not None, timeout=10000)
-    page = preview._view.page()
-
-    def evaluate(script):
-        results = []
-        page.runJavaScript(script, results.append)
-        qtbot.waitUntil(lambda: bool(results), timeout=5000)
-        return results[0]
-
-    def renders_visible_shape(element_id):
-        return evaluate(f"""
-            (() => {{
-                const board = document.querySelector('.nemo-canvas-preview .readonly');
-                const shape = board?.querySelector('[plait-data-id="{element_id}"]');
-                if (!shape) return false;
-                const bounds = shape.getBoundingClientRect();
-                return bounds.width > 0 && bounds.height > 0
-                    && bounds.left >= 0 && bounds.right <= window.innerWidth
-                    && bounds.top >= 0 && bounds.bottom <= window.innerHeight;
-            }})()
-        """) is True
-
-    qtbot.waitUntil(lambda: renders_visible_shape("release-shape"), timeout=20000)
-    assert evaluate("document.querySelectorAll('.nemo-canvas-preview button').length") == 0
-    assert evaluate("document.querySelector('.nemo-canvas-preview').inert") is True
-    qtbot.mouseClick(preview._view, Qt.MouseButton.LeftButton)
-    qtbot.keyClick(preview._view, Qt.Key.Key_Delete)
-    assert renders_visible_shape("release-shape")
-    assert store.load(release.document_id) == release
-
-    assert evaluate("window.previewProbe = document.querySelector('.nemo-canvas-preview'); true")
-    library._refresh(release.document_id)
-    assert evaluate("window.previewProbe === document.querySelector('.nemo-canvas-preview')")
-
+    assert library._preview.text() == t("canvas.preview.needsEditor")
     library._search.setText("PRODUCT")
-    qtbot.waitUntil(lambda: renders_visible_shape("roadmap-shape"), timeout=10000)
-    assert not renders_visible_shape("release-shape")
+    assert not library._preview.pixmap().isNull()
+    assert library._preview.pixmap().toImage().pixelColor(0, 0) == QColor("#177f98")
     assert library._editors == {}
-    assert store.load(roadmap.document_id) == roadmap
+    assert store.delete(roadmap.document_id)
+    assert store.load_thumbnail(roadmap.document_id) is None
+
+
+def test_editor_saves_full_canvas_thumbnail(qtbot, tmp_path, isolate_canvas_editor_geometry):
+    from app.ui.canvas_window import CanvasWindow
+
+    store = CanvasDocumentStore(tmp_path)
+    document = _save_rectangle(store, "Product Roadmap", "roadmap-shape", "#177f98")
+    editor = CanvasWindow(document, store, dist_dir=BUNDLE_DIR / "drawnix")
+    editor.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(editor)
+    editor.resize(900, 650)
+    editor.show()
+    qtbot.waitUntil(lambda: store.load_thumbnail(document.document_id) is not None, timeout=15_000)
+    first = store.load_thumbnail(document.document_id)
+    image = QImage.fromData(first)
+    assert not image.isNull()
+    assert image.width() > image.height() > 0
+    assert image.pixelColor(image.width() // 2, image.height() // 2) == QColor("#177f98")
+
+    snapshot = {**editor._bridge.currentSnapshot(), "elements": [{
+        **document.elements[0], "fill": "#558037", "strokeColor": "#558037",
+    }]}
+    editor._bridge.replaceDocument(snapshot)
+    qtbot.waitUntil(lambda: editor._bridge.currentSnapshot()["elements"] == snapshot["elements"], timeout=5_000)
+    assert editor.close()
+    saved = store.load_thumbnail(document.document_id)
+    assert saved is not None and saved != first
+    image = QImage.fromData(saved)
+    assert image.pixelColor(image.width() // 2, image.height() // 2) == QColor("#558037")

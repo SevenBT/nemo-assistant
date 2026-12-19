@@ -60,6 +60,7 @@ class CanvasTitleBar(QFrame):
         separator.setFixedSize(1, 18)
 
         self.file_actions: list[QAction] = []
+        self._file_action_icons = {}
         leading = QWidget(self)
         self._leading_layout = QHBoxLayout(leading)
         self._leading_layout.setContentsMargins(12, 0, 0, 0)
@@ -108,17 +109,28 @@ class CanvasTitleBar(QFrame):
         self._apply_theme()
         QApplication.instance().paletteChanged.connect(self._apply_theme)
 
-    def add_file_action(self, label: str, slot) -> QAction:
+    def add_file_action(self, label: str, slot, *, icon=None) -> QAction:
         action = QAction(label, self)
+        if icon is not None:
+            theme = get_current_theme()
+            color = theme_text_color("text", theme, background=theme["surface_solid"])
+            action.setIcon(icon.icon(color=color))
         action.triggered.connect(slot)
         action.setEnabled(False)
         button = QToolButton()
         button.setProperty("canvasFileAction", True)
-        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonIconOnly if icon is not None
+            else Qt.ToolButtonStyle.ToolButtonTextOnly
+        )
         button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         button.setDefaultAction(action)
+        button.setToolTip(label)
+        button.setAccessibleName(label)
         self._leading_layout.addWidget(button)
         self.file_actions.append(action)
+        if icon is not None:
+            self._file_action_icons[action] = icon
         return action
 
     def resizeEvent(self, event) -> None:
@@ -135,9 +147,9 @@ class CanvasTitleBar(QFrame):
         left = self._leading.sizeHint().width() + 8
         right = self.width() - self._controls.sizeHint().width() - 8
         center = self.width() // 2
-        # Keep the title centered until the buttons would leave too little room to read it.
-        width = min(max(120, 2 * min(center - left, right - center)), max(0, right - left))
-        x = max(left, min(center - width // 2, right - width))
+        available = max(0, 2 * min(center - left, right - center))
+        width = max(120, min(max(120, available), max(0, right - left)))
+        x = center - width // 2
         self.document_title.setGeometry(x, 0, width, self.height() - 1)
 
     def _make_button(self, glyph, label, slot):
@@ -176,6 +188,8 @@ class CanvasTitleBar(QFrame):
         accent_ink = theme_text_color("accent", theme, background=background)
         normal_ink = theme_text_color("text", theme, background=background)
         file_ink = theme_text_color("text", theme, background=surface)
+        for action, icon in self._file_action_icons.items():
+            action.setIcon(icon.icon(color=file_ink))
         hover_ink = theme_text_color("text", theme, background=hover)
         self._brand_icon.setPixmap(
             FluentIcon.SHARE.icon(color=contrasting_text(accent)).pixmap(QSize(16, 16))

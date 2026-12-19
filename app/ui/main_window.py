@@ -161,6 +161,7 @@ class MainWindow(FluentWindow):
             self._chat_session_controller.regenerate_last
         )
         self._chat.edit_message.connect(self._chat_session_controller.edit_last)
+        self._chat.open_canvas_requested.connect(self._open_chat_canvas)
         # 识图：每次截图动作新建一个会话，附上图片并按动作处理（自动发送或等输入）
         self._screenshot_controller.set_chat_callbacks(
             vision_callback=self._chat_session_controller.start_vision_session,
@@ -219,6 +220,15 @@ class MainWindow(FluentWindow):
             extra={"memory_mgr": self._memory_mgr},
         )
         load_builtin_tools(ctx, self._registry)
+        from app.canvas.chat_creation import CreateCanvasFromChatTool
+        from app.storage.canvas_store import CanvasDocumentStore
+        from app.ui.canvas_conversion import CanvasConversionHost
+
+        self._canvas_store = CanvasDocumentStore()
+        self._canvas_conversion = CanvasConversionHost(self)
+        self._registry.register(CreateCanvasFromChatTool(
+            self._canvas_store, self._canvas_conversion.convert,
+        ))
         # 全新用户首次启动：把高风险/有成本工具播种为默认关闭（只播一次，
         # 之后尊重用户在设置页的选择）。必须在 apply_saved_states 之前，
         # 让播种的默认值一并生效。
@@ -748,12 +758,23 @@ class MainWindow(FluentWindow):
             return
         page = self._pages[index]
         if index == _CANVAS_VIEW_INDEX and self._canvas_library is None:
-            from app.ui.canvas_window import CanvasLibrary
+            from app.ui.canvas_library import CanvasLibrary
 
-            self._canvas_library = CanvasLibrary(llm_gateway=self._llm_gateway, parent=page)
+            self._canvas_library = CanvasLibrary(
+                store=getattr(self, "_canvas_store", None), llm_gateway=self._llm_gateway, parent=page,
+            )
             page.layout().addWidget(self._canvas_library)
         self.switchTo(page)
         self._title_bar.set_active_view(index)
+
+    def _open_chat_canvas(self, document_id: str):
+        self._switch_view(_CANVAS_VIEW_INDEX)
+        try:
+            opened = self._canvas_library.open_document(document_id)
+        except (OSError, ValueError):
+            opened = False
+        if not opened:
+            self._on_notify(t("nav.canvas"), t("canvas.chat.missing"))
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -927,7 +948,6 @@ class MainWindow(FluentWindow):
         if self._canvas_library is not None:
             if not self._canvas_library.close_editors():
                 return False
-            self._canvas_library.shutdown_preview()
         self._hotkey_mgr.stop()
         self._notes_panel._flush_current()
         self._sticky_reminders.stop()
@@ -935,6 +955,8 @@ class MainWindow(FluentWindow):
         if hasattr(self, "_selection_monitor"):
             self._selection_monitor.stop()
         self._chat_session_controller.cleanup()
+        if hasattr(self, "_canvas_conversion"):
+            self._canvas_conversion.shutdown()
         self._llm_gateway.close()
         self._selection_controller.cleanup()
         return True

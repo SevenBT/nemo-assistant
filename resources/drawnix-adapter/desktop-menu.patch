@@ -1,7 +1,35 @@
+diff --git a/packages/drawnix/src/drawnix.tsx b/packages/drawnix/src/drawnix.tsx
+--- a/packages/drawnix/src/drawnix.tsx
++++ b/packages/drawnix/src/drawnix.tsx
+@@ -69,6 +69,7 @@
+   }) => void;
+   onLanguageChange?: (language: Language) => void;
+   afterInit?: (board: PlaitBoard) => void;
++  onOpenFile?: () => void;
+   tutorial?: boolean;
+ } & React.HTMLAttributes<HTMLDivElement>;
+
+@@ -100,6 +101,7 @@
+   onPreferenceChange,
+   onLanguageChange,
+   afterInit,
++  onOpenFile,
+   tutorial = false,
+ }) => {
+   const options: PlaitBoardOptions = {
+@@ -258,7 +260,7 @@
+             >
+               {tutorial && board && <Tutorial />}
+             </Board>
+-            <AppToolbar></AppToolbar>
++            <AppToolbar onOpenFile={onOpenFile}></AppToolbar>
+             <CreationToolbar></CreationToolbar>
+             <ZoomToolbar></ZoomToolbar>
+             <ThemeToolbar></ThemeToolbar>
 diff --git a/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx b/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
 --- a/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
 +++ b/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
-@@ -19,11 +19,8 @@
+@@ -19,14 +19,11 @@
    SaveAsFile,
    SaveAsImage,
    SaveToFile,
@@ -11,9 +39,19 @@ diff --git a/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
  import Menu from '../../menu/menu';
 -import MenuSeparator from '../../menu/menu-separator';
  import { useI18n } from '../../../i18n';
- 
- export const AppToolbar = () => {
-@@ -70,9 +67,6 @@
+
+-export const AppToolbar = () => {
++export const AppToolbar = ({ onOpenFile }: { onOpenFile?: () => void }) => {
+   const board = useBoard();
+   const { t } = useI18n();
+   const container = PlaitBoard.getBoardContainer(board);
+@@ -65,14 +62,11 @@
+                 setAppMenuOpen(false);
+               }}
+             >
+-              <OpenFile></OpenFile>
++              <OpenFile onOpenFile={onOpenFile}></OpenFile>
+               <SaveToFile></SaveToFile>
                <SaveAsFile></SaveAsFile>
                <SaveAsImage></SaveAsImage>
                <CleanBoard></CleanBoard>
@@ -23,3 +61,26 @@ diff --git a/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
              </Menu>
            </PopoverContent>
          </Popover>
+diff --git a/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx b/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx
+--- a/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx
++++ b/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx
+@@ -67,7 +67,7 @@
+ };
+ SaveAsFile.displayName = 'SaveAsFile';
+
+-export const OpenFile = () => {
++export const OpenFile = ({ onOpenFile }: { onOpenFile?: () => void }) => {
+   const board = useBoard();
+   const listRender = useListRender();
+   const { setAppState } = useDrawnix();
+@@ -89,6 +89,10 @@
+     <MenuItem
+       data-testid="open-button"
+       onSelect={() => {
++        if (onOpenFile) {
++          onOpenFile();
++          return;
++        }
+         loadFromJSON(board).then(({ data, fileHandle }) => {
+           clearAndLoad(data.elements, data.viewport, data.theme);
+           setAppState((currentAppState) => ({

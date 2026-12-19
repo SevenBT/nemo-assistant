@@ -57,6 +57,7 @@ def test_caption_clicks_work_inside_the_resize_border(qapp, qtbot, monkeypatch):
 
 
 def test_canvas_navigation_displays_the_embedded_library(qtbot, notes, tmp_path, monkeypatch):
+    import app.ui.canvas_library as canvas_library
     import app.ui.canvas_window as canvas_window
     from app.ui.main_window import MainWindow
     from qfluentwidgets import FluentWindow
@@ -76,9 +77,9 @@ def test_canvas_navigation_displays_the_embedded_library(qtbot, notes, tmp_path,
         closeEvent = FluentWindow.closeEvent
         resizeEvent = FluentWindow.resizeEvent
 
-    store = canvas_window.CanvasDocumentStore(tmp_path / "canvases")
+    store = canvas_library.CanvasDocumentStore(tmp_path / "canvases")
     document = store.create("Board")
-    monkeypatch.setattr(canvas_window, "CanvasDocumentStore", lambda: store)
+    monkeypatch.setattr(canvas_library, "CanvasDocumentStore", lambda: store)
     editor = Mock()
     monkeypatch.setattr(canvas_window, "CanvasWindow", editor)
     window = TestWindow()
@@ -108,11 +109,24 @@ def test_canvas_navigation_displays_the_embedded_library(qtbot, notes, tmp_path,
     assert window._title_bar._notes_search.isHidden()
     editor.assert_not_called()
 
+    created_from_chat = store.create(
+        "Generated from chat",
+        elements=[{
+            "id": "generated-node",
+            "type": "geometry",
+            "shape": "rectangle",
+            "points": [[0, 0], [100, 60]],
+        }],
+    )
     qtbot.mouseClick(nav.widget("chat"), Qt.MouseButton.LeftButton)
     assert window.stackedWidget.currentWidget().objectName() == "chatInterface"
     qtbot.mouseClick(nav.widget("canvas"), Qt.MouseButton.LeftButton)
     assert window._canvas_library is library
     assert library.isVisible()
+    assert any(
+        library._documents.item(row).data(Qt.ItemDataRole.UserRole) == created_from_chat.document_id
+        for row in range(library._documents.count())
+    )
 
 
 def test_invalid_active_view_index_is_ignored(qapp, qtbot):

@@ -3,7 +3,7 @@ from PyQt6.QtWidgets import QInputDialog, QMessageBox
 
 from app.i18n import t
 from app.storage.canvas_store import CanvasDocumentStore
-from app.ui.canvas_window import CanvasLibrary
+from app.ui.canvas_library import CanvasLibrary
 
 
 def test_canvas_library_filters_titles_and_updates_details(qtbot, tmp_path):

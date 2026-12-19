@@ -1,15 +1,20 @@
-from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
-from PyQt6.QtGui import QMouseEvent
-from PyQt6.QtWidgets import QPushButton
+import sys
+
+import pytest
+from PyQt6.QtCore import QEvent, QPointF, Qt
+from PyQt6.QtGui import QMouseEvent, QTextCursor
+from PyQt6.QtWidgets import QPushButton, QWidget
 
 from app.i18n import t
-from app.ui import canvas_ai_panel
+from app.ui import text_action_popup
 from app.ui.canvas_ai_panel import CanvasAIPanel
 from app.ui.canvas_window import CanvasWindow
+from app.ui.selection_controller import SelectionController
+from app.ui.text_actions import get_text_action
 
 
-def test_composer_overlays_full_canvas_and_hides_when_idle(
-    qapp, qtbot, tmp_path, isolate_canvas_editor_geometry, monkeypatch
+def test_splitter_docks_collapses_and_restores_sidebar(
+    qapp, qtbot, tmp_path, isolate_canvas_editor_geometry
 ):
     (tmp_path / "index.html").write_text("<!doctype html>", encoding="utf-8")
     window = CanvasWindow(dist_dir=tmp_path)
@@ -21,117 +26,126 @@ def test_composer_overlays_full_canvas_and_hides_when_idle(
     editor = window.centralWidget()
     panel = window._ai_panel
     view = window._view
-    renderer = view.focusProxy()
-    outside = QPoint(20, editor.height() - 12)
-    trigger = QPoint(editor.width() // 2, editor.height() - 12)
 
-    position = editor.mapToGlobal(outside)
-
-    class TestCursor:
-        @staticmethod
-        def pos():
-            return position
-
-    monkeypatch.setattr(canvas_ai_panel, "QCursor", TestCursor)
-
-    def move_to(widget, point):
-        nonlocal position
-        position = editor.mapToGlobal(point)
-        qapp.sendEvent(widget, QMouseEvent(
-            QEvent.Type.MouseMove, QPointF(widget.mapFromGlobal(position)), QPointF(position),
-            Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
-        ))
-
-    assert view.geometry() == editor.rect()
-    move_to(renderer, outside)
-    assert not panel.isVisible()
-    assert editor._marker.isVisible()
-    move_to(renderer, trigger)
-    qtbot.waitUntil(panel.isVisible)
-    assert not editor._marker.isVisible()
-    assert panel.width() == panel._card.width() == 500
-    assert abs(panel.geometry().center().x() - editor.rect().center().x()) <= 1
-    assert view.geometry() == editor.rect()
-    move_to(panel, panel.geometry().center())
-    qtbot.wait(200)
     assert panel.isVisible()
-    move_to(renderer, outside)
-    qtbot.waitUntil(panel.isHidden)
-    assert editor._marker.isVisible()
+    assert 310 <= panel.width() <= 330
+    assert panel.geometry().left() > view.geometry().right()
+    assert panel.height() == view.height()
+    assert panel._composer.geometry().bottom() > panel._history.geometry().bottom()
 
-    position = editor.mapToGlobal(trigger)
-    qapp.sendEvent(renderer, QMouseEvent(
-        QEvent.Type.MouseButtonPress, QPointF(renderer.mapFromGlobal(position)), QPointF(position),
-        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
-    ))
+    editor._splitter.moveSplitter(view.width() - 50, 1)
+    wider = panel.width()
+    assert wider >= 350
+    drawn_width = view.width()
+    panel._prompt.setPlainText("Draft")
+    panel._collapse.click()
     assert panel.isHidden()
+    assert editor._reopen.isVisible()
+    assert view.width() > drawn_width
 
-    editor._marker.click()
-    qtbot.waitUntil(panel.isVisible)
-    assert not editor._marker.isVisible()
+    editor._reopen.click()
+    assert panel.width() == wider
+    assert panel._prompt.toPlainText() == "Draft"
+    assert panel._prompt.hasFocus()
 
-    renderer.setFocus()
+    panel._collapse.click()
+    view.setFocus()
     qtbot.keyClick(
-        renderer, Qt.Key.Key_Space,
+        view, Qt.Key.Key_Space,
         modifier=Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
     )
     qtbot.waitUntil(panel._prompt.hasFocus)
-    qtbot.keyClicks(panel._prompt, "Draft")
-    qtbot.wait(200)
-    assert panel.isVisible()
-    renderer.setFocus()
-    panel.set_history_visible(True)
-    qtbot.wait(200)
-    assert panel.isVisible()
-    assert view.geometry() == editor.rect()
-
-    panel.set_running(True)
-    panel.set_history_visible(False)
-    qtbot.wait(200)
-    assert panel.isVisible()
-    panel.set_running(False)
-    panel.set_status("Try again")
-    qtbot.wait(200)
-    assert panel.isVisible()
-    panel.set_status("")
-    position = editor.mapToGlobal(outside)
-    qtbot.waitUntil(panel.isHidden)
+    assert panel.width() == wider
 
 
-def test_history_is_hidden_until_user_opens_it(qapp, qtbot):
+def test_history_is_visible_and_selectable_in_sidebar(qtbot):
     panel = CanvasAIPanel()
     qtbot.addWidget(panel)
     panel.show()
 
-    assert not panel._history.isVisible()
-    panel._history_toggle.click()
     assert panel._history.isVisible()
-
+    assert panel._history.isReadOnly()
     panel.append_message("user", "Create a mind map")
     panel.append_message("assistant", "What should the canvas contain?")
     assert "You: Create a mind map" in panel._history.toPlainText()
     assert "AI: What should the canvas contain?" in panel._history.toPlainText()
 
-    panel._history_toggle.click()
-    assert not panel._history.isVisible()
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows native window stacking")
+def test_selecting_history_keeps_editor_above_preview(
+    qapp, qtbot, tmp_path, isolate_canvas_editor_geometry, monkeypatch
+):
+    if qapp.platformName() != "windows":
+        pytest.skip("Requires the Windows Qt platform plugin")
+
+    import win32gui
+
+    monkeypatch.setattr(text_action_popup.GlobalClickWatcher, "install", lambda self: None)
+    monkeypatch.setattr(
+        text_action_popup,
+        "get_active_text_actions",
+        lambda *, pinned: (get_text_action("note"),) if pinned else (),
+    )
+    (tmp_path / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    preview = QWidget()
+    editor = CanvasWindow(dist_dir=tmp_path)
+    controller = SelectionController(preview, note_mgr=None)
+    for widget in (preview, editor):
+        qtbot.addWidget(widget)
+    # Create the popup's native window while both regular windows are hidden.
+    controller._popup.winId()
+    preview.resize(900, 600)
+    preview.show()
+    editor.setGeometry(preview.geometry())
+    editor.showNormal()
+    editor.raise_()
+    editor.activateWindow()
+    panel = editor._ai_panel
+    panel.append_message("assistant", "Drawnix history for this canvas")
+    qapp.processEvents()
+
+    editor_hwnd, preview_hwnd = int(editor.winId()), int(preview.winId())
+
+    def editor_above_preview():
+        windows = []
+        win32gui.EnumWindows(lambda hwnd, _: windows.append(hwnd), None)
+        return windows.index(editor_hwnd) < windows.index(preview_hwnd)
+
+    assert editor_above_preview()
+    history = panel._history
+    viewport = history.viewport()
+    cursor = history.textCursor()
+    cursor.setPosition(5)
+    start = history.cursorRect(cursor).center()
+    cursor.setPosition(12)
+    end = history.cursorRect(cursor).center()
+    qtbot.mousePress(viewport, Qt.MouseButton.LeftButton, pos=start)
+    qapp.sendEvent(viewport, QMouseEvent(
+        QEvent.Type.MouseMove, QPointF(end), QPointF(viewport.mapToGlobal(end)),
+        Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+    ))
+    qtbot.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=end)
+    selected = history.textCursor().selectedText()
+    assert selected.strip()
+
+    # Simulate the global selection monitor's callback on mouse release.
+    anchor = viewport.mapToGlobal(end)
+    scale = viewport.devicePixelRatioF()
+    controller.trigger_at(round(anchor.x() * scale), round(anchor.y() * scale), selected)
+    qapp.processEvents()
+    assert controller._popup.isVisible()
+    assert editor_above_preview()
+    assert history.textCursor().selectedText() == selected
+
+    with qtbot.waitSignal(controller._popup.destroyed):
+        controller.deleteLater()
 
 
-def test_card_is_centered_and_capped_as_panel_resizes(qapp, qtbot):
-    panel = CanvasAIPanel()
-    qtbot.addWidget(panel)
-    panel.show()
-    for width in (460, 800, 1200):
-        panel.resize(width, panel.sizeHint().height())
-        card = panel._card.geometry()
-        assert card.width() == min(width, 500)
-        assert abs(card.center().x() - panel.rect().center().x()) <= 1
-
-
-def test_composer_shows_only_conversation_and_send_buttons(qapp, qtbot):
+def test_composer_shows_only_collapse_and_send_buttons(qapp, qtbot):
     panel = CanvasAIPanel()
     qtbot.addWidget(panel)
     assert {button.objectName() for button in panel.findChildren(QPushButton)} == {
-        "canvasHistoryToggle", "canvasAISend",
+        "canvasAICollapse", "canvasAISend",
     }
 
 
@@ -162,7 +176,7 @@ def test_running_button_requests_cancel(qapp, qtbot):
     assert panel._prompt.isEnabled()
 
 
-def test_new_request_clears_previous_status_without_opening_history(qapp, qtbot):
+def test_request_status_is_separate_from_visible_conversation(qapp, qtbot):
     panel = CanvasAIPanel()
     qtbot.addWidget(panel)
     panel.show()
@@ -170,9 +184,10 @@ def test_new_request_clears_previous_status_without_opening_history(qapp, qtbot)
     panel.set_status(t("canvas.ai.gatewayUnavailable"))
 
     assert panel._status.isVisible()
-    assert not panel._history.isVisible()
+    assert panel._history.isVisible()
     panel.set_running(True)
-    assert not panel._status.isVisible()
+    assert panel._status.text() == t("canvas.ai.working")
+    assert not panel._history.toPlainText()
 
 
 def test_applying_changes_disables_the_cancel_button_until_completion(qapp, qtbot):
@@ -203,6 +218,39 @@ def test_streamed_assistant_message_can_be_finalized(qapp, qtbot):
     panel.append_message("assistant", "Final response")
 
     assert panel._history.toPlainText().strip() == "AI: Final response"
+
+
+def test_streamed_reply_preserves_earlier_selection_and_scroll(qtbot):
+    panel = CanvasAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(320, 420)
+    panel.show()
+    for index in range(40):
+        panel.append_message("assistant", f"Earlier reply {index}")
+
+    history = panel._history
+    scrollbar = history.verticalScrollBar()
+    assert scrollbar.maximum() > 0
+    assert scrollbar.value() == scrollbar.maximum()
+    selection = history.textCursor()
+    selection.setPosition(4)
+    selection.setPosition(17, QTextCursor.MoveMode.KeepAnchor)
+    history.setTextCursor(selection)
+    scrollbar.setValue(0)
+
+    panel.append_delta("A draft")
+    panel.append_delta(" response")
+    panel.append_message("assistant", "A draft response")
+
+    assert history.textCursor().selectedText() == selection.selectedText()
+    assert scrollbar.value() == 0
+    assert history.toPlainText().count("A draft response") == 1
+
+    selection.clearSelection()
+    history.setTextCursor(selection)
+    scrollbar.setValue(scrollbar.maximum())
+    panel.append_delta("Another reply")
+    assert scrollbar.value() == scrollbar.maximum()
 
 
 def test_rejected_stream_can_be_discarded_before_retry(qapp, qtbot):

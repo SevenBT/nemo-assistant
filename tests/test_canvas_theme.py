@@ -10,7 +10,8 @@ from app.config.config import cfg
 from app.storage.canvas_store import CanvasDocumentStore
 from app.ui import style
 from app.ui.canvas_ai_panel import CanvasAIPanel
-from app.ui.canvas_window import CanvasLibrary, CanvasWindow
+from app.ui.canvas_library import CanvasLibrary
+from app.ui.canvas_window import CanvasWindow
 
 
 def _assert_rendered_text(widget, theme, *, dark, accent=False):
@@ -43,6 +44,18 @@ def _assert_rendered_text(widget, theme, *, dark, accent=False):
         assert sum(count for value, count in pixels.items() if value < 100) > 10
 
 
+def _assert_rendered_icon(widget, theme, *, dark):
+    pixmap = widget.grab()
+    image = QImage(pixmap.size(), QImage.Format.Format_RGB32)
+    image.fill(QColor(theme["surface_solid"]))
+    with QPainter(image) as painter:
+        painter.drawImage(0, 0, pixmap.toImage())
+    pixels = [
+        image.pixelColor(x, y).lightness()
+        for x in range(image.width() // 5, image.width() * 4 // 5)
+        for y in range(image.height() // 5, image.height() * 4 // 5)
+    ]
+    assert any(value < 130 if not dark else value > 165 for value in pixels)
 def test_canvas_controls_follow_app_theme_with_dark_system_scheme(
     qapp, qtbot, tmp_path, isolate_canvas_editor_geometry,
 ):
@@ -77,23 +90,26 @@ def test_canvas_controls_follow_app_theme_with_dark_system_scheme(
             library._new_button,
             *file_buttons,
         ]
-        panel.set_status("The canvas changed while this AI request was pending.")
+        panel.set_status("Waiting for Canvas AI")
         panel._prompt.setPlainText("Create a mind map")
-        panel.set_history_visible(True)
         panel.append_message("assistant", "What should the canvas contain?")
         main.resize(770, 400)
         main.show()
         editor.show()
         library._splitter.setSizes([210, 560])
-        panel.resize(640, 220)
+        panel.resize(330, 420)
+        panel.show()
 
         for name, dark in (("almond", False), ("obsidian", True)):
             cfg.set(cfg.theme, name, save=False)
             main.setStyleSheet(style.apply_theme(name))
-            for widget in (main, library, editor, panel, panel._card):
+            for widget in (main, library, editor, panel):
                 widget.layout().activate()
-            for button in buttons:
-                _assert_rendered_text(button, style.get_theme(name), dark=dark)
+                for button in buttons:
+                    if button.property("canvasFileAction"):
+                        _assert_rendered_icon(button, style.get_theme(name), dark=dark)
+                    else:
+                        _assert_rendered_text(button, style.get_theme(name), dark=dark)
             for editor_widget in (panel._prompt, panel._history):
                 editor_widget.ensurePolished()
                 palette = editor_widget.palette()

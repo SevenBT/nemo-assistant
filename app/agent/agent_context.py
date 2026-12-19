@@ -79,6 +79,9 @@ class AgentContext:
     request_preparer: RequestPreparer = field(default_factory=IdentityRequestPreparer)
     """Per-run request view preparation; never replaces authoritative history."""
 
+    refresh_tool_definitions: bool = False
+    """Refresh scoped tools before each request and execute only advertised names."""
+
     # ── 便捷属性 ──
 
     @property

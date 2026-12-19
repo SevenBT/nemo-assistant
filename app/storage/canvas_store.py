@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
@@ -22,6 +23,8 @@ logger = logging.getLogger(__name__)
 CANVAS_SCHEMA_VERSION = 1
 DEFAULT_CANVAS_TITLE = "未命名画布"
 MAX_CANVAS_TITLE_LENGTH = 120
+MAX_THUMBNAIL_BYTES = 4 * 1024 * 1024
+_MAX_THUMBNAIL_EDGE = 900
 _CANVAS_ID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
@@ -46,13 +49,19 @@ class CanvasDocumentStore:
         self.directory = Path(data_dir) if data_dir is not None else DATA_DIR / "canvases"
         self._lock = threading.RLock()
 
-    def create(self, title: str = DEFAULT_CANVAS_TITLE) -> CanvasDocument:
+    def create(
+        self, title: str = DEFAULT_CANVAS_TITLE, *,
+        elements: list[dict[str, Any]] | None = None,
+        conversation: list[dict[str, Any]] | None = None,
+    ) -> CanvasDocument:
         now = _utc_now()
         document = CanvasDocument(
             document_id=str(uuid4()),
             title=_validate_title(title),
             created_at=now,
             updated_at=now,
+            elements=elements if elements is not None else [],
+            conversation=conversation if conversation is not None else [],
         )
         return self.save(document)
 
@@ -117,7 +126,47 @@ class CanvasDocumentStore:
                 path.unlink()
             except FileNotFoundError:
                 return False
+            self.discard_thumbnail(document_id)
         return True
+
+    def load_thumbnail(self, document_id: str) -> bytes | None:
+        path = self._path(document_id).with_suffix(".png")
+        try:
+            with path.open("rb") as thumbnail:
+                data = thumbnail.read(MAX_THUMBNAIL_BYTES + 1)
+        except OSError:
+            return None
+        return data if _valid_thumbnail(data) else None
+
+    def save_thumbnail(self, document_id: str, data: bytes) -> bool:
+        document = self._path(document_id)
+        if not _valid_thumbnail(data):
+            return False
+        temporary = None
+        with self._lock:
+            if not document.is_file():
+                return False
+            try:
+                with tempfile.NamedTemporaryFile(dir=self.directory, suffix=".tmp", delete=False) as out:
+                    temporary = Path(out.name)
+                    out.write(data)
+                os.replace(temporary, document.with_suffix(".png"))
+            except OSError:
+                logger.warning("Could not save canvas thumbnail %s", document_id, exc_info=True)
+                return False
+            finally:
+                if temporary is not None:
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        logger.debug("Could not remove canvas thumbnail temporary file", exc_info=True)
+        return True
+
+    def discard_thumbnail(self, document_id: str) -> None:
+        try:
+            self._path(document_id).with_suffix(".png").unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Could not discard canvas thumbnail %s", document_id, exc_info=True)
 
     def _path(self, document_id: str) -> Path:
         if not isinstance(document_id, str) or not _CANVAS_ID_PATTERN.fullmatch(document_id):
@@ -142,6 +191,28 @@ class CanvasDocumentStore:
             except (OSError, TypeError, ValueError) as exc:
                 logger.warning("Could not persist legacy canvas topic repair %s: %s", path.name, exc)
         return document
+
+
+def decode_canvas_thumbnail(value: str) -> bytes | None:
+    prefix = "data:image/png;base64,"
+    if not isinstance(value, str) or not value.startswith(prefix):
+        return None
+    encoded = value[len(prefix):]
+    if len(encoded) > (MAX_THUMBNAIL_BYTES + 2) // 3 * 4:
+        return None
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return None
+    return data if _valid_thumbnail(data) else None
+
+
+def _valid_thumbnail(data: bytes) -> bool:
+    if not 24 <= len(data) <= MAX_THUMBNAIL_BYTES or data[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR":
+        return False
+    width = int.from_bytes(data[16:20], "big")
+    height = int.from_bytes(data[20:24], "big")
+    return 0 < width <= _MAX_THUMBNAIL_EDGE and 0 < height <= _MAX_THUMBNAIL_EDGE
 
 
 def _document_from_dict(data: dict[str, Any]) -> CanvasDocument:

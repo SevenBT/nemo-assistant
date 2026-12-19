@@ -24,6 +24,19 @@ def test_create_save_load_and_list_documents(tmp_path):
     assert list(store.directory.glob("*.json")) == [store.directory / f"{document.document_id}.json"]
 
 
+def test_create_persists_initial_elements_and_conversation(tmp_path):
+    store = CanvasDocumentStore(tmp_path / "canvases")
+    elements = [{"id": "start", "type": "geometry", "text": "Start"}]
+    conversation = [{"role": "user", "content": "Draw a flowchart"}]
+
+    document = store.create("Chat-created diagram", elements=elements, conversation=conversation)
+    loaded = store.load(document.document_id)
+
+    assert loaded is not None
+    assert loaded.elements == elements
+    assert loaded.conversation == conversation
+
+
 def test_loads_legacy_document_without_theme(tmp_path):
     store = CanvasDocumentStore(tmp_path / "canvases")
     document = store.create("Legacy")

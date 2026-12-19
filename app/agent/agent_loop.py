@@ -51,6 +51,7 @@ class AgentLoop:
         self._started = False
         self._iteration_notified = True
         self._turn: TurnContext | None = None
+        self._advertised_tools: frozenset[str] | None = None
 
     @property
     def turn_count(self) -> int:
@@ -64,7 +65,7 @@ class AgentLoop:
             messages=copy.deepcopy(self._messages), tools=None, max_turns=self._max_turns,
         )
         try:
-            if not self._ctx.is_cancelled:
+            if not self._ctx.is_cancelled and not self._ctx.refresh_tool_definitions:
                 ctx.tools = copy.deepcopy(self._registry.definitions())
             while ctx.state is not TurnState.DONE:
                 if self._ctx.is_cancelled:
@@ -111,6 +112,8 @@ class AgentLoop:
 
     def _prepare_request(self, ctx: TurnContext, seq: int, wrap_up: bool):
         check_cancelled(self._ctx.cancel_token)
+        if not wrap_up and self._ctx.refresh_tool_definitions:
+            ctx.tools = copy.deepcopy(self._registry.definitions())
         messages = ctx.messages
         if self._initial_view is not None:
             messages = self._initial_view + ctx.messages[self._input_count:]
@@ -133,6 +136,10 @@ class AgentLoop:
         try:
             messages, tools = self._prepare_request(ctx, seq, wrap_up)
             check_cancelled(self._ctx.cancel_token)
+            if self._ctx.refresh_tool_definitions:
+                self._advertised_tools = frozenset(
+                    tool["function"]["name"] for tool in tools or [] if tool.get("type") == "function"
+                )
             stream = self._llm.chat_stream(
                 messages, tools, cancel_token=self._ctx.cancel_token,
                 trace_id=self._trace_id, seq=seq,
@@ -323,9 +330,9 @@ class AgentLoop:
         if self._ctx.is_cancelled:
             return None
         t0 = time.perf_counter()
-        result = self._registry.execute(
-            tool_name, copy.deepcopy(ai_args), self._tool_context(call_id),
-        )
+        result = self._execute_if_active(tc)
+        if result is None:
+            return None
         duration_ms = (time.perf_counter() - t0) * 1000
         self._emit_tool_done(call_id, tool_name, result)
         self._trace_tool_call(call_id, tool_name, ai_args, result, duration_ms)
@@ -522,6 +529,15 @@ class AgentLoop:
     def _execute_if_active(self, call: dict) -> dict | None:
         if self._ctx.is_cancelled:
             return None
+        if self._advertised_tools is not None and call["name"] not in self._advertised_tools:
+            return {
+                "status": "error",
+                "data": {
+                    "error_type": ToolFailureKind.PARAM_INVALID.value,
+                    "message": "This tool was not provided for this model request. Use the available tools or load the required capability first.",
+                    "retryable": False,
+                },
+            }
         return self._registry.execute(
             call["name"], copy.deepcopy(call["arguments"]), self._tool_context(call["id"]),
         )

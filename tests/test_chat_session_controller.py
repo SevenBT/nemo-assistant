@@ -83,6 +83,7 @@ class FakeSessionManager:
             title="old",
             messages=[],
             system_prompt="",
+            loaded_tool_ids=[],
         )
         self.saved = []
 
@@ -99,6 +100,12 @@ class FakeSessionManager:
 
     def save_session(self, sid):
         self.saved.append(sid)
+
+    def remember_loaded_tools(self, sid, tool_ids):
+        assert sid == self.session.id
+        for name in tool_ids:
+            if name not in self.session.loaded_tool_ids:
+                self.session.loaded_tool_ids.append(name)
 
     def create(self, title="", source=""):
         self.created = SimpleNamespace(id="reading1", title=title, source=source)

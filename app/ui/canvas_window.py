@@ -2,71 +2,51 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from copy import deepcopy
 import json
 import logging
 import os
-import re
 import sys
 from functools import partial
-from html import escape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import tempfile
 from threading import Thread
+from time import monotonic
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
-from PyQt6.QtCore import (
-    QByteArray, QDateTime, QEvent, QLocale, QObject, QPoint, QRect, QSignalBlocker,
-    QSize, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot,
-)
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QShortcut
+from PyQt6.QtCore import QByteArray, QEventLoop, QObject, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineCore import (
-    QWebEngineDownloadRequest,
-    QWebEngineUrlRequestInfo,
-    QWebEngineUrlRequestInterceptor,
+    QWebEngineDownloadRequest, QWebEnginePage, QWebEngineProfile,
+    QWebEngineUrlRequestInfo, QWebEngineUrlRequestInterceptor,
 )
-from PyQt6.QtWidgets import (
-    QApplication,
-    QFileDialog,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QListWidget,
-    QListWidgetItem,
-    QMainWindow,
-    QMenu,
-    QMessageBox,
-    QInputDialog,
-    QSizePolicy,
-    QSplitter,
-    QStyle,
-    QStyledItemDelegate,
-    QVBoxLayout,
-    QWidget,
-)
-from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from qfluentwidgets import (
-    FluentIcon, PrimaryPushButton, PushButton, SearchLineEdit, StrongBodyLabel, SubtitleLabel, ToolButton,
-)
+from PyQt6.QtWidgets import QApplication, QFileDialog, QLabel, QMainWindow, QMessageBox
+from qfluentwidgets import FluentIcon
 
-from app.canvas.ai_worker import CanvasAIWorker
+from app.agent.agent_context import AgentContext
+from app.agent.contracts import ToolFailureKind
+from app.canvas.agent_tools import (
+    MAX_PROMPT, CanvasCommand, CanvasToolRuntime, canvas_state, error_result,
+    model_request,
+)
 from app.config.config import cfg
 from app.config.runtime_paths import BUNDLE_DIR
+from app.desktop.agent_thread import AgentThread
 from app.i18n import current_language, t
+from app.runtime.cancellation import CancellationToken
 from app.storage.canvas_store import (
     CanvasDocument,
     CanvasDocumentStore,
+    decode_canvas_thumbnail,
     has_legacy_mind_topics,
     normalize_mind_topics,
 )
 from app.ui.canvas_ai_panel import CanvasEditorSurface
 from app.ui.canvas_title_bar import CanvasTitleBar, enable_windows_frame, handle_windows_frame_event
-from app.ui.style import get_current_theme, menu_stylesheet, theme_text_color
 
 DRAWNIX_DIST_ENV = "NEMO_DRAWNIX_DIST"
 DRAWNIX_FILE_TYPE = "drawnix"
@@ -75,30 +55,7 @@ MAX_DRAWNIX_FILE_BYTES = 32 * 1024 * 1024
 MAX_CANVAS_ELEMENTS = 10_000
 MAX_CANVAS_ELEMENT_DEPTH = 64
 _EMPTY_SNAPSHOT = {"elements": [], "viewport": None, "theme": None}
-_MAX_VISIBLE_AI_MESSAGE_CHARS = 240
 logger = logging.getLogger(__name__)
-
-
-def _compact_ai_message(content: str) -> str:
-    """Keep model summaries short enough for the visible conversation."""
-
-    text = " ".join(content.split())
-    if not text:
-        return text
-    sentence_count = 0
-    end = len(text)
-    for index, character in enumerate(text):
-        if character in "。！？!?":
-            sentence_count += 1
-        elif character == "." and (index + 1 == len(text) or text[index + 1].isspace()):
-            sentence_count += 1
-        if sentence_count == 2:
-            end = index + 1
-            break
-    text = text[:end].strip()
-    if len(text) > _MAX_VISIBLE_AI_MESSAGE_CHARS:
-        text = text[: _MAX_VISIBLE_AI_MESSAGE_CHARS - 3].rstrip() + "..."
-    return text
 
 
 class _BoundedHandler(SimpleHTTPRequestHandler):
@@ -107,6 +64,10 @@ class _BoundedHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, directory: str, **kwargs):
         self._root = Path(directory).resolve()
         super().__init__(*args, directory=str(self._root), **kwargs)
+
+    def log_message(self, format: str, *args) -> None:
+        # The Windows onefile build has no sys.stderr for the default handler.
+        logger.debug("Drawnix HTTP: " + format, *args)
 
     def translate_path(self, path: str) -> str:
         relative = unquote(urlsplit(path).path).lstrip("/")
@@ -258,91 +219,21 @@ def _write_text_atomically(path: Path, content: str) -> None:
         raise
 
 
-def _summarize_canvas_element(element: dict) -> dict:
-    summary = {
-        key: element[key]
-        for key in (
-            "id",
-            "type",
-            "shape",
-            "geometry",
-            "points",
-            "x",
-            "y",
-            "width",
-            "height",
-            "fill",
-            "strokeColor",
-            "strokeWidth",
-            "stroke",
-            "opacity",
-            "groupId",
-        )
-        if key in element
-    }
-    data = element.get("data")
-    topic = data.get("topic") if isinstance(data, dict) else None
-    text_value = topic if topic is not None else element.get("text", element.get("texts"))
-    text = _element_text(text_value)
-    if text:
-        summary["text"] = text
-    for key in ("source", "target"):
-        endpoint = element.get(key)
-        if isinstance(endpoint, dict):
-            summary[key] = {
-                name: endpoint[name]
-                for name in ("boundId", "connection", "marker")
-                if name in endpoint
-            }
-    children = element.get("children")
-    if isinstance(children, list):
-        summary["children"] = [
-            _summarize_canvas_element(child)
-            for child in children
-            if isinstance(child, dict)
-        ]
-    return summary
-
-
-def _element_text(value: object) -> str:
-    if isinstance(value, str):
-        return value
-    parts: list[str] = []
-    if isinstance(value, dict):
-        text = value.get("text")
-        if isinstance(text, str):
-            parts.append(text)
-        elif isinstance(text, (dict, list)):
-            parts.append(_element_text(text))
-        children = value.get("children")
-        if isinstance(children, list):
-            parts.extend(_element_text(child) for child in children)
-        texts = value.get("texts")
-        if isinstance(texts, list):
-            parts.extend(_element_text(child) for child in texts)
-    elif isinstance(value, list):
-        parts.extend(_element_text(child) for child in value)
-    return "".join(parts)
-
-
-def _selected_canvas_elements(elements: list[dict], selected_ids: set[str]) -> list[dict]:
-    result = []
-    for element in elements:
-        if element.get("id") in selected_ids:
-            result.append(element)
-        elif isinstance(element.get("children"), list):
-            result.extend(_selected_canvas_elements(element["children"], selected_ids))
-    return result
-
-
 class _CanvasDocumentBridge(QObject):
-    documentImported = pyqtSignal(str)
+    importRequested = pyqtSignal()
+    documentImported = pyqtSignal(str, str)
+    importCompleted = pyqtSignal(str)
     editorWindowResized = pyqtSignal()
     documentSaved = pyqtSignal()
     exportPngRequested = pyqtSignal()
+    thumbnailRequested = pyqtSignal(str, int)
+    thumbnailCompleted = pyqtSignal(str, int, str)
     errorRaised = pyqtSignal(str)
     selectionUpdated = pyqtSignal(list)
+    rendererChanged = pyqtSignal()
     aiOperationsRequested = pyqtSignal(str)
+    cancelAiOperationsRequested = pyqtSignal(str)
+    aiEditFinished = pyqtSignal(str)
     aiApplicationCompleted = pyqtSignal(dict)
 
     def __init__(self, document, store: CanvasDocumentStore, parent=None):
@@ -351,8 +242,16 @@ class _CanvasDocumentBridge(QObject):
         self._store = store
         self._pending_snapshot: dict | None = None
         self.element_revision = 0
+        self._revision_epoch = uuid4().hex
         self.renderer_element_revision: int | None = None
         self._conversation_dirty = False
+        self._pending_import_id: str | None = None
+        self._import_timer = QTimer(self)
+        self._import_timer.setSingleShot(True)
+        self._import_timer.setInterval(5000)
+        self._import_timer.timeout.connect(
+            lambda: self._complete_import(t("canvas.error.importFailed"))
+        )
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(400)
@@ -382,13 +281,19 @@ class _CanvasDocumentBridge(QObject):
             logger.warning("Rejected invalid Drawnix snapshot: %s", exc)
             self.errorRaised.emit(t("canvas.error.invalidSnapshot", error=exc))
             return
-        self.renderer_element_revision = renderer_revision
+        was_ready = self.renderer_element_revision is not None
+        if renderer_revision is not None:
+            if was_ready and renderer_revision < self.renderer_element_revision:
+                return
+            self.renderer_element_revision = renderer_revision
         if elements_changed:
             self.element_revision += 1
         if self._document is None:
             return
         self._pending_snapshot = snapshot
         self._save_timer.start()
+        if (not was_ready and renderer_revision is not None) or elements_changed:
+            self.rendererChanged.emit()
 
     @pyqtSlot(str)
     def selectionChanged(self, payload: str) -> None:
@@ -404,16 +309,36 @@ class _CanvasDocumentBridge(QObject):
             return
         self.selectionUpdated.emit(elements)
 
+    @pyqtSlot(str, int, str)
+    def thumbnailRendered(self, request_id: str, revision: int, png: str) -> None:
+        self.thumbnailCompleted.emit(request_id, revision, png)
+
     @pyqtSlot(str)
     def aiOperationsApplied(self, payload: str) -> None:
         try:
             result = json.loads(payload)
             if (
                 not isinstance(result, dict)
-                or set(result) - {"ok", "message", "requestId", "expectedElementRevision"}
+                or set(result) - {
+                    "ok", "message", "requestId", "expectedElementRevision", "elementRevision", "snapshot",
+                    "errorCode", "operationCount", "failedOperationIndex", "failedOperationType",
+                    "failedOperationId", "manualEditLocked",
+                }
                 or not isinstance(result.get("ok"), bool)
                 or not isinstance(result.get("message"), str)
+                or ("manualEditLocked" in result and not isinstance(result["manualEditLocked"], bool))
                 or ("requestId" in result and not isinstance(result["requestId"], str))
+                or ("operationCount" in result and (
+                    type(result["operationCount"]) is not int or result["operationCount"] < 0
+                ))
+                or ("failedOperationIndex" in result and (
+                    type(result["failedOperationIndex"]) is not int or result["failedOperationIndex"] < 0
+                ))
+                or ("failedOperationType" in result and not isinstance(result["failedOperationType"], str))
+                or ("failedOperationId" in result and (
+                    not isinstance(result["failedOperationId"], str)
+                    or len(result["failedOperationId"]) > 200
+                ))
                 or (
                     "expectedElementRevision" in result
                     and (type(result["expectedElementRevision"]) is not int or result["expectedElementRevision"] < 0)
@@ -426,24 +351,71 @@ class _CanvasDocumentBridge(QObject):
         self.aiApplicationCompleted.emit(result)
 
     def appendConversation(self, role: str, content: str) -> bool:
-        if self._document is None or role not in {"user", "assistant"}:
+        return self.extend_conversation([{"role": role, "content": content}])
+
+    def extend_conversation(self, messages: list[dict]) -> bool:
+        if self._document is None:
             return False
-        message = {"role": role, "content": content}
-        self._document.conversation.append(message)
+        self._document.conversation.extend(messages)
         self._conversation_dirty = True
         return self.flush()
 
+    @property
+    def revision(self) -> str:
+        return f"{self._revision_epoch}-{self.element_revision}"
+
+    def accept_ai_snapshot(self, result: dict) -> None:
+        revision = result.get("elementRevision")
+        if type(revision) is not int or revision < 0:
+            raise ValueError("Canvas operation did not return a valid revision")
+        snapshot = _validate_snapshot(result.get("snapshot"))
+        latest = self.renderer_element_revision
+        if latest is None or revision < latest:
+            raise ValueError("Canvas operation acknowledgement is stale")
+        if snapshot["elements"] != self.currentSnapshot()["elements"]:
+            self.element_revision += 1
+        self.renderer_element_revision = revision
+        self._pending_snapshot = snapshot
+        self._save_timer.start()
+
+    @pyqtSlot()
+    def requestImport(self) -> None:
+        self.importRequested.emit()
+
     def replaceDocument(self, snapshot: dict) -> None:
         snapshot = _validate_snapshot(snapshot)
-        self.invalidate_renderer()
-        if self._document is not None:
-            self._pending_snapshot = snapshot
-            self.flush()
-        self.documentImported.emit(json.dumps(snapshot, ensure_ascii=False))
+        payload = json.dumps(snapshot, ensure_ascii=False)
+        if self.import_pending:
+            return
+        if self.renderer_element_revision is None:
+            if self._document is not None:
+                self._pending_snapshot = snapshot
+                self.flush()
+            self.documentImported.emit(payload, "")
+            return
+        self._pending_import_id = uuid4().hex
+        self._import_timer.start()
+        self.documentImported.emit(payload, self._pending_import_id)
+
+    @property
+    def import_pending(self) -> bool:
+        return self._pending_import_id is not None
+
+    @pyqtSlot(str, bool)
+    def documentImportFinished(self, request_id: str, ok: bool) -> None:
+        if request_id == self._pending_import_id:
+            self._complete_import("" if ok else t("canvas.error.importFailed"))
+
+    def _complete_import(self, error: str) -> None:
+        self._pending_import_id = None
+        self._import_timer.stop()
+        self.importCompleted.emit(error)
 
     def invalidate_renderer(self) -> None:
         self.element_revision += 1
         self.renderer_element_revision = None
+        if self.import_pending:
+            self._complete_import(t("canvas.error.importFailed"))
 
     @pyqtSlot()
     def flush(self) -> bool:
@@ -495,9 +467,17 @@ class _LocalPage(QWebEnginePage):
             and url.port() == self._origin.port()
         )
 
+    def javaScriptConsoleMessage(self, level, message, line_number, source_id):
+        if message.startswith("[nemo-canvas]"):
+            logger.warning("Drawnix renderer diagnostic %s", message)
+        super().javaScriptConsoleMessage(level, message, line_number, source_id)
+
 
 class CanvasWindow(QMainWindow):
     """A resizable local Drawnix host with explicit WebEngine cleanup."""
+
+    _canvas_command_requested = pyqtSignal(object)
+    thumbnailSaved = pyqtSignal(str)
 
     def __init__(
         self,
@@ -524,24 +504,41 @@ class CanvasWindow(QMainWindow):
         self._request_interceptor: _CanvasRequestInterceptor | None = None
         self._channel: QWebChannel | None = None
         self._bridge: _CanvasDocumentBridge | None = None
+        self._thumbnail_request: tuple[str, int, tuple] | None = None
+        self._thumbnail_key: tuple | None = None
+        self._waiting_for_thumbnail = False
+        self._waiting_for_import = False
         self._page: QWebEnginePage | None = None
         self._view: QWebEngineView | None = None
         self._document = document
         self._store = store or CanvasDocumentStore()
         self._llm_gateway = llm_gateway
         self._selected_elements: list[dict] = []
-        self._ai_worker: CanvasAIWorker | None = None
-        self._ai_request_revision: int | None = None
+        self._ai_worker: AgentThread | None = None
         self._ai_request_cancelled = False
-        self._pending_ai_application: tuple[str, str, int | None] | None = None
+        self._manual_canvas_edit_locked = False
+        self._locked_canvas_transaction: str | None = None
+        self._pending_ai_application: tuple[CanvasCommand, int] | None = None
+        self._pending_layout = False
+        self._canvas_command_requested.connect(self._dispatch_canvas_command, Qt.ConnectionType.QueuedConnection)
+        self._command_timer = QTimer(self)
+        self._command_timer.setSingleShot(True)
+        self._command_timer.timeout.connect(self._canvas_command_timed_out)
         self.setWindowTitle(document.title if document else t("canvas.title"))
         self._title_bar = CanvasTitleBar(self, native_frame=sys.platform == "win32")
         self.setMenuWidget(self._title_bar)
         self._import_action = self._title_bar.add_file_action(
-            t("canvas.action.import"), self._import_drawnix
+            t("canvas.action.import"), self._import_drawnix, icon=FluentIcon.FOLDER
         )
-        self._title_bar.add_file_action(t("canvas.action.export"), self._export_drawnix)
-        self._title_bar.add_file_action(t("canvas.action.exportPng"), self._request_png_export)
+        self._title_bar.add_file_action(
+            t("canvas.action.export"), self._export_drawnix, icon=FluentIcon.SAVE_AS
+        )
+        self._title_bar.add_file_action(
+            t("canvas.action.exportPng"), self._request_png_export, icon=FluentIcon.IMAGE_EXPORT
+        )
+        self._layout_action = self._title_bar.add_file_action(
+            t("canvas.ai.layoutAction"), self._request_layout, icon=FluentIcon.LAYOUT
+        )
 
         if document is not None:
             try:
@@ -624,7 +621,11 @@ class CanvasWindow(QMainWindow):
         self._profile.setUrlRequestInterceptor(self._request_interceptor)
         self._page = _LocalPage(self._profile, origin_url, self)
         self._bridge = _CanvasDocumentBridge(self._document, self._store, self)
+        self._bridge.importRequested.connect(self._import_drawnix, Qt.ConnectionType.QueuedConnection)
+        self._bridge.importCompleted.connect(self._import_completed)
         self._bridge.errorRaised.connect(self._show_bridge_error)
+        self._bridge.documentSaved.connect(self._refresh_thumbnail)
+        self._bridge.thumbnailCompleted.connect(self._save_thumbnail)
         self._channel = QWebChannel(self._page)
         self._channel.registerObject("nativeCanvas", self._bridge)
         self._page.setWebChannel(self._channel)
@@ -640,20 +641,23 @@ class CanvasWindow(QMainWindow):
         self._ai_panel.cancelRequested.connect(self._cancel_ai_request)
         self._bridge.selectionUpdated.connect(self._selection_updated)
         self._bridge.aiApplicationCompleted.connect(self._ai_application_completed)
+        self._bridge.rendererChanged.connect(self._update_tool_actions)
         for action in self._title_bar.file_actions:
             action.setEnabled(True)
+        self._update_tool_actions()
         self._view.load(QUrl(f"{origin}/index.html?lang={current_language()}"))
         if self._document is not None:
             for message in self._document.conversation:
                 role = message.get("role")
                 content = message.get("content")
-                if role in {"user", "assistant"} and isinstance(content, str):
-                    if role == "assistant":
-                        content = _compact_ai_message(content)
+                if (
+                    role in {"user", "assistant"} and isinstance(content, str)
+                    and not message.get("tool_calls")
+                ):
                     self._ai_panel.append_message(role, content)
 
     def _import_drawnix(self) -> None:
-        if self._applying_ai_operations:
+        if not self._can_import():
             return
         filename, _ = QFileDialog.getOpenFileName(
             self,
@@ -661,7 +665,7 @@ class CanvasWindow(QMainWindow):
             "",
             t("canvas.filter.drawnix"),
         )
-        if not filename:
+        if not filename or not self._can_import():
             return
         try:
             snapshot = _read_drawnix_file(Path(filename))
@@ -669,8 +673,20 @@ class CanvasWindow(QMainWindow):
                 self._reset_ai_selection()
                 self._invalidate_pending_request()
                 self._bridge.replaceDocument(snapshot)
+                self._update_tool_actions()
         except (OSError, UnicodeError, ValueError, json.JSONDecodeError, MemoryError, RecursionError) as exc:
             QMessageBox.warning(self, t("canvas.error.importTitle"), str(exc))
+
+    def _can_import(self) -> bool:
+        return (
+            self._renderer_ready and not self._bridge.import_pending
+            and not self._applying_ai_operations and not self._manual_canvas_edit_locked
+        )
+
+    def _import_completed(self, error: str) -> None:
+        self._update_tool_actions()
+        if error:
+            self._ai_panel.set_status(error)
 
     def _export_drawnix(self) -> None:
         if self._bridge is None:
@@ -697,17 +713,25 @@ class CanvasWindow(QMainWindow):
         if self._bridge is not None:
             self._bridge.exportPngRequested.emit()
 
-    def _append_ai_message(self, role: str, content: str) -> bool:
-        if role == "assistant":
-            content = _compact_ai_message(content)
-        self._ai_panel.append_message(role, content)
-        if self._bridge is None or self._document is None:
-            return True
-        return self._bridge.appendConversation(role, content)
-
     @property
     def _applying_ai_operations(self) -> bool:
         return self._pending_ai_application is not None
+
+    @property
+    def _renderer_ready(self) -> bool:
+        return self._bridge is not None and self._bridge.renderer_element_revision is not None
+
+    def _update_tool_actions(self) -> None:
+        importing = self._bridge is not None and self._bridge.import_pending
+        self._import_action.setEnabled(
+            not importing and not self._applying_ai_operations and not self._manual_canvas_edit_locked
+        )
+        self._title_bar.file_actions[1].setEnabled(not self._applying_ai_operations)
+        self._title_bar.file_actions[2].setEnabled(not self._applying_ai_operations)
+        self._layout_action.setEnabled(
+            self._renderer_ready and not importing and not self._applying_ai_operations and self._ai_worker is None
+            and bool(self._bridge.currentSnapshot()["elements"])
+        )
 
     def _reset_ai_selection(self) -> None:
         self._selected_elements = []
@@ -717,129 +741,307 @@ class CanvasWindow(QMainWindow):
             self._bridge.invalidate_renderer()
         self._reset_ai_selection()
         self._invalidate_pending_request()
-        if self._pending_ai_application is not None:
-            self._pending_ai_application = None
-            self._import_action.setEnabled(True)
-            self._ai_panel.set_running(False)
-            self._report_ai_failure(t("canvas.ai.canvasChanged"))
+        self._update_tool_actions()
 
     def _invalidate_pending_request(self) -> None:
-        if self._ai_worker is not None and self._ai_request_revision is not None:
-            self._ai_request_cancelled = True
-            self._ai_worker.cancel()
-            self._ai_request_revision = None
+        if self._ai_worker is not None or self._pending_ai_application is not None:
+            self._cancel_ai_request()
+            if self._pending_ai_application is not None:
+                self._settle_canvas_command(error_result(t("canvas.ai.canvasChanged"), code="stale_revision"))
             self._report_ai_failure(t("canvas.ai.canvasChanged"))
 
     def _selection_updated(self, elements: list) -> None:
         self._selected_elements = elements
 
+    def _current_ai_state(self, **filters) -> dict:
+        return canvas_state(
+            self._document.document_id, self._bridge.revision,
+            self._bridge.currentSnapshot()["elements"], self._selected_elements, **filters,
+        )
+
     def _submit_canvas_prompt(self, prompt: str) -> None:
+        if self._bridge is not None and self._bridge.import_pending:
+            return
         if self._ai_worker is not None or self._applying_ai_operations:
             return
-        self._ai_panel.set_status("")
-        previous_conversation = (
-            list(self._document.conversation) if self._document is not None else []
-        )
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT:
+            self._report_ai_failure(t("canvas.ai.promptLength", maximum=MAX_PROMPT))
+            return
         if self._llm_gateway is None:
             self._report_ai_failure(t("canvas.ai.gatewayUnavailable"))
             return
-        try:
-            elements = self._bridge.currentSnapshot()["elements"] if self._bridge is not None else []
-            selected_ids = {element["id"] for element in self._selected_elements}
-            if selected_ids:
-                elements = _selected_canvas_elements(elements, selected_ids)
-            context = {
-                "selected": bool(selected_ids),
-                "elements": [_summarize_canvas_element(element) for element in elements],
-            }
-            worker = CanvasAIWorker(
-                self._llm_gateway,
-                previous_conversation,
-                prompt,
-                context,
-                parent=self,
-            )
-        except (TypeError, ValueError, RecursionError) as exc:
-            self._handle_ai_failure(str(exc))
+        if not self._renderer_ready or self._document is None:
+            self._report_ai_failure(t("canvas.ai.notReady"))
             return
-        if not self._append_ai_message("user", prompt):
-            worker.deleteLater()
+        self._start_canvas_agent(prompt.strip(), uuid4().hex)
+
+    def _start_canvas_agent(self, prompt: str, transaction_id: str, *, layout_only: bool = False) -> None:
+        state = self._current_ai_state()
+        if layout_only:
+            state["mode"] = "whole_canvas_layout_refinement"
+        messages, user_message = model_request(self._document.conversation, prompt, state)
+        if not self._bridge.extend_conversation([user_message]):
             return
-        self._ai_panel.clear_prompt()
-        self._ai_request_revision = self._bridge.element_revision if self._bridge is not None else None
-        self._ai_request_cancelled = False
+        self._ai_panel.append_message("user", prompt)
+        if not layout_only:
+            self._ai_panel.clear_prompt()
+        runtime = CanvasToolRuntime(self._canvas_command_requested.emit, transaction_id, layout_only=layout_only)
+        worker = AgentThread(
+            context=AgentContext(llm_gateway=self._llm_gateway, registry=runtime, refresh_tool_definitions=True),
+            api_messages=messages, session_id=self._document.document_id, parent=self,
+        )
         self._ai_worker = worker
+        self._ai_request_cancelled = False
         self._ai_panel.set_running(True)
-        worker.completed.connect(self._handle_ai_response)
-        worker.failed.connect(self._handle_ai_failure)
-        worker.finished.connect(lambda current=worker: self._ai_worker_finished(current))
+        self._update_tool_actions()
+        worker.text_chunk.connect(self._ai_panel.append_delta)
+        worker.new_turn.connect(self._canvas_model_turn_started)
+        worker.tool_event.connect(self._canvas_tool_status)
+        worker.done.connect(partial(self._complete_canvas_agent, len(messages), runtime))
+        worker.finished.connect(partial(self._ai_worker_finished, worker))
         worker.start()
 
-    def _handle_ai_response(self, response: dict) -> None:
-        if self._ai_request_cancelled:
-            return
-        if self._bridge is None or self._ai_request_revision != self._bridge.element_revision:
-            self._report_ai_failure(t("canvas.ai.canvasChanged"))
-            return
-        message = _compact_ai_message(response["message"])
-        if response["kind"] == "clarification":
-            self._append_ai_message("assistant", message)
-            self._ai_panel.set_status(message)
-            return
-        operations = response["operations"]
-        if not operations:
-            self._append_ai_message("assistant", message)
-            return
-        request_id = uuid4().hex
-        expected_revision = self._bridge.renderer_element_revision
-        self._pending_ai_application = (request_id, message, expected_revision)
-        self._import_action.setEnabled(False)
-        self._ai_panel.set_applying()
-        payload = {"requestId": request_id, "operations": operations}
-        if expected_revision is not None:
-            payload["expectedElementRevision"] = expected_revision
-        self._bridge.aiOperationsRequested.emit(json.dumps(payload, ensure_ascii=False))
+    def _canvas_model_turn_started(self, _turn: int) -> None:
+        self._ai_panel.discard_streamed_response()
+        self._ai_panel.set_status(t(
+            "canvas.ai.manualEditsPaused" if self._manual_canvas_edit_locked else "canvas.ai.working"
+        ))
 
-    def _handle_ai_failure(self, error: str) -> None:
-        if not self._ai_request_cancelled:
-            logger.warning("Canvas AI request failed: %s", error)
-            message = error if error.startswith("Canvas AI prompt ") else t("canvas.ai.requestFailed")
-            self._report_ai_failure(_compact_ai_message(message))
+    def _canvas_tool_status(self, _call_id: str, phase: str, payload: dict) -> None:
+        if phase == "start" and payload.get("name") == "get_canvas_state":
+            self._ai_panel.set_status(t("canvas.ai.reading"))
+
+    def _complete_canvas_agent(self, input_count: int, runtime: CanvasToolRuntime, result: dict) -> None:
+        if self._bridge is None:
+            return
+        messages = result.get("messages", [])[input_count:]
+        if messages:
+            self._bridge.extend_conversation(messages)
+        if self._ai_request_cancelled or result.get("status") == "cancelled":
+            self._ai_panel.discard_streamed_response()
+            self._ai_panel.set_status(t(
+                "canvas.ai.refinementCancelled" if runtime.refining and not runtime.refinement_applied
+                else "canvas.ai.cancelledStatus"
+            ))
+            return
+        write_failed = self._last_canvas_write_failed(messages)
+        self._ai_panel.set_status("")
+        if result.get("ok"):
+            answer = result.get("answer") or ""
+            if answer.strip():
+                self._ai_panel.append_message("assistant", answer)
+            else:
+                self._ai_panel.discard_streamed_response()
+            if runtime.refining and not runtime.refinement_applied and (
+                write_failed or not runtime.refinement_requested
+            ):
+                self._ai_panel.set_status(t("canvas.ai.refinementFailed"))
+            elif write_failed:
+                self._ai_panel.set_status(t("canvas.ai.applyFailed"))
+            return
+        logger.warning("Canvas AgentLoop did not complete: %s", result.get("error"))
+        if runtime.refining and not runtime.refinement_applied:
+            failure_key = "canvas.ai.refinementFailed"
+        elif write_failed:
+            failure_key = "canvas.ai.applyFailed"
+        else:
+            failure_key = "canvas.ai.requestFailed"
+        self._report_ai_failure(t(failure_key))
+
+    @staticmethod
+    def _last_canvas_write_failed(messages: list[dict]) -> bool:
+        writes = {
+            call["id"]
+            for message in messages if message.get("role") == "assistant"
+            for call in message.get("tool_calls", [])
+            if call.get("function", {}).get("name") in {"create_diagram", "edit_canvas"}
+        }
+        for message in reversed(messages):
+            if message.get("role") == "tool" and message.get("tool_call_id") in writes:
+                try:
+                    return json.loads(message["content"]).get("status") == "error"
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    return False
+        return False
 
     def _report_ai_failure(self, message: str) -> None:
-        self._append_ai_message("assistant", message)
-        self._ai_panel.set_status(message)
+        self._ai_panel.discard_streamed_response()
+        self._ai_panel.set_status("")
+        if self._bridge is not None:
+            self._bridge.appendConversation("assistant", message)
+        self._ai_panel.append_message("assistant", message)
 
-    def _ai_worker_finished(self, worker: CanvasAIWorker) -> None:
+    def _ai_worker_finished(self, worker: AgentThread) -> None:
         if self._ai_worker is worker:
             self._ai_worker = None
-            self._ai_request_revision = None
             self._ai_request_cancelled = False
         worker.deleteLater()
         if not self._applying_ai_operations:
+            self._unlock_canvas_edit()
             self._ai_panel.set_running(False)
+        self._update_tool_actions()
+
+    def _unlock_canvas_edit(self) -> None:
+        if self._locked_canvas_transaction is not None:
+            if self._bridge is not None:
+                self._bridge.aiEditFinished.emit(self._locked_canvas_transaction)
+            self._locked_canvas_transaction = None
+        self._manual_canvas_edit_locked = False
 
     def _cancel_ai_request(self) -> None:
-        if self._ai_worker is not None and not self._applying_ai_operations:
+        if self._ai_worker is not None:
             self._ai_request_cancelled = True
             self._ai_worker.cancel()
+        if self._pending_ai_application is not None:
+            command, _ = self._pending_ai_application
+            command.cancel_token.cancel()
+            self._bridge.cancelAiOperationsRequested.emit(command.request_id)
+
+    @pyqtSlot(object)
+    def _dispatch_canvas_command(self, command: CanvasCommand) -> None:
+        operations = command.arguments.get("operations", [])
+        operation_types = [
+            operation.get("type") for operation in operations
+            if isinstance(operation, dict) and isinstance(operation.get("type"), str)
+        ]
+        logger.info(
+            "Canvas UI dispatch trace_id=%s tool_call_id=%s tool=%s request_id=%s "
+            "transaction_id=%s base_revision=%s operation_count=%d operation_types=%s renderer_revision=%s",
+            command.trace_id, command.tool_call_id, command.name, command.request_id,
+            command.transaction_id, command.arguments.get("base_revision"), len(operation_types),
+            operation_types,
+            self._bridge.renderer_element_revision if self._bridge is not None else None,
+        )
+        if command.cancel_token.is_cancelled() or monotonic() >= command.deadline:
+            command.finish(error_result("Canvas request expired or was cancelled.", ToolFailureKind.TIMEOUT))
+            return
+        if not self._renderer_ready or self._document is None:
+            command.finish(error_result("The canvas is loading."))
+            return
+        if command.name == "get_canvas_state":
+            try:
+                state = self._current_ai_state(**command.arguments)
+            except ValueError as exc:
+                command.finish(error_result(str(exc), ToolFailureKind.PARAM_INVALID, code="stale_revision"))
+            else:
+                command.finish({"status": "success", "data": {"canvas": state}})
+            return
+        if self._applying_ai_operations:
+            command.finish(error_result("Another canvas write is still being applied."))
+            return
+        bridge = self._bridge
+        if command.arguments["base_revision"] != bridge.revision:
+            command.finish(self._stale_canvas_result())
+            return
+        operations = command.arguments.get("operations")
+        if command.name == "create_diagram":
+            definition = command.arguments["definition"]
+            if command.arguments["format"] == "markdown":
+                operations = [{"type": "create_mindmap", "markdown": definition}]
+            else:
+                operations = [{"type": "create_flowchart", "mermaid": definition}]
+        expected_revision = bridge.renderer_element_revision
+        self._pending_ai_application = (command, expected_revision)
+        self._locked_canvas_transaction = command.transaction_id
+        self._ai_panel.set_applying()
+        self._update_tool_actions()
+        self._command_timer.start(max(1, int((command.deadline - monotonic()) * 1000)))
+        bridge.aiOperationsRequested.emit(json.dumps({
+            "requestId": command.request_id,
+            "transactionId": command.transaction_id,
+            "expectedElementRevision": expected_revision,
+            "lockManualEdits": True,
+            "operations": operations,
+        }, ensure_ascii=False))
+
+    def _stale_canvas_result(self) -> dict:
+        return error_result(
+            "The canvas changed. Review the latest state before retrying.",
+            ToolFailureKind.PARAM_INVALID, code="stale_revision", canvas=self._current_ai_state(),
+        )
+
+    def _canvas_command_timed_out(self) -> None:
+        if self._pending_ai_application is None:
+            return
+        command, _ = self._pending_ai_application
+        self._bridge.cancelAiOperationsRequested.emit(command.request_id)
+        self._settle_canvas_command(error_result("Canvas operation timed out.", ToolFailureKind.TIMEOUT))
 
     def _ai_application_completed(self, result: dict) -> None:
         if self._pending_ai_application is None:
             return
-        request_id, message, expected_revision = self._pending_ai_application
-        if result.get("requestId") != request_id:
+        command, expected_revision = self._pending_ai_application
+        if result.get("requestId") != command.request_id or result.get("expectedElementRevision") != expected_revision:
             return
-        if expected_revision is not None and result.get("expectedElementRevision") != expected_revision:
-            return
-        self._pending_ai_application = None
-        self._import_action.setEnabled(True)
-        self._ai_panel.set_running(False)
         if result["ok"]:
-            self._append_ai_message("assistant", message)
+            if result.get("manualEditLocked"):
+                self._manual_canvas_edit_locked = True
+            try:
+                self._bridge.accept_ai_snapshot(result)
+            except ValueError as exc:
+                self._settle_canvas_command(error_result(str(exc)))
+                return
+            payload = {"status": "success", "data": {"canvas": self._current_ai_state()}}
+            logger.info(
+                "Canvas UI applied trace_id=%s tool_call_id=%s tool=%s request_id=%s "
+                "transaction_id=%s renderer_revision=%s",
+                command.trace_id, command.tool_call_id, command.name, command.request_id,
+                command.transaction_id, result.get("elementRevision"),
+            )
+            self._settle_canvas_command(payload)
+        elif result.get("errorCode") == "stale_revision":
+            self._settle_canvas_command(self._stale_canvas_result())
         else:
-            logger.warning("Canvas AI changes could not be applied: %s", result["message"])
-            self._report_ai_failure(t("canvas.ai.applyFailed"))
+            logger.warning(
+                "Canvas UI apply failed trace_id=%s tool_call_id=%s tool=%s request_id=%s "
+                "transaction_id=%s expected_revision=%s current_revision=%s operation_count=%s "
+                "failed_operation_index=%s failed_operation_type=%s failed_operation_id=%r error_code=%s",
+                command.trace_id, command.tool_call_id, command.name, command.request_id,
+                command.transaction_id, command.arguments.get("base_revision"), self._bridge.revision,
+                result.get("operationCount"), result.get("failedOperationIndex"),
+                result.get("failedOperationType"), result.get("failedOperationId"), result.get("errorCode"),
+            )
+            self._settle_canvas_command(error_result(
+                result["message"][:1000], ToolFailureKind.PARAM_INVALID, code=result.get("errorCode", "invalid_operation"),
+                operation_count=result.get("operationCount"),
+                failed_operation_index=result.get("failedOperationIndex"),
+                failed_operation_type=result.get("failedOperationType"),
+                failed_operation_id=result.get("failedOperationId"),
+            ))
+
+    def _settle_canvas_command(self, result: dict) -> None:
+        command, _ = self._pending_ai_application
+        self._pending_ai_application = None
+        self._command_timer.stop()
+        command.finish(result)
+        self._ai_panel.set_running(self._ai_worker is not None)
+        if self._manual_canvas_edit_locked and self._ai_worker is not None:
+            self._ai_panel.set_status(t("canvas.ai.manualEditsPaused"))
+        self._update_tool_actions()
+        if self._pending_layout:
+            self._pending_layout = False
+            if result["status"] != "success":
+                if not command.cancel_token.is_cancelled():
+                    self._report_ai_failure(t("canvas.ai.layoutFailed"))
+            elif self._llm_gateway is not None and not command.cancel_token.is_cancelled():
+                self._start_canvas_agent(
+                    t("canvas.ai.layoutPrompt"), command.transaction_id, layout_only=True,
+                )
+            else:
+                self._ai_panel.set_status(t("canvas.ai.layoutCompleted"))
+        if self._ai_worker is None:
+            self._unlock_canvas_edit()
+            self._update_tool_actions()
+
+    def _request_layout(self) -> None:
+        if not self._layout_action.isEnabled():
+            return
+        self._pending_layout = True
+        self._dispatch_canvas_command(CanvasCommand(
+            "layout",
+            {"base_revision": self._bridge.revision, "operations": [{"type": "layout", "direction": "RIGHT"}]},
+            uuid4().hex, CancellationToken(),
+        ))
 
     def _handle_download(self, download: QWebEngineDownloadRequest) -> None:
         suggested_name = Path(download.suggestedFileName()).name
@@ -867,8 +1069,73 @@ class CanvasWindow(QMainWindow):
     def _show_bridge_error(self, message: str) -> None:
         QMessageBox.warning(self, t("canvas.title"), message)
 
+    def _refresh_thumbnail(self) -> None:
+        if not self._renderer_ready or self._document is None:
+            return
+        key = (self._bridge.revision, self._document.theme)
+        if key == self._thumbnail_key or (self._thumbnail_request and key == self._thumbnail_request[2]):
+            return
+        if not self._document.elements:
+            self._thumbnail_request = None
+            self._thumbnail_key = key
+            self._store.discard_thumbnail(self._document.document_id)
+            self.thumbnailSaved.emit(self._document.document_id)
+            return
+        request_id = uuid4().hex
+        revision = self._bridge.renderer_element_revision
+        self._thumbnail_request = (request_id, revision, key)
+        self._bridge.thumbnailRequested.emit(request_id, revision)
+
+    def _save_thumbnail(self, request_id: str, revision: int, data: str) -> None:
+        pending = self._thumbnail_request
+        if pending is None or pending[:2] != (request_id, revision):
+            return
+        self._thumbnail_request = None
+        if (
+            self._document is None or self._bridge is None
+            or self._bridge.renderer_element_revision != revision
+            or pending[2] != (self._bridge.revision, self._bridge.currentSnapshot()["theme"])
+        ):
+            return
+        png = decode_canvas_thumbnail(data)
+        if png is not None and self._store.save_thumbnail(self._document.document_id, png):
+            self._thumbnail_key = pending[2]
+            self.thumbnailSaved.emit(self._document.document_id)
+
+    def _finish_thumbnail_before_close(self) -> None:
+        if self._thumbnail_request is None:
+            return
+        self._waiting_for_thumbnail = True
+        loop = QEventLoop(self)
+        timer = QTimer(loop)
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        self._bridge.thumbnailCompleted.connect(loop.quit)
+        timer.start(1200)
+        try:
+            loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        finally:
+            self._bridge.thumbnailCompleted.disconnect(loop.quit)
+            timer.stop()
+            loop.deleteLater()
+            self._waiting_for_thumbnail = False
+
     def closeEvent(self, event) -> None:
+        if self._waiting_for_thumbnail or self._waiting_for_import:
+            event.ignore()
+            return
+        if self._bridge is not None and self._bridge.import_pending:
+            self._waiting_for_import = True
+            loop = QEventLoop(self)
+            self._bridge.importCompleted.connect(loop.quit)
+            try:
+                loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            finally:
+                self._bridge.importCompleted.disconnect(loop.quit)
+                loop.deleteLater()
+                self._waiting_for_import = False
         if self._applying_ai_operations:
+            self._cancel_ai_request()
             event.ignore()
             return
         if self._ai_worker is not None:
@@ -879,6 +1146,7 @@ class CanvasWindow(QMainWindow):
         if self._bridge is not None and not self._bridge.flush():
             event.ignore()
             return
+        self._finish_thumbnail_before_close()
         if self.isVisible():
             self._persist_geometry()
         self._shutdown_web_host()
@@ -913,483 +1181,3 @@ class CanvasWindow(QMainWindow):
         if self._server_thread is not None:
             self._server_thread.join(timeout=2)
         self._server_thread = None
-
-
-_CANVAS_TITLE_ROLE = Qt.ItemDataRole.UserRole + 1
-_CANVAS_DATE_ROLE = Qt.ItemDataRole.UserRole + 2
-
-
-class _CanvasListDelegate(QStyledItemDelegate):
-    """Paint the title and modification date as independently elided lines."""
-
-    def __init__(self, parent: QListWidget):
-        super().__init__(parent)
-        self.update_theme(get_current_theme())
-
-    def update_theme(self, theme: dict) -> None:
-        self._surface = QColor(theme["surface_raised"])
-        self._border = QColor(theme["border_solid"])
-        self._accent = QColor(theme["accent"])
-        self._hover = QColor(theme["text"])
-        self._hover.setAlpha(15)
-        self._colors = {}
-        for selected, background in ((False, "bg_solid"), (True, "surface_raised")):
-            color = QColor(theme_text_color("text", theme, background=theme[background]))
-            secondary = QColor(theme_text_color("text_secondary", theme, background=theme[background]))
-            self._colors[selected] = color, secondary, FluentIcon.DOCUMENT.icon(color=color)
-
-    def sizeHint(self, option, index):
-        return QSize(0, option.fontMetrics.height() * 2 + 17)
-
-    def paint(self, painter, option, index):
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        row = option.rect.adjusted(0, 2, -1, -2)
-        painter.save()
-        painter.setRenderHint(painter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        if selected:
-            painter.setBrush(self._surface)
-            painter.setPen(self._border)
-            painter.drawRoundedRect(row, 6, 6)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(self._accent)
-            painter.drawRoundedRect(QRect(row.x() + 1, row.y() + 8, 3, row.height() - 16), 1, 1)
-        elif hovered:
-            painter.setBrush(self._hover)
-            painter.drawRoundedRect(row, 6, 6)
-        else:
-            painter.setPen(self._border)
-            painter.drawLine(row.bottomLeft() + QPoint(7, 0), row.bottomRight() - QPoint(7, 0))
-
-        left = row.left() + 10
-        color, secondary, icon = self._colors[selected]
-        if row.width() >= 170:
-            icon.paint(painter, QRect(left, row.center().y() - 8, 16, 16))
-            left += 25
-
-        width = max(0, row.right() - left - 8)
-        title_font = QFont(option.font)
-        if selected:
-            title_font.setWeight(QFont.Weight.DemiBold)
-        date_font = QFont(option.font)
-        if date_font.pointSizeF() > 0:
-            date_font.setPointSizeF(max(8, date_font.pointSizeF() - 1))
-        else:
-            date_font.setPixelSize(max(10, date_font.pixelSize() - 2))
-
-        title_metrics = QFontMetrics(title_font)
-        date_metrics = QFontMetrics(date_font)
-        title_top = row.center().y() - (title_metrics.height() + date_metrics.height() + 2) // 2
-        painter.setPen(color)
-        painter.setFont(title_font)
-        painter.drawText(
-            QRect(left, title_top, width, title_metrics.height()),
-            Qt.AlignmentFlag.AlignVCenter,
-            title_metrics.elidedText(index.data(_CANVAS_TITLE_ROLE), Qt.TextElideMode.ElideRight, width),
-        )
-        painter.setPen(secondary)
-        painter.setFont(date_font)
-        painter.drawText(
-            QRect(left, title_top + title_metrics.height() + 2, width, date_metrics.height()),
-            Qt.AlignmentFlag.AlignVCenter,
-            date_metrics.elidedText(index.data(_CANVAS_DATE_ROLE), Qt.TextElideMode.ElideRight, width),
-        )
-        painter.restore()
-
-
-class CanvasLibrary(QWidget):
-    """Browse saved canvases and open them in independent editor windows."""
-
-    def __init__(
-        self,
-        store: CanvasDocumentStore | None = None,
-        dist_dir: Path | str | None = None,
-        llm_gateway=None,
-        parent=None,
-    ):
-        super().__init__(parent)
-        from app.ui.canvas_preview import CanvasPreview
-
-        self._store = store or CanvasDocumentStore()
-        self._dist_dir = dist_dir
-        self._llm_gateway = llm_gateway
-        self._editors: dict[str, CanvasWindow] = {}
-        self._records: dict[str, CanvasDocument] = {}
-        self._preview_document: CanvasDocument | None = None
-        self._updated_date = ""
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self._splitter.setChildrenCollapsible(False)
-        layout.addWidget(self._splitter)
-
-        sidebar = QWidget(self._splitter)
-        sidebar.setMinimumWidth(120)
-        sidebar.setMaximumWidth(280)
-        sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(10, 11, 10, 10)
-        sidebar_layout.setSpacing(9)
-        sidebar_header = QHBoxLayout()
-        sidebar_header.setSpacing(5)
-        self._sidebar_title = StrongBodyLabel(t("canvas.library.title"), sidebar)
-        self._sidebar_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self._sidebar_title.setTextFormat(Qt.TextFormat.PlainText)
-        self._sidebar_title.setToolTip(t("canvas.library.title"))
-        self._new_button = PushButton("+", sidebar)
-        self._new_button.setFixedWidth(32)
-        self._new_button.setAccessibleName(t("canvas.library.new"))
-        self._new_button.setToolTip(t("canvas.library.new"))
-        self._new_button.clicked.connect(self._create_document)
-        sidebar_header.addWidget(self._sidebar_title, 1)
-        sidebar_header.addWidget(self._new_button)
-        sidebar_layout.addLayout(sidebar_header)
-
-        self._search = SearchLineEdit(sidebar)
-        self._search.setTextMargins(0, 0, 29, 0)
-        self._search.setPlaceholderText(t("canvas.library.search"))
-        self._search.setAccessibleName(t("canvas.library.search"))
-        self._search.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self._search.textChanged.connect(self._filter_documents)
-        self._search.textChanged.connect(self._adjust_search_margin)
-        sidebar_layout.addWidget(self._search)
-        self._documents = QListWidget(sidebar)
-        self._documents.setObjectName("canvasDocumentList")
-        self._documents.setAccessibleName(t("canvas.library.title"))
-        self._documents.setFrameShape(QFrame.Shape.NoFrame)
-        self._documents.setMouseTracking(True)
-        self._documents.setUniformItemSizes(True)
-        self._documents.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._documents.setItemDelegate(_CanvasListDelegate(self._documents))
-        self._documents.currentItemChanged.connect(self._update_details)
-        self._documents.itemDoubleClicked.connect(lambda _item: self._open_selected())
-        self._documents.installEventFilter(self)
-        sidebar_layout.addWidget(self._documents, 1)
-        self._list_empty = QLabel(sidebar)
-        self._list_empty.setTextFormat(Qt.TextFormat.PlainText)
-        self._list_empty.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-        self._list_empty.setWordWrap(True)
-        sidebar_layout.addWidget(self._list_empty, 1)
-        self._splitter.addWidget(sidebar)
-        self._sidebar = sidebar
-
-        self._details = QWidget(self._splitter)
-        self._details.setMinimumWidth(166)
-        detail_layout = QVBoxLayout(self._details)
-        detail_layout.setContentsMargins(12, 11, 12, 12)
-        detail_layout.setSpacing(8)
-        self._header = QWidget(self._details)
-        self._header_layout = QHBoxLayout(self._header)
-        self._header_layout.setContentsMargins(0, 0, 0, 0)
-        self._header_layout.setSpacing(6)
-        metadata = QVBoxLayout()
-        metadata.setSpacing(1)
-        self._detail_title = SubtitleLabel(self._header)
-        self._updated = QLabel(self._header)
-        for label in (self._detail_title, self._updated):
-            label.setTextFormat(Qt.TextFormat.PlainText)
-            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            metadata.addWidget(label)
-        self._header_layout.addLayout(metadata, 1)
-
-        self._open_button = PrimaryPushButton(FluentIcon.EDIT, t("canvas.library.open"), self._header)
-        self._open_button.clicked.connect(self._open_selected)
-        self._more_button = ToolButton(FluentIcon.MORE, self._header)
-        self._more_button.setAccessibleName(t("canvas.library.more"))
-        self._more_button.setToolTip(t("canvas.library.more"))
-        self._more_menu = QMenu(self._more_button)
-        self._more_menu.addAction(t("canvas.library.rename"), self._rename_selected)
-        self._more_menu.addAction(t("canvas.library.delete"), self._delete_selected)
-        self._more_button.clicked.connect(self._show_more_menu)
-        self._header_layout.addWidget(self._open_button)
-        self._header_layout.addWidget(self._more_button)
-        detail_layout.addWidget(self._header)
-
-        self._preview_frame = QFrame(self._details)
-        self._preview_frame.setObjectName("canvasPreviewFrame")
-        preview_layout = QVBoxLayout(self._preview_frame)
-        preview_layout.setContentsMargins(2, 2, 2, 2)
-        self._preview = CanvasPreview(self._preview_frame, dist_dir=dist_dir)
-        preview_layout.addWidget(self._preview)
-        detail_layout.addWidget(self._preview_frame, 1)
-        self._footer = QWidget(self._details)
-        self._footer_layout = QHBoxLayout(self._footer)
-        self._footer_layout.setContentsMargins(0, 0, 0, 0)
-        self._footer_layout.addStretch()
-        self._footer.hide()
-        detail_layout.addWidget(self._footer)
-        self._splitter.addWidget(self._details)
-        self._splitter.setSizes([150, 350])
-        self._details.installEventFilter(self)
-        self._sidebar.installEventFilter(self)
-        self._detail_title.installEventFilter(self)
-        self._updated.installEventFilter(self)
-        QApplication.instance().paletteChanged.connect(self._apply_library_theme)
-        self._apply_library_theme()
-        self._refresh()
-
-    def _apply_library_theme(self) -> None:
-        theme = get_current_theme()
-        text = theme_text_color("text", theme, background=theme["bg_solid"])
-        secondary = theme_text_color("text_secondary", theme, background=theme["bg_solid"])
-        self._sidebar_title.setStyleSheet(f"color: {text}; background: transparent;")
-        self._detail_title.setStyleSheet(f"color: {text}; background: transparent;")
-        self._updated.setStyleSheet(f"color: {secondary}; background: transparent;")
-        self._list_empty.setStyleSheet(f"color: {secondary}; background: transparent;")
-        self._documents.setStyleSheet(
-            "QListWidget#canvasDocumentList { background: transparent; border: 0; }"
-        )
-        self._preview_frame.setStyleSheet(
-            f"QFrame#canvasPreviewFrame {{ background: {theme['surface_solid']};"
-            f" border: 1px solid {theme['border_solid']}; border-radius: 7px; }}"
-        )
-        self._more_menu.setStyleSheet(menu_stylesheet(theme))
-        self._documents.itemDelegate().update_theme(theme)
-        self._documents.viewport().update()
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.Resize:
-            if watched is self._details:
-                self._position_open_button(event.size().width())
-            elif watched is self._sidebar:
-                self._set_new_button_width(event.size().width())
-            elif watched is self._detail_title or watched is self._updated:
-                self._elide_label(watched, event.size().width())
-        elif watched is self._documents and event.type() == QEvent.Type.KeyPress:
-            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self._open_selected()
-                return True
-        return super().eventFilter(watched, event)
-
-    def _set_new_button_width(self, width: int) -> None:
-        if width >= 170:
-            self._new_button.setIcon(FluentIcon.ADD)
-            self._new_button.setText(t("canvas.library.new"))
-            self._new_button.setMinimumWidth(0)
-            self._new_button.setMaximumWidth(16777215)
-        else:
-            self._new_button.setIcon(QIcon())
-            self._new_button.setText("+")
-            self._new_button.setFixedWidth(32)
-
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        self._set_new_button_width(self._sidebar.width())
-        self._position_open_button(self._details.width())
-        self._update_metadata_text()
-        self._preview.set_document(self._preview_document)
-
-    def _position_open_button(self, width: int) -> None:
-        # The details pane can also change width when the splitter is dragged.
-        compact = width < 345
-        target = self._footer if compact else self._header
-        if self._open_button.parentWidget() is not target:
-            if compact:
-                self._header_layout.removeWidget(self._open_button)
-                self._footer_layout.addWidget(self._open_button)
-            else:
-                self._footer_layout.removeWidget(self._open_button)
-                self._header_layout.insertWidget(1, self._open_button)
-        has_document = self._preview_document is not None
-        self._open_button.setVisible(has_document)
-        self._footer.setVisible(compact and has_document)
-
-    @staticmethod
-    def _format_date(value: str) -> str:
-        try:
-            timestamp = datetime.fromisoformat(value).astimezone()
-        except (ValueError, OSError, OverflowError):
-            return value
-        locale = QLocale("zh_CN" if current_language() == "zh" else "en_US")
-        return locale.toString(
-            QDateTime(timestamp), t("canvas.library.dateFormat")
-        )
-
-    def _adjust_search_margin(self, text: str) -> None:
-        self._search.setTextMargins(0, 0, 59 if text else 29, 0)
-
-    def _refresh(self, selected_id: str | None = None) -> None:
-        self._records = {document.document_id: document for document in self._store.list_documents()}
-        self._filter_documents(self._search.text(), selected_id)
-
-    def _filter_documents(self, query: str, selected_id: str | None = None) -> None:
-        if selected_id is None:
-            selected_id = self._selected_id()
-        query = query.strip().casefold()
-        selected_row = 0
-        with QSignalBlocker(self._documents):
-            self._documents.clear()
-            for document in self._records.values():
-                if query and query not in document.title.casefold():
-                    continue
-                item = QListWidgetItem(f"{document.title}    {document.updated_at}")
-                item.setData(Qt.ItemDataRole.UserRole, document.document_id)
-                item.setData(_CANVAS_TITLE_ROLE, document.title)
-                date = self._format_date(document.updated_at)
-                item.setData(_CANVAS_DATE_ROLE, date)
-                item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{document.title}, {date}")
-                item.setToolTip(escape(document.title))
-                self._documents.addItem(item)
-                if document.document_id == selected_id:
-                    selected_row = self._documents.count() - 1
-            self._documents.setCurrentRow(selected_row)
-        has_results = self._documents.count() > 0
-        self._documents.setVisible(has_results)
-        self._list_empty.setVisible(not has_results)
-        self._list_empty.setText(
-            t("canvas.library.noMatches" if self._records else "canvas.library.noDocuments")
-        )
-        self._update_details()
-
-    def _update_details(self) -> None:
-        self._preview_document = self._records.get(self._selected_id())
-        has_document = self._preview_document is not None
-        self._header.setVisible(has_document)
-        self._open_button.setEnabled(has_document)
-        self._more_button.setEnabled(has_document)
-        self._position_open_button(self._details.width())
-        self._update_metadata_text()
-        if self.isVisible():
-            self._preview.set_document(self._preview_document)
-
-    def _update_metadata_text(self) -> None:
-        document = self._preview_document
-        self._updated_date = self._format_date(document.updated_at) if document else ""
-        texts = (
-            document.title if document else "",
-            t("canvas.library.updated", date=self._updated_date) if document else "",
-        )
-        for label, text in zip((self._detail_title, self._updated), texts):
-            label.setAccessibleName(text)
-            label.setToolTip(escape(text))
-            self._elide_label(label, label.width())
-
-    def _elide_label(self, label: QLabel, width: int) -> None:
-        metrics = label.fontMetrics()
-        text = label.accessibleName()
-        if label is self._updated and metrics.horizontalAdvance(text) > width:
-            text = self._updated_date
-        label.setText(metrics.elidedText(text, Qt.TextElideMode.ElideRight, width))
-
-    def _show_more_menu(self) -> None:
-        position = self._more_button.mapToGlobal(QPoint(self._more_button.width(), self._more_button.height()))
-        position.setX(position.x() - self._more_menu.sizeHint().width())
-        self._more_menu.popup(position)
-
-    def _selected_id(self) -> str | None:
-        item = self._documents.currentItem()
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
-
-    def _create_document(self) -> None:
-        document = self._store.create(t("canvas.untitled"))
-        with QSignalBlocker(self._search):
-            self._search.clear()
-        self._adjust_search_margin("")
-        self._refresh(document.document_id)
-        self._open_document(document)
-
-    def _open_selected(self) -> None:
-        document_id = self._selected_id()
-        editor = self._editors.get(document_id)
-        if editor is not None:
-            self._show_editor(editor)
-            return
-        document = self._store.load(document_id) if document_id else None
-        if document is not None:
-            self._open_document(document)
-
-    def _open_document(self, document: CanvasDocument) -> None:
-        editor = self._editors.get(document.document_id)
-        if editor is None:
-            editor = CanvasWindow(
-                document=document,
-                store=self._store,
-                dist_dir=self._dist_dir,
-                llm_gateway=self._llm_gateway,
-            )
-            self._editors[document.document_id] = editor
-            if editor._bridge is not None:
-                editor._bridge.documentSaved.connect(
-                    lambda: self._refresh(self._selected_id())
-                )
-            def forget_editor():
-                if self._editors.get(document.document_id) is editor:
-                    self._editors.pop(document.document_id)
-
-            editor.destroyed.connect(forget_editor)
-        self._show_editor(editor)
-
-    @staticmethod
-    def _show_editor(editor: CanvasWindow) -> None:
-        if editor.isMinimized() and editor.isMaximized() and QApplication.platformName() == "windows":
-            # Re-establish the normal bounds before unminimizing the native frame.
-            normal_geometry = editor.normalGeometry()
-            editor.hide()
-            editor.setWindowState(Qt.WindowState.WindowNoState)
-            editor.setGeometry(normal_geometry)
-            editor.show()
-            editor.showMaximized()
-        elif editor.isMinimized():
-            editor.setWindowState(editor.windowState() & ~Qt.WindowState.WindowMinimized)
-        editor.show()
-        editor.raise_()
-        editor.activateWindow()
-
-    def _rename_selected(self) -> None:
-        document_id = self._selected_id()
-        document = self._store.get(document_id) if document_id else None
-        if document is None:
-            return
-        title, accepted = QInputDialog.getText(
-            self,
-            t("canvas.dialog.renameTitle"),
-            t("canvas.dialog.renameLabel"),
-            text=document.title,
-        )
-        if accepted:
-            editor = self._editors.get(document_id)
-            if editor is not None and editor._bridge is not None and not editor._bridge.flush():
-                return
-            try:
-                renamed = self._store.rename(document_id, title)
-            except (TypeError, ValueError) as exc:
-                QMessageBox.warning(self, t("canvas.error.renameTitle"), t("canvas.error.renameInvalid"))
-                return
-            if editor is not None:
-                if editor._document is not None:
-                    editor._document.title = renamed.title
-                editor.setWindowTitle(renamed.title)
-            self._refresh(document_id)
-
-    def _delete_selected(self) -> None:
-        document_id = self._selected_id()
-        document = self._store.get(document_id) if document_id else None
-        if document is None:
-            return
-        answer = QMessageBox.question(
-            self,
-            t("canvas.dialog.deleteTitle"),
-            t("canvas.dialog.deleteConfirmation", title=document.title),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        editor = self._editors.get(document_id)
-        if editor is not None and not editor.close():
-            return
-        self._editors.pop(document_id, None)
-        self._store.delete(document_id)
-        self._refresh()
-
-    def shutdown_preview(self) -> None:
-        self._preview.shutdown()
-
-    def close_editors(self) -> bool:
-        for document_id, editor in tuple(self._editors.items()):
-            if not editor.close():
-                return False
-            self._editors.pop(document_id, None)
-        return True
-

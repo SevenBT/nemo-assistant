@@ -1,14 +1,14 @@
 # Nemo Canvas 自然语言编辑交互设计
 
-- 状态为产品决策已确认，技术方案待实现评审
-- 日期为 2026-12-18
+- 状态为核心交互和 AI 工具已实现，Windows 冻结版验收与发布加固仍在进行
+- 日期为 2026-12-19
 - 适用工作树为 `codex/drawnix-canvas-plan`
 
 ## 1. 文档目的
 
 本文为 Nemo Canvas 定义自然语言生成、局部编辑、整图布局和画布状态同步方案。目标是在保留 Drawnix/Plait 编辑器及本地作品模型的基础上，重构模型与画布之间的操作协议。
 
-本文记录了与维护者逐项确认的产品决策，也标明尚需在实现阶段验证的技术细节。本文描述的是目标设计，不代表所有能力已在当前分支实现。
+本文记录与维护者确认的产品规则、当前实现状态和剩余验证事项。第 13 节标明各阶段进度。核心 AI 交互已实现，冻结版 Windows 应用的完整验收尚未完成。
 
 本文中的新决策更新 AI 操作范围、上下文和调用流程的描述。它覆盖现有模块计划中“默认只将选区发给模型”“操作 ID 仅来自该上下文”以及无选区时固定询问编辑范围等旧设计。模块计划的其他主题仍按各自状态为准。[现有模块计划](drawnix-canvas-module-plan.zh-CN.md)
 
@@ -36,13 +36,13 @@ Canvas 使用 Nemo 已有的 AgentLoop 和 LLMGateway，通过原生模型工具
 
 主画布快照只有一个元素集合、视口和主题。Plait 元素按类型包含稳定 ID、几何、文字、样式、连接端点和嵌套子元素。模型不能直接把 draw.io XML 当成该格式应用。
 
-### 3.2 当前 Canvas AI 调用
+### 3.2 改造前的 Canvas AI 基线
 
-当前 CanvasAIWorker 直接调用 LLMGateway，并设置 tools=None。模型须在普通文本中返回 JSON，Python 校验后经桥接交给前端。前端使用 Plait 变换和历史批次应用操作。[CanvasAIWorker](../../app/canvas/ai_worker.py) · [前端操作与回执](../../resources/drawnix-adapter/nemo-canvas.tsx)
+本次 AgentLoop 改造前，CanvasAIWorker 直接调用 LLMGateway，并设置 tools=None。模型须在普通文本中返回 JSON，Python 校验后经桥接交给前端。前端使用 Plait 变换和历史批次应用操作。该 worker 已由下文所述的 Canvas AgentLoop 替代。
 
-当前允许的操作包括 Markdown 思维导图、Mermaid 流程图、添加文本和形状，以及按 ID 更新文字、移动、改样式、删除和添加思维导图子节点。当前协议没有完整的既有连线增删改操作，也不能调整既有节点尺寸。
+旧协议允许的操作包括 Markdown 思维导图、Mermaid 流程图、添加文本和形状，以及按 ID 更新文字、移动、改样式、删除和添加思维导图子节点。该协议没有完整的既有连线增删改操作，也不能调整既有节点尺寸。
 
-当前实现还存在需要在新协议中解决的问题：
+本次改造解决了以下旧协议问题：
 
 - Python 和 TypeScript 的形状白名单不一致。
 - “空操作但声称已修改”的检查依赖英文动词。
@@ -52,7 +52,7 @@ Canvas 使用 Nemo 已有的 AgentLoop 和 LLMGateway，通过原生模型工具
 
 ### 3.3 Nemo Agent 扩展点
 
-AgentLoop 已负责向模型提供 JSON Schema 工具、接收 function tool calls、校验调用 ID、执行工具、把结果作为 tool 消息送回模型并继续迭代。当前 AgentLoop 在运行开始时读取一次完整工具定义，运行中尚不能动态加入按需加载的 schema。BuiltinTool 和 ToolRegistry 支持独立描述、执行和启停工具。[AgentLoop](../../app/agent/agent_loop.py) · [BuiltinTool](../../app/tools/base.py) · [Agent 工具适配器](../../app/adapters/agent/tools.py)
+普通聊天使用 `ScopedRegistryToolRuntime` 提供核心工具、简短能力目录和 `load_toolset`。加载成功后，AgentLoop 在后续模型请求中加入完整工具定义。已加载工具 ID 随聊天会话保存，并在后续消息和重新打开会话时按当前权限恢复。Canvas 编辑器使用独立的 `CanvasToolRuntime`，直接提供完整 Canvas 工具组。普通聊天仅可加载新建 Canvas 文档的工具，不能读取或修改已有画布。[AgentLoop](../../app/agent/agent_loop.py) · [BuiltinTool](../../app/tools/base.py) · [Agent 工具适配器](../../app/adapters/agent/tools.py)
 
 AgentThread 在 QThread 中运行 Agent。Plait Board 和 QWidget 由 WebView/UI 线程拥有。Canvas 工具执行层必须通过线程安全消息桥请求 UI 线程修改画布，不能从 Agent worker 直接调用 Qt 或 Plait 对象。[AgentThread](../../app/desktop/agent_thread.py)
 
@@ -106,13 +106,15 @@ AgentThread 在 QThread 中运行 Agent。Plait Board 和 QWidget 由 WebView/UI
 
 用户使用 Drawnix 的撤销和重做入口恢复 AI 变更。一次完整 Canvas 用户请求中的变更应作为一个可理解的编辑动作。整图替换、连线变更及全局布局均须可撤销。
 
-新建图后，模型自动细调一次。推荐将新图替换和该次细调归入同一逻辑历史动作。整图布局按钮的 ELK 结果和 AI 细调也按一次布局动作处理。AI 细调失败时，保留 ELK 结果作为一次可撤销动作。
+编辑器开启期间保留多步历史。一次手动拖动、缩放图元、改字或增删算一步。选中、平移和缩放视图不计步。AI 首批变更应用后暂停手动改图，直到此轮结束，期间可继续浏览和缩放。
 
-跨多个 AgentLoop 工具调用合并 Plait 历史项的具体方式需要实现验证。可以采用事务协调器暂存候选快照，AgentLoop 完成后作为单次 Plait history batch 提交。
+新建图后，模型自动细调一次。新图替换和该次细调归入同一逻辑历史动作。整图布局按钮的 ELK 结果和 AI 细调也按一次布局动作处理。AI 细调失败时，保留 ELK 结果作为一次可撤销动作。
+
+跨多个 AgentLoop 工具调用的历史合并已按 transaction ID 实现。一次用户请求中的 AI 写入合并为一个撤销动作，连续手动编辑仍各自保留历史记录。
 
 ## 6. Canvas Agent 工具契约
 
-所有工具使用版本化 JSON Schema。Python 和前端校验共享同一份约束或由单一契约生成类型，避免当前双侧白名单漂移。工具结果包含请求 ID、画布文档 ID、revision、状态和对模型有用的摘要。
+目标是用 JSON Schema 描述模型可调用参数，并在前端按 Plait 领域规则二次校验。当前 Python 工具 schema 与 TypeScript 运行时校验分别维护，尚未生成自同一份版本化契约。写操作成功后将当前画布状态和 revision 返回给模型；错误结果包含失败操作索引、类型和元素 ID。当前结果没有单独提供变更计数、变更 ID 列表或级联删除边列表。
 
 ### 6.1 create_diagram
 
@@ -125,7 +127,7 @@ AgentThread 在 QThread 中运行 Agent。Plait Board 和 QWidget 由 WebView/UI
 - 图定义文本。
 - 当前画布 revision，避免覆盖请求开始后发生的人工编辑。
 
-应用将输入解析为 Plait 元素，对 ID 做唯一化，验证元素和连线，然后替换当前页。操作结果包括新 revision、节点和连线数量、生成 ID、布局摘要及解析警告。
+应用将输入解析为 Plait 元素，验证元素和连线，然后替换当前页。当前成功结果返回带有元素 ID 的最新画布状态，但没有单独返回节点和连线数量、布局摘要或解析警告。
 
 由于用户明确选择了替换语义，即使画布当前非空也由工具替换。旧状态留在撤销历史中。若 revision 已变化，拒绝覆盖并向模型返回当前状态变化信息。
 
@@ -162,33 +164,33 @@ AgentThread 在 QThread 中运行 Agent。Plait Board 和 QWidget 由 WebView/UI
 | 节点内容 | 更新文本、标签或受支持的节点字段 |
 | 节点几何 | 移动、调整宽高、设置位置或支持的边界 |
 | 节点样式 | 设置填充、描边、透明度和受支持的字体/线宽属性 |
-| 节点删除 | 按 ID 删除节点，并返回一并处理的连接关系 |
+| 节点删除 | 按 ID 删除节点，并移除引用该节点的连接关系 |
 | 思维导图层级 | 在指定的思维导图父节点下新增子节点 |
 | 连线创建 | 按 source ID 和 target ID 新增连接，可带标签、箭头和样式 |
 | 连线更新 | 修改端点、标签、线型、路由和样式 |
 | 连线删除 | 按边 ID 删除连接 |
 
-工具先验证整批操作，再原子应用。至少校验目标 ID 存在、ID 唯一、端点类型有效、尺寸和坐标范围、边引用有效、思维导图父子关系合法及操作数量限制。删除节点时，默认移除指向该节点的连接，并在工具结果列出被级联删除的边。应用失败时整批不修改画布。
+工具先验证整批操作，再原子应用。至少校验目标 ID 存在、ID 唯一、端点类型有效、尺寸和坐标范围、边引用有效、思维导图父子关系合法及操作数量限制。删除节点时，默认移除指向该节点的连接。应用失败时整批不修改画布。
 
-工具结果提供新 revision、增删改数量、变更 ID、被级联处理的边和失败原因。成功和失败结果均作为 tool message 回到模型。
+设计目标是让工具结果提供新 revision、增删改数量、变更 ID、被级联处理的边和失败原因。当前成功结果返回最新画布状态，失败结果返回错误及可用的失败操作信息；增删改摘要和级联边清单仍待补齐。成功和失败结果均作为 tool message 回到模型。
 
 ## 7. AgentLoop 与 UI 线程架构
 
-Canvas UI 创建专用 AgentContext 和按上下文限制的 ToolRuntime。它包含允许用于该页面的核心工具和完整 Canvas 编辑工具组，不包含无关的文件读写、Shell、Python、剪贴板或其他页面工具。Runtime 只能从宿主提供的有效工具集合构建模型定义，并在执行时重新校验权限。
+Canvas UI 创建专用 AgentContext 和 Canvas-only ToolRuntime，只注册完整 Canvas 编辑工具组。通用聊天核心工具、文件读写、Shell、Python、剪贴板和其他页面工具不进入 Canvas AgentContext。Runtime 从当前画布工具定义构建模型 schema，并在执行时校验请求 ID、revision 和画布操作权限。
 
 模型和工具调用由 AgentThread 所在线程执行。Canvas ToolRuntime 通过线程安全命令队列向 UI/WebEngine 请求读取、预览、应用或布局。WebView 在其所属线程使用 Plait Transform 修改 Board，并将带 request ID 和 revision 的回执返回 AgentLoop。
 
 推荐执行过程如下：
 
 1. UI 记录用户消息、当前画布 revision 和选区。
-2. Canvas AgentLoop 收到该上下文允许的核心工具和完整 Canvas 编辑工具 schema。
+2. Canvas AgentLoop 收到完整 Canvas 编辑工具 schema。
 3. 模型以原生 function tool call 请求 create_diagram、get_canvas_state 或 edit_canvas。
 4. ToolRuntime 校验调用，再向 UI 线程发出类型化命令。
 5. UI/WebView 读取或应用 Plait 状态，并回送工具结果。
 6. AgentLoop 将工具结果反馈给模型，继续下一轮，直到模型结束、达到现有轮数上限或用户取消。
 7. 完成后保存 Canvas 对话和最终文档状态。
 
-QWebChannel 命令包含协议版本、请求 ID、文档 ID、base revision 和大小上限。桥接回执必须与请求 ID/revision 匹配。AgentLoop 被取消、WebView 被关闭或请求超时后，未确认的操作不能报告为成功。
+目标 QWebChannel 命令包含协议版本、请求 ID、文档 ID、base revision 和大小上限。当前消息包含请求 ID、事务 ID、revision 和操作列表，画布文档由所属宿主绑定，尚无显式协议版本或文档 ID 字段。桥接回执按请求 ID 和 revision 匹配。AgentLoop 被取消、WebView 被关闭或请求超时后，未确认的操作不能报告为成功。
 
 ## 8. 状态同步和多轮对话
 
@@ -200,7 +202,7 @@ Canvas 对话保存模型工具调用和工具结果，不能只保存 user/assi
 - 创建、删除、改图和布局的操作摘要。
 - 模型最近已知的画布 revision。
 
-UI 历史可以默认折叠工具详情，展示面向用户的摘要，例如新建节点数量、修改的对象或执行错误。恢复对话时，工具调用和结果必须仍按 provider-neutral 消息结构传给 AgentLoop。
+UI 历史可以默认折叠工具详情，展示面向用户的摘要，例如新建节点数量、修改的对象或执行错误。恢复对话时，工具调用和结果必须仍按 provider-neutral 消息结构传给 AgentLoop。当前已持久化工具调用、工具结果、画布状态和 revision；独立的操作摘要记录尚未实现。
 
 ### 8.1 相同状态
 
@@ -283,7 +285,7 @@ ELK 对候选副本布局。计算失败时原画布不改变，UI 报错并保�
 
 ## 11. 安全和边界
 
-- Canvas 编辑器模型只收到当前上下文允许的核心工具和 Canvas 编辑工具。无关的文件、Shell、Python、笔记等页面工具不在本次 AgentContext 中。
+- Canvas 编辑器模型只收到 Canvas 编辑工具。全局聊天核心工具及文件、Shell、Python、笔记等能力不在本次 Canvas AgentContext 中。
 - 工具只接受类型化操作，不接受任意 Plait 元素对象、JavaScript、Python、HTML 或 XML。
 - 所有写操作必须落在当前 document ID 和 revision 上。
 - 元素 ID、端点 ID、文本长度、坐标、尺寸、颜色、透明度、操作数量和序列化大小均有上限。
@@ -295,6 +297,8 @@ ELK 对候选副本布局。计算失败时原画布不改变，UI 报错并保�
 
 ## 12. UI 和持久化要求
 
+- Canvas 编辑器使用可收起、可调宽的右侧对话栏。历史和本轮回复顺序展示在同一个滚动区域，输入框固定在底部。正文可以拖选复制，用户上翻时保留阅读位置。
+- 作品库预览读取随作品保存的全图缩略图。没有缩略图的作品显示占位，首次打开编辑器后生成。
 - Canvas 聊天历史仍按画布保存，关闭后可恢复工具调用链。
 - 用户提示、模型最终答复、工具摘要、错误和布局状态可见。原始 tool args/results 可以折叠查看。
 - 运行状态支持取消，应用操作状态与模型推理状态分开显示。
@@ -303,40 +307,35 @@ ELK 对候选副本布局。计算失败时原画布不改变，UI 报错并保�
 - 新建图替换页面时，旧状态进入 Plait undo history。Redo 恢复被撤销的完整新图。
 - 整图布局按钮仅在画布就绪且无其他 Canvas 写入正在执行时启用。
 
-## 13. 分阶段实现建议
+## 13. 实施阶段与当前状态
 
 ### 阶段 A：AgentLoop 接入和消息持久化
 
-- 为 Canvas 创建独立的 AgentContext、按上下文限制的 ToolRuntime 和请求历史构建器。
-- 接入全局工具目录和按需 schema 加载机制。Canvas 编辑器页面直接提供完整编辑工具组。
-- 使用原生工具调用，不保留普通 JSON 文本模式。
-- 扩展逐画布对话持久化，支持 assistant tool_calls 和 tool result 消息。
-- 校验普通聊天只能加载聊天范围获准的 Canvas 创建工具，不能加载 Canvas 编辑工具。
+**状态：已实现并通过定向离线测试。** Canvas 使用独立 AgentContext 和工具运行时。Canvas 对话持久化 assistant tool calls、tool results 和画布 revision。普通聊天按需加载页面工具并在会话间恢复已加载工具 ID。
+
+实现内容包括独立 AgentContext 和受限 ToolRuntime、原生工具调用、逐画布工具对话持久化，以及普通聊天 Canvas 创建工具与编辑器工具之间的权限隔离。
 
 ### 阶段 B：Canvas 读写工具
 
-- 实现 get_canvas_state 和分页读取。
-- 实现 create_diagram 的 Markdown/Mermaid 输入和当前页替换语义。
-- 实现 edit_canvas 节点和边 typed operations。
-- 建立共享/生成式 schema 并执行前后端一致性检查。
-- 通过 revision、request ID 和 UI 命令通道应用操作。
+**状态：已实现并通过 Qt WebEngine 集成测试。** `create_diagram`、`get_canvas_state` 分页读取及 `edit_canvas` 已接入原生工具调用。节点和连线的创建、更新、删除、重连、布局、revision 校验及操作失败回传均已实现。
+
+已实现 Markdown/Mermaid 建图、当前页替换、按 ID 读写节点和连线，以及通过 revision、request ID 和 UI 命令桥安全应用操作。前后端 schema 仍分别维护，未生成自同一份版本化契约。
 
 ### 阶段 C：状态同步和创建后的细调
 
-- 实现 unchanged 标记和变更后的全页快照。
-- 实现创建工具完成后的一个 AgentLoop 细调阶段。
-- 对大快照改用概览与 get_canvas_state 分页读取。
-- 验证创建替换及细调作为可撤销动作恢复。
+**状态：已实现。** revision 未变化时使用简短状态标记，画布变化后附加当前状态。大画布支持绑定 revision 的分页读取。创建图后由 AgentLoop 读取生成结果并进行一次 AI 细调，创建和细调纳入同一历史事务。
+
+自动化测试覆盖 unchanged 状态、创建后细调、分页读取及事务撤销恢复。
 
 ### 阶段 D：ELK 整图布局
 
-- 核实锁定 Drawnix 源码中 ELK 的稳定调用入口。
-- 若需要则暴露一个受支持的前端接口，不调用哈希资源内部符号。
-- 增加整图布局按钮，只布局完整画布。
-- 先在候选图上计算 ELK，再交给 AgentLoop 进行细调。
-- 细调失败时提交 ELK 结果。ELK 失败时保留原画布。
+**状态：已实现并通过本地集成验证。** 专用按钮对完整画布运行 ELK Web Worker 粗排，再由 AgentLoop 进行 AI 细调。ELK 使用锁定 Drawnix 构建所支持的模块入口，不依赖哈希资源内部符号。
+
+实现包含 ELK Worker、整图布局入口、AgentLoop 细调和失败时保留可用布局结果。冻结版 Windows EXE 中 worker 的行为仍待验收。
 
 ### 阶段 E：加固和发布验证
+
+**状态：进行中。** 核心错误恢复、取消和撤销已有实现及自动化覆盖。最新适配资源尚未通过冻结版 Windows EXE 的完整人工验收。代表性大图性能、服务商缓存收益和生成质量还没有系统评估。
 
 - 对代表性大图测量工具上下文和 ELK 性能。
 - 验证打包版 Web Worker、取消、窗口关闭和资源清理。
@@ -347,7 +346,7 @@ ELK 对候选副本布局。计算失败时原画布不改变，UI 报错并保�
 
 ### 工具和 AgentLoop
 
-- Canvas 编辑器 Agent 的工具列表包含当前上下文允许的核心工具和 Canvas 编辑工具，不包含其他页面工具。
+- Canvas 编辑器 Agent 的工具列表仅含 Canvas 编辑工具，不包含全局聊天工具或其他页面工具。
 - 普通聊天可以发现并加载创建独立 Canvas 文档的工具。同一会话的后续请求可直接创建新图。画布状态读取、局部编辑和整图布局由 Canvas 编辑器提供。
 - 模型调用创建、读取、节点编辑、边编辑和布局细调工具后，可以收到结果并继续下一轮。
 - 每种支持 provider 的原生工具调用都经过离线协议测试。
@@ -386,13 +385,16 @@ ELK 对候选副本布局。计算失败时原画布不改变，UI 报错并保�
 - 模拟网关的自动化测试不表述为真实模型质量验证。
 - 真实 provider 工具调用、生成质量和成本测量单独进行，不纳入离线测试结论。
 
-## 15. 实现前需验证的事项
+## 15. 实现验证结果与剩余事项
 
-1. 从当前锁定 Drawnix 源码确认现有 ELK bundle 是否能通过稳定 API 对 Plait 元素布局，以及 worker 加载路径是否兼容 Nemo 的本地 HTTP 来源和请求拦截。
-2. 确认 Plait 历史层能否把创建/替换或 ELK 粗排加 AI 微调合并为单次 undo。若不能，设计一个轻量的 Canvas history coordinator，并用锁定 bundle 的集成测试覆盖。
-3. 确认 Mermaid 转换器对用户要求的节点形状和语法兼容范围。颜色、尺寸和精确坐标使用 edit_canvas 工具，不依赖 Mermaid parser 保留所有 Mermaid 样式属性。
-4. 为 get_canvas_state 的分页单位选择稳定模型，例如元素 ID 游标或节点/边列表页。游标必须绑定 document ID 和 revision。
-5. 评估 Plait 对现有连接线重连、路由和样式的变换 API，避免直接修改 Board.children 绕过 History。
+1. ELK 已通过 `elkjs/lib/elk-api` 和构建期 worker URL 接入，并在本地 WebEngine 环境验证。冻结版 Windows EXE 中 worker 的加载、取消及关闭清理仍待验收。
+2. AI 事务按 AgentLoop 请求合并 Plait 历史项，手动修改保留多步历史。创建、AI 编辑、批量删除和撤销已有集成测试覆盖。
+3. Mermaid 输入使用受限的安全 flowchart 语法，思维导图使用 Markdown 大纲。颜色、尺寸和精确位置通过 `edit_canvas` 修改。尚未建立更广 Mermaid 语法的兼容性清单。
+4. `get_canvas_state` 已支持指定 ID 和分页读取，游标携带画布 revision。大图分页的一致性已有自动化覆盖，代表性大图的上下文成本尚未测量。
+5. 连线创建、更新、重连和删除已通过 Plait 变换实现。对所有上游连接线类型和复杂路由的兼容性仍需随真实作品验证。
+6. 前后端操作约束有对应校验，但 schema 仍分别维护，未生成自同一份版本化契约。工具成功结果目前返回最新状态，未包含变更 ID 和级联边清单。
+
+剩余发布验收包括将最新静态资源打入冻结版 EXE，并在该版本验证画布启动、编辑、保存、重开、Drawnix 导入/导出、PNG 导出、剪贴板、取消和正常退出。DeepSeek 已完成基础端到端实测，但真实模型质量、失败恢复和成本表现尚未系统评估。
 
 ## 16. 参考资料
 
