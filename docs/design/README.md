@@ -17,7 +17,6 @@ shipped behavior — check each document's header.
 | [drawnix-canvas-ai-interaction-design.zh-CN](drawnix-canvas-ai-interaction-design.zh-CN.md) | Nemo Canvas natural-language creation, editing, layout and state synchronization design |
 | [tool-injection-design.zh-CN](tool-injection-design.zh-CN.md) | Global core tools, page-scoped tool groups and on-demand schema discovery |
 | [drawnix-static-resource-build](drawnix-static-resource-build.md) | Pinned Drawnix production resource build and bundle notes |
-| [Drawnix host feasibility spike](../../spikes/drawnix-canvas-host/REPORT.md) | Phase 0 prototype results and remaining validation |
 | [prd-model-settings](prd-model-settings.md) | Model settings & system prompt design |
 | [security-eval-guide](security-eval-guide.md) | Observability / security / eval walkthrough |
 | [evaluation-extraction-design](evaluation-extraction-design.md) | Evaluation extraction — implemented core, verification and supported scope |
