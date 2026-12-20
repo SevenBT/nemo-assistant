@@ -233,6 +233,7 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
     manager_requested = pyqtSignal()
     reminder_requested = pyqtSignal(int)
     settings_changed = pyqtSignal(int)
+    template_saved = pyqtSignal()
 
     def __init__(self, note_id: int, title: str, content: str,
                  note_mgr=None, parent=None):

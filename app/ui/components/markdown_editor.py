@@ -41,6 +41,7 @@ class MarkdownEditor(QPlainTextEdit):
     def __init__(self, images_dir: Path | None = None, parent=None):
         super().__init__(parent)
         self._images_dir = images_dir
+        self._image_reference_prefix = "images"
         self._find_replace_dialog = None
         self.setPlaceholderText(t("md.placeholder"))
         self.setAcceptDrops(True)
@@ -106,8 +107,9 @@ class MarkdownEditor(QPlainTextEdit):
         self._highlighter.set_palette(palette)
 
     # ------------------------------------------------------------------ public
-    def set_images_dir(self, path: Path):
+    def set_images_dir(self, path: Path, relative_prefix: str = "images"):
         self._images_dir = path
+        self._image_reference_prefix = relative_prefix.strip("/") or "images"
 
     # ------------------------------------------------------------------ current line highlight
     def _highlight_current_line(self) -> None:
@@ -286,7 +288,7 @@ class MarkdownEditor(QPlainTextEdit):
         filename = f"{uuid.uuid4().hex}.png"
         dest = self._images_dir / filename
         image.save(str(dest), "PNG")
-        rel = f"images/{filename}"
+        rel = f"{self._image_reference_prefix}/{filename}"
         self.textCursor().insertText(f"![{t('md.text.image')}]({rel})")
 
     def _drop_image_file(self, file_path: Path):
@@ -298,7 +300,7 @@ class MarkdownEditor(QPlainTextEdit):
         filename = f"{uuid.uuid4().hex}{ext}"
         dest = self._images_dir / filename
         shutil.copy2(str(file_path), str(dest))
-        rel = f"images/{filename}"
+        rel = f"{self._image_reference_prefix}/{filename}"
         self.textCursor().insertText(f"![{file_path.stem}]({rel})")
 
     # ------------------------------------------------------------------ find/replace
@@ -586,7 +588,7 @@ class MarkdownEditor(QPlainTextEdit):
         filename = f"{uuid.uuid4().hex}{ext}"
         dest = self._images_dir / filename
         shutil.copy2(path, dest)
-        rel = f"images/{filename}"
+        rel = f"{self._image_reference_prefix}/{filename}"
         self.textCursor().insertText(f"![{t('md.text.image')}]({rel})")
 
     def _insert_table(self):

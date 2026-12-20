@@ -10,6 +10,13 @@ from app.storage.sticky_store import DEFAULT_STICKY_SETTINGS
 from app.i18n import t
 
 
+def prompt_save_sticky_template(note_mgr, parent, content, settings):
+    name, ok = QInputDialog.getText(parent, t("sticky.saveTemplate"), t("sticky.templateName"))
+    if ok and name.strip():
+        return note_mgr.save_sticky_template(name.strip(), content, settings)
+    return None
+
+
 class StickyNoteFeatures:
     def activateWindow(self):
         """Activate the note and hand focus to its editor after Qt settles."""
@@ -206,9 +213,10 @@ class StickyNoteFeatures:
         self._apply_settings()
 
     def _save_template(self):
-        name, ok = QInputDialog.getText(self, t("sticky.saveTemplate"), t("sticky.templateName"))
-        if ok and name.strip() and self._note_mgr:
-            self._note_mgr.save_sticky_template(name.strip(), self._content_edit.toHtml(), self._settings)
+        if self._note_mgr is not None and prompt_save_sticky_template(
+            self._note_mgr, self, self._content_edit.toHtml(), self._settings,
+        ) is not None:
+            self.template_saved.emit()
 
     def _export(self, image):
         name = "".join(c if c not in '<>:"/\\|?*' else '_' for c in self._title)[:60] or "sticky"

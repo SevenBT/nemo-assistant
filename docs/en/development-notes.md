@@ -51,6 +51,10 @@ These notes capture implementation trade-offs that are useful for contributors. 
 
 Embedded settings pages use native `QMessageBox` for confirmations. qfluentwidgets `MessageBox` expects a top-level parent and can block interactions when used inside stacked panels.
 
+## Startup
+
+OCR warms on its shared background thread while Qt loads the hidden Markdown editor. The main window appears when both engines report completion or after a two-second wait. The Markdown host reports readiness after CodeMirror is constructed, and the first visit to Notes loads the vault contents. Canvas opens its WebEngine editor on demand.
+
 ## Drag Reordering
 
 When two Qt list widgets behave differently, compare their event overrides before adding more painting or drag logic. Prefer native `InternalMove` and persist the result from model row movement when possible.
