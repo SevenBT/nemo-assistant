@@ -1310,6 +1310,59 @@ QSplitter::handle:hover {{ background: {accent}; }}
 /* ═══════════════════════════════════════════════════════════════════
    Notes Panel
    ═══════════════════════════════════════════════════════════════════ */
+#notesWorkspace,
+#notesWorkspaceEditor {{
+    background: {surface};
+}}
+#notesWorkspaceSidebar {{
+    background: {bg};
+}}
+#notesWorkspaceToolbar {{
+    border-bottom: 1px solid {theme["border"]};
+}}
+#notesWorkspaceList {{
+    background: transparent;
+    border: none;
+    color: {theme_text_color("text", theme, background=bg)};
+}}
+#notesWorkspaceList::item {{
+    padding: 4px 6px;
+    border-radius: 5px;
+}}
+#notesWorkspaceList::item:hover {{
+    background: {theme["hover"]};
+}}
+#notesWorkspaceList::item:selected {{
+    background: {accent_light};
+    color: {theme_text_color("text", theme, background=accent_light)};
+}}
+#notesWorkspaceVault {{
+    color: {theme_text_color("text_secondary", theme, background=bg)};
+}}
+#notesWorkspacePath,
+#notesWorkspaceStatus {{
+    color: {theme_text_color("text_secondary", theme)};
+}}
+#notesWorkspaceTitle {{
+    color: {theme_text_color("text", theme)};
+    selection-background-color: {accent_light};
+    selection-color: {theme_text_color("text", theme, background=accent_light)};
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    font-weight: 600;
+    padding: 5px 7px;
+}}
+#notesWorkspaceTitle:focus {{
+    border-color: {accent_ink};
+}}
+#notesWorkspace > QSplitter::handle {{
+    background: {theme["border"]};
+}}
+#notesWorkspace > QSplitter::handle:hover {{
+    background: {accent};
+}}
+
 #noteListPanel {{
     border-radius: 10px 0 0 10px;
     border-right: 1px solid {theme["border"]};

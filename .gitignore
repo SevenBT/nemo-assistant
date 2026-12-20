@@ -48,6 +48,7 @@ config/*
 nanobot/**
 /nanobot
 /logs
+/frontend/**/node_modules/
 
 # ── 实验性子项目 / 临时工作区（虚拟环境、模型下载等，不入库）──────────
 work/

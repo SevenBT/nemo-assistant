@@ -80,15 +80,12 @@ Screenshot support is built into the floating-window workflow rather than delega
 
 ### 📝 Notes & Stickies
 
-- **Desktop stickies**: press `Ctrl+Alt+N` to create a floating sticky note with automatic saving.
+- **Desktop stickies**: press `Ctrl+Alt+N` to create a floating sticky note, or click the sticky note icon next to Screenshot to search and manage stickies from any main view.
 - **Notebook**: supports Markdown, folders, tags, keyword search, `[[wiki links]]`, and syntax highlighting.
+- **Live Preview**: select **Notes** in the main window for an Obsidian-style workspace with a file tree, Markdown editor, and note-aware AI assistant.
 - **AI collaboration**: chat can read and create notes, and important information can be saved as long-term memory.
 
-Stickies support rich text and images, local one-time/daily/weekly reminders, per-note appearance, collapse/lock/edge hiding, templates, and TXT/PNG export. Hidden notes remain in the notebook. See the [sticky-note guide](docs/zh/sticky-notes.md).
-
-<p align="center">
-  <img src="assets/screenshots/notes-and-stickies.png" alt="Notes and stickies" width="860">
-</p>
+The notes workspace stores each Markdown note as an editable `.md` file and keeps its attachments beside it in the vault. Choose or open the vault folder to move notes with a file manager or edit them in another Markdown editor. Stickies use SQLite and support rich text, images, local one-time/daily/weekly reminders, per-note appearance, collapse/lock/edge hiding, templates, and TXT/PNG export. Hidden stickies remain in the sticky note drawer. See the [sticky-note guide](docs/zh/sticky-notes.md).
 
 ### 🧰 Built-in Tools
 
@@ -123,6 +120,8 @@ Models share a lightweight **httpx** connection pool and explicit wire codecs: C
 After the first launch, open **Settings → API**, add a model, and set it as the default to enable AI features across chat and desktop actions.
 
 Web search tools can use DuckDuckGo without an API key. Bing, Tavily, Brave, and Bocha search can be enabled from **Settings → Tools** by selecting a provider and saving its API key in the system keyring.
+
+[Firecrawl](https://firecrawl.dev) is also available as an opt-in search engine in **Settings → Tools**. It returns search results with page content as Markdown, and the same Firecrawl API key reaches data providers through [Firecrawl Alexandria](https://alexandria.firecrawl.dev).
 
 <p align="center">
   <img src="assets/screenshots/api.png" alt="API and model settings" width="760">
@@ -214,7 +213,7 @@ main.py                  Entry: dependency checks → crash logs → Qt startup
 ├── app/config/          Application configuration, migration and runtime paths
 ├── app/desktop/         Qt adapters, selection, clipboard, hotkeys and scheduled tasks
 ├── app/content/         File parsing, OCR and Markdown wiki links
-├── app/storage/         SQLite and JSON storage for notes, memories and sessions
+├── app/storage/         Markdown vault, SQLite metadata, JSON sessions and memories
 ├── app/observability/   Run traces and local diagnostic exports
 ├── app/tools/           Tool system
 │   ├── registry             Registration / discovery / execution / error classification and retry
@@ -244,7 +243,7 @@ Built-in tools inherit from `BuiltinTool`, declare `name / description / paramet
 
 - **GUI**: PyQt6 + [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets)
 - **Model access**: httpx shared transport and explicit protocol codecs
-- **Storage**: SQLite (notes, memory) + JSON (sessions, config)
+- **Storage**: Markdown files (note bodies and attachments), SQLite (note index, stickies, memory) + JSON (sessions, config)
 - **OCR**: RapidOCR (ONNX Runtime, local recognition)
 - **Scheduling**: APScheduler
 - **Other**: keyring (secrets), keyboard (global hotkeys), BeautifulSoup (web parsing)

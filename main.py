@@ -112,11 +112,12 @@ def _setup_crash_log():
 
 _setup_crash_log()
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
 from app.config.config import cfg
+from app.content.ocr_engine import get_shared_ocr_engine_service
 from app.storage.note_manager import NoteManager
 from app.desktop.scheduler import SchedulerManager
 from app.storage.session_manager import SessionManager
@@ -157,6 +158,7 @@ def main():
 
     custom_qss = apply_theme(cfg.get(cfg.theme))
     app.setStyleSheet(custom_qss)
+    get_shared_ocr_engine_service().warm_async()
     sessions = SessionManager()
     notes = NoteManager()
     scheduler = SchedulerManager()
@@ -167,9 +169,7 @@ def main():
     # FluentWindow 构造函数会重置内部样式，需要重新应用主题
     custom_qss = apply_theme(cfg.get(cfg.theme))
     app.setStyleSheet(custom_qss)
-    window.show()
-    # All model providers use HTTP; only local OCR needs background warmup.
-    window.schedule_ocr_warmup()
+    QTimer.singleShot(0, window.prepare_first_show)
 
     exit_code = app.exec()
     scheduler.stop()

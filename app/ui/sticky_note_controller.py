@@ -1,16 +1,22 @@
 """Sticky note window controller for the main window."""
 
-import logging
+from __future__ import annotations
+
 import json
+import logging
+from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from app.i18n import t
-from app.storage.note_manager import NoteManager
 from app.models.note import Note
-from app.ui.notes_dialog import NotesPanel
+from app.storage.note_manager import NoteManager
+from app.ui.sticky_note_features import prompt_save_sticky_template
 from app.ui.sticky_note_window import StickyNoteWindow
+
+if TYPE_CHECKING:
+    from app.ui.notes_dialog import NotesPanel
 
 logger = logging.getLogger(__name__)
 
@@ -19,11 +25,12 @@ class StickyNoteController(QObject):
     """Creates, restores, and synchronizes desktop sticky note windows."""
 
     note_updated = pyqtSignal(int, str, str)
+    notes_changed = pyqtSignal()
 
     def __init__(
         self,
         note_mgr: NoteManager,
-        notes_panel: NotesPanel,
+        notes_panel: NotesPanel | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -31,7 +38,8 @@ class StickyNoteController(QObject):
         self._notes_panel = notes_panel
         self._windows: list[StickyNoteWindow] = []
         self._by_id = {}
-        notes_panel._sticky_controller = self
+        if notes_panel is not None:
+            notes_panel._sticky_controller = self
         self._shutting_down = False
         app = QApplication.instance()
         app.screenAdded.connect(self._watch_screen)
@@ -67,9 +75,23 @@ class StickyNoteController(QObject):
                 self.remove_window(key)
             else:
                 window.update_content(note.title, note.content)
+        self.notes_changed.emit()
+
+    def _flush_library(self) -> bool:
+        return self._notes_panel is None or self._notes_panel._flush_current() is not False
+
+    def _refresh_notes(self):
+        if self._notes_panel is not None:
+            self._notes_panel.refresh()
+        self.notes_changed.emit()
+
+    def _dialog_parent(self) -> QWidget | None:
+        parent = self.parent()
+        return parent if isinstance(parent, QWidget) else self._notes_panel
 
     def create_note(self, source="empty"):
-        self._notes_panel._flush_current()
+        if not self._flush_library():
+            return None
         from app.ui.components.sticky_editor import StickyEditor
         editor = StickyEditor()
         settings = {}
@@ -91,7 +113,9 @@ class StickyNoteController(QObject):
         offset = len(self._windows) % 8 * 22
         self._notes.pin_note(note.id, x + offset, y + offset)
         win = self._show_window(note, x + offset, y + offset)
-        self._notes_panel.refresh()
+        win.raise_()
+        win.activateWindow()
+        self._refresh_notes()
         return win
 
     def create_from_hotkey(self):
@@ -107,10 +131,13 @@ class StickyNoteController(QObject):
                 self._show_window(note, x, y, visible=self._notes.get_sticky_settings(note.id)["visible"])
             except Exception:
                 logger.exception("Failed to restore pinned note %s", note.id)
+        self.notes_changed.emit()
 
     def toggle_visibility(self):
         """Hide/show all desktop note windows without closing or unpinning them."""
-        windows = list(dict.fromkeys(self._windows + self._notes_panel._pin_windows))
+        windows = self._windows[:]
+        if self._notes_panel is not None:
+            windows = list(dict.fromkeys(windows + self._notes_panel._pin_windows))
         visible = not any(window.isVisible() for window in windows)
         for window in windows:
             window.show_note() if visible else window.hide_note()
@@ -141,18 +168,24 @@ class StickyNoteController(QObject):
         self._by_id[note.id] = win
         self._windows.append(win)
         win.closed.connect(lambda w=win: self._on_closed(w))
-        win.content_changed.connect(self.note_updated)
-        win.delete_requested.connect(lambda _: self._notes_panel.refresh())
+        win.content_changed.connect(self._on_content_changed)
+        win.delete_requested.connect(self._refresh_notes)
+        win.template_saved.connect(self.notes_changed)
         win.new_requested.connect(self.create_note)
         win.duplicate_requested.connect(self.duplicate)
         win.manager_requested.connect(self.open_manager)
         win.reminder_requested.connect(self.edit_reminder)
         win.settings_changed.connect(self._settings_changed)
-        win._content_edit.editing_started.connect(lambda key=note.id: self._prepare_window_edit(key))
+        if self._notes_panel is not None:
+            win._content_edit.editing_started.connect(lambda key=note.id: self._prepare_window_edit(key))
         return win
 
+    def _on_content_changed(self, note_id: int, title: str, content: str):
+        self.note_updated.emit(note_id, title, content)
+        self.notes_changed.emit()
+
     def _prepare_window_edit(self, note_id):
-        if self._notes_panel._flush_current() is False:
+        if not self._flush_library():
             return
         note = self._notes.get(note_id)
         window = self._by_id.get(note_id)
@@ -161,27 +194,40 @@ class StickyNoteController(QObject):
 
     def prepare_library_edit(self, note_id):
         window = self._by_id.get(note_id)
-        if window and window._flush() is not False:
+        if self._notes_panel is not None and window and window._flush() is not False:
             self._notes_panel.refresh_note(note_id)
 
     def show_note(self, note_id):
-        self._notes_panel._flush_current()
+        if not self._flush_library():
+            return None
         note = self._notes.get(note_id)
         if not note:
-            return
+            return None
         if not note.is_pinned:
             x, y = self._screen_center(280, 260)
             self._notes.pin_note(note.id, x, y)
             note = self._notes.get(note.id)
-        self._notes.set_sticky_settings(note.id, visible=True)
-        return self._show_window(note, note.pin_position_x if note.pin_position_x is not None else 100,
-                                 note.pin_position_y if note.pin_position_y is not None else 100)
+        is_new_window = note.id not in self._by_id
+        if is_new_window:
+            self._notes.set_sticky_settings(note.id, visible=True)
+        win = self._show_window(note, note.pin_position_x if note.pin_position_x is not None else 100,
+                                note.pin_position_y if note.pin_position_y is not None else 100)
+        win.raise_()
+        win.activateWindow()
+        if is_new_window:
+            self._settings_changed(note.id)
+        return win
 
     def hide_note(self, note_id):
         if note_id in self._by_id:
             self._by_id[note_id].hide_note()
         else:
             self._notes.set_sticky_settings(note_id, visible=False)
+            self._settings_changed(note_id)
+
+    def is_note_visible(self, note_id: int) -> bool:
+        window = self._by_id.get(note_id)
+        return window is not None and window.isVisible()
 
     def remove_window(self, note_id):
         window = self._by_id.get(note_id)
@@ -189,9 +235,11 @@ class StickyNoteController(QObject):
             window.dispose()
 
     def duplicate(self, note_id):
-        self._notes_panel._flush_current()
-        if note_id in self._by_id:
-            self._by_id[note_id]._flush()
+        if not self._flush_library():
+            return None
+        window = self._by_id.get(note_id)
+        if window is not None and window._flush() is False:
+            return None
         note = self._notes.get(note_id)
         if not note:
             return
@@ -200,11 +248,51 @@ class StickyNoteController(QObject):
         self._notes.set_sticky_settings(new.id, **{k: settings[k] for k in ("color", "opacity", "width", "height", "font_family", "font_size")})
         if note.note_type == "sticky":
             self.show_note(new.id)
-        self._notes_panel.refresh()
+        if self._notes_panel is not None or note.note_type != "sticky":
+            self._refresh_notes()
         return new
+
+    def delete_note(self, note_id: int) -> bool:
+        """Confirm and move a desktop sticky note to the existing trash."""
+        note = self._notes.get(note_id)
+        if note is None or note.note_type != "sticky":
+            return False
+        if QMessageBox.question(
+            self._dialog_parent(), t("notes.delete.title"), t("notes.delete.msgOne"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes or not self._flush_library():
+            return False
+        window = self._by_id.get(note_id)
+        if window is not None and window._flush() is False:
+            return False
+        self._notes.delete(note_id)
+        self.remove_window(note_id)
+        self._refresh_notes()
+        return True
+
+    def save_template(self, note_id: int) -> int | None:
+        """Save a sticky note as a template from the manager."""
+        window = self._by_id.get(note_id)
+        if not self._flush_library() or (window is not None and window._flush() is False):
+            return None
+        note = self._notes.get(note_id)
+        if note is None or note.note_type != "sticky":
+            return None
+        template_id = prompt_save_sticky_template(
+            self._notes, self._dialog_parent(), note.content, self._notes.get_sticky_settings(note_id),
+        )
+        if template_id is not None:
+            self.notes_changed.emit()
+        return template_id
 
     def open_manager(self):
         parent = self.parent()
+        if parent and hasattr(parent, "_open_sticky_manager"):
+            parent._open_sticky_manager()
+            return
+        if self._notes_panel is None:
+            return
         if parent and hasattr(parent, "_switch_view"):
             parent._switch_view(1)
             parent._show_window()
@@ -215,7 +303,9 @@ class StickyNoteController(QObject):
         from app.ui.sticky_reminders import StickyReminderDialog
         service = getattr(self, "reminders", None)
         if service:
-            dialog = StickyReminderDialog(service, note_id, self._by_id.get(note_id) or self._notes_panel)
+            window = self._by_id.get(note_id)
+            parent = window if window is not None and window.isVisible() else self._dialog_parent()
+            dialog = StickyReminderDialog(service, note_id, parent)
             dialog.exec()
             dialog.deleteLater()
             self._settings_changed(note_id)
@@ -224,11 +314,13 @@ class StickyNoteController(QObject):
         window = self._by_id.get(note_id)
         if window:
             window.refresh_reminder()
-        self._notes_panel._refresh_sticky_metadata()
-        if self._notes_panel._current_note_id == note_id:
-            locked = self._notes.get_sticky_settings(note_id)["locked"]
-            self._notes_panel._sticky_edit.setReadOnly(locked)
-            self._notes_panel._title_edit.setReadOnly(locked)
+        if self._notes_panel is not None:
+            self._notes_panel._refresh_sticky_metadata()
+            if self._notes_panel._current_note_id == note_id:
+                locked = self._notes.get_sticky_settings(note_id)["locked"]
+                self._notes_panel._sticky_edit.setReadOnly(locked)
+                self._notes_panel._title_edit.setReadOnly(locked)
+        self.notes_changed.emit()
 
     def shutdown(self):
         self._shutting_down = True

@@ -1,0 +1,703 @@
+"""Local Qt WebEngine host for the Markdown note editor."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import logging
+import re
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path, PurePosixPath
+from threading import Lock, Thread
+from urllib.parse import quote, unquote, urlsplit
+
+from PyQt6.QtCore import QObject, Qt, QUrl, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices
+from PyQt6.QtWebChannel import QWebChannel
+from PyQt6.QtWebEngineCore import (
+    QWebEnginePage,
+    QWebEngineProfile,
+    QWebEngineSettings,
+    QWebEngineUrlRequestInfo,
+    QWebEngineUrlRequestInterceptor,
+)
+from PyQt6.QtWebEngineWidgets import QWebEngineView
+from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+from qfluentwidgets import Theme
+
+from app.config.runtime_paths import BUNDLE_DIR
+from app.i18n import current_language
+from app.storage.markdown_vault import MarkdownVault
+from app.ui.style import contrasting_text, get_current_theme, theme_text_color
+
+logger = logging.getLogger(__name__)
+
+_NOTE_EDITOR_RESOURCE_DIR = BUNDLE_DIR / "resources" / "note_editor"
+_IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"})
+_CHANNEL_SCRIPT_PATH = "/qtwebchannel/qwebchannel.js"
+_MISSING_RESOURCE = "__nemo_missing_note_editor_resource__"
+MAX_IMAGE_ATTACHMENT_BYTES = 20 * 1024 * 1024
+
+
+def _same_origin(url: QUrl, origin: QUrl) -> bool:
+    return (
+        url.isValid()
+        and url.scheme() == origin.scheme()
+        and url.host() == origin.host()
+        and url.port(-1) == origin.port(-1)
+        and not url.userInfo()
+    )
+
+
+def _is_allowed_note_request(url: QUrl, origin: QUrl) -> bool:
+    if (
+        url.scheme() == "qrc"
+        and not url.host()
+        and url.path() == _CHANNEL_SCRIPT_PATH
+        and not url.query()
+        and not url.fragment()
+    ):
+        return True
+    return _same_origin(url, origin)
+
+
+class _NoteRequestInterceptor(QWebEngineUrlRequestInterceptor):
+    def __init__(self, origin: QUrl, parent: QObject | None = None):
+        super().__init__(parent)
+        self._origin = QUrl(origin)
+
+    def interceptRequest(self, info: QWebEngineUrlRequestInfo) -> None:
+        info.block(not _is_allowed_note_request(info.requestUrl(), self._origin))
+
+
+def _resolve_below(root: Path, relative: str) -> Path | None:
+    if not isinstance(relative, str) or not relative or "\\" in relative:
+        return None
+    if any(ord(character) < 32 for character in relative):
+        return None
+    posix_path = PurePosixPath(relative)
+    if (
+        posix_path.is_absolute()
+        or posix_path.as_posix() != relative
+        or any(part in {"", ".", ".."} for part in posix_path.parts)
+    ):
+        return None
+    try:
+        root_path = root.resolve(strict=True)
+        candidate = root_path.joinpath(*posix_path.parts).resolve(strict=True)
+        candidate.relative_to(root_path)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _resolve_vault_asset(vault_root: Path | None, relative: str) -> Path | None:
+    if vault_root is None:
+        return None
+    suffix = PurePosixPath(relative).suffix.lower() if isinstance(relative, str) else ""
+    if suffix not in _IMAGE_EXTENSIONS:
+        return None
+    return _resolve_below(vault_root, relative)
+
+
+def _resolve_resource(resource_root: Path, relative: str) -> Path | None:
+    if relative == "":
+        relative = "index.html"
+    return _resolve_below(resource_root, relative)
+
+
+def _validated_external_url(value: str) -> QUrl | None:
+    if not isinstance(value, str) or not value or any(ord(character) < 32 for character in value):
+        return None
+    url = QUrl(value)
+    if (
+        not url.isValid()
+        or url.scheme().lower() not in {"http", "https"}
+        or not url.host()
+        or url.userInfo()
+    ):
+        return None
+    return url
+
+
+def _decode_pasted_image(base64_data: str) -> bytes:
+    if not isinstance(base64_data, str) or not base64_data:
+        raise ValueError("Image data must be a non-empty base64 string")
+    max_encoded_length = ((MAX_IMAGE_ATTACHMENT_BYTES + 2) // 3) * 4
+    if len(base64_data) > max_encoded_length:
+        raise ValueError("Image attachment exceeds the 20 MiB limit")
+    try:
+        data = base64.b64decode(base64_data, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("Image data is not valid base64") from exc
+    if not data:
+        raise ValueError("Image data must not be empty")
+    if len(data) > MAX_IMAGE_ATTACHMENT_BYTES:
+        raise ValueError("Image attachment exceeds the 20 MiB limit")
+    if base64.b64encode(data).decode("ascii") != base64_data:
+        raise ValueError("Image data must use canonical base64 encoding")
+    return data
+
+
+def _safe_attachment_name(filename: str) -> tuple[str, str]:
+    if (
+        not isinstance(filename, str)
+        or not filename
+        or len(filename) > 255
+        or "/" in filename
+        or "\\" in filename
+        or any(ord(character) < 32 for character in filename)
+    ):
+        raise ValueError("Image filename must be a plain filename")
+    suffix = Path(filename).suffix.lower()
+    if suffix not in _IMAGE_EXTENSIONS:
+        raise ValueError("Image filename must use a supported image extension")
+    stem = filename[:-len(suffix)]
+    safe_stem = "".join(
+        character if character.isalnum() or character in "._-" else "-"
+        for character in stem
+    ).strip(".-_")
+    return (safe_stem[:64] or "image"), suffix
+
+
+def _resolve_markdown_path(vault_root: Path | None, markdown_path: Path | str | None) -> Path | None:
+    if markdown_path is None:
+        return None
+    if vault_root is None:
+        raise ValueError("A vault root is required for the Markdown file")
+    if not isinstance(markdown_path, (str, Path)) or not str(markdown_path):
+        raise ValueError("Markdown file path is invalid")
+    try:
+        root = vault_root.resolve(strict=True)
+        candidate = Path(markdown_path).expanduser()
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        resolved = candidate.resolve(strict=False)
+        resolved.relative_to(root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("Markdown file must stay inside the vault") from exc
+    if resolved == root or resolved.suffix.lower() != ".md" or not resolved.parent.is_dir():
+        raise ValueError("Markdown file must have a .md path in an existing vault folder")
+    return resolved
+
+
+def _resolve_vault_root(value: Path | str | None) -> Path | None:
+    if value is None:
+        return None
+    try:
+        root = Path(value).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("Vault root must be an existing directory") from exc
+    if not root.is_dir():
+        raise ValueError("Vault root must be an existing directory")
+    return root
+
+
+class _VaultRoot:
+    """Thread-safe vault path shared by the UI and the local HTTP server."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._path: Path | None = None
+
+    def set(self, path: Path | None) -> None:
+        with self._lock:
+            self._path = path
+
+    def get(self) -> Path | None:
+        with self._lock:
+            return self._path
+
+
+class _NoteResourceHandler(SimpleHTTPRequestHandler):
+    """Serve packaged editor files and image assets contained in the active vault."""
+
+    def __init__(self, *args, resource_root: Path, vault_root: _VaultRoot, **kwargs):
+        self._resource_root = resource_root.resolve()
+        self._vault_root = vault_root
+        super().__init__(*args, directory=str(self._resource_root), **kwargs)
+
+    def log_message(self, format: str, *args) -> None:
+        logger.debug("Note editor HTTP: " + format, *args)
+
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def list_directory(self, path: str):
+        self.send_error(404)
+        return None
+
+    def translate_path(self, path: str) -> str:
+        decoded = unquote(urlsplit(path).path)
+        if "\x00" in decoded:
+            return str(self._resource_root / _MISSING_RESOURCE)
+
+        if decoded == "/vault" or decoded.startswith("/vault/"):
+            if not decoded.startswith("/vault/"):
+                return str(self._resource_root / _MISSING_RESOURCE)
+            relative = decoded[len("/vault/"):]
+            asset = _resolve_vault_asset(self._vault_root.get(), relative)
+            return str(asset) if asset is not None else str(self._resource_root / _MISSING_RESOURCE)
+
+        if not decoded.startswith("/"):
+            return str(self._resource_root / _MISSING_RESOURCE)
+        relative = decoded.lstrip("/")
+        resource = _resolve_resource(self._resource_root, relative)
+        return str(resource) if resource is not None else str(self._resource_root / _MISSING_RESOURCE)
+
+
+class _NotePage(QWebEnginePage):
+    def __init__(self, profile: QWebEngineProfile, origin: QUrl, parent=None):
+        super().__init__(profile, parent)
+        self._origin = QUrl(origin)
+
+    def acceptNavigationRequest(self, url: QUrl, navigation_type, is_main_frame: bool) -> bool:
+        if not is_main_frame or not _same_origin(url, self._origin):
+            return False
+        return url.path() in {"/", "/index.html"}
+
+
+class _NoteBridge(QObject):
+    editor_initialized = pyqtSignal()
+    documentLoaded = pyqtSignal(str, str, int, str)
+    paletteChanged = pyqtSignal("QVariantMap")
+    saveFailed = pyqtSignal(str)
+    documentSaved = pyqtSignal(int)
+    applyContent = pyqtSignal(str, int)
+    imageSaved = pyqtSignal(str)
+    imageSaveFailed = pyqtSignal(str)
+    contentReceived = pyqtSignal(str, int)
+    wikiLinkReceived = pyqtSignal(str)
+    externalUrlReceived = pyqtSignal(str)
+
+    def __init__(self, image_saver=None, parent: QObject | None = None):
+        super().__init__(parent)
+        self._content = ""
+        self._title = ""
+        self._revision = 0
+        self._asset_base = ""
+        self._editor_ready = False
+        self._palette: dict[str, str] = {}
+        self._image_saver = image_saver
+
+    def set_palette(self, palette: dict[str, str]) -> None:
+        self._palette = palette
+        if self._editor_ready:
+            self.paletteChanged.emit(palette)
+
+    def set_document(self, content: str, title: str, revision: int, asset_base: str = "") -> None:
+        self._content = content
+        self._title = title
+        self._revision = revision
+        self._asset_base = asset_base
+        if self._editor_ready:
+            self.documentLoaded.emit(self._content, self._title, self._revision, self._asset_base)
+
+    def reset_editor(self) -> None:
+        self._editor_ready = False
+
+    @pyqtSlot()
+    def editorReady(self) -> None:
+        self._editor_ready = True
+        self.paletteChanged.emit(self._palette)
+        self.documentLoaded.emit(self._content, self._title, self._revision, self._asset_base)
+
+    @pyqtSlot()
+    def editorInitialized(self) -> None:
+        if self._editor_ready:
+            self.editor_initialized.emit()
+
+    @pyqtSlot(str)
+    @pyqtSlot(str, int)
+    def contentChanged(self, content: str, revision: int | None = None) -> None:
+        if revision is None:
+            revision = self._revision
+        if revision < self._revision:
+            return
+        self._content = content
+        self._revision = revision
+        self.contentReceived.emit(content, revision)
+
+    @pyqtSlot(str)
+    def openWikiLink(self, target: str) -> None:
+        target = target.strip()
+        if target and not any(ord(character) < 32 for character in target):
+            self.wikiLinkReceived.emit(target)
+
+    @pyqtSlot(str)
+    def openExternalUrl(self, value: str) -> None:
+        url = _validated_external_url(value)
+        if url is not None:
+            self.externalUrlReceived.emit(url.toString())
+
+    def apply_content(self, content: str, new_revision: int) -> None:
+        if new_revision != self._revision + 1:
+            return
+        self._content = content
+        self._revision = new_revision
+        self.applyContent.emit(content, new_revision)
+
+    def mark_saved(self, revision: int) -> None:
+        self.documentSaved.emit(revision)
+
+    @pyqtSlot(str, str)
+    def savePastedImage(self, base64_data: str, filename: str) -> None:
+        if self._image_saver is None:
+            message = "Image saving is unavailable without an active Markdown file"
+            self.imageSaveFailed.emit(message)
+            self.saveFailed.emit(message)
+            return
+        try:
+            reference = self._image_saver(base64_data, filename)
+        except (OSError, TypeError, ValueError) as exc:
+            message = str(exc) or "Could not save the pasted image"
+            self.imageSaveFailed.emit(message)
+            self.saveFailed.emit(message)
+        else:
+            self.imageSaved.emit(reference)
+
+
+def _stop_server(server: ThreadingHTTPServer, thread: Thread) -> None:
+    if thread.is_alive():
+        server.shutdown()
+    server.server_close()
+    thread.join(timeout=2)
+
+
+class NoteEditorHost(QWidget):
+    """QWebEngine-based Markdown editor host with a loopback-only resource boundary."""
+
+    contentChanged = pyqtSignal(str, int)
+    documentSaved = pyqtSignal(int)
+    wikiLinkRequested = pyqtSignal(str)
+    externalLinkRequested = pyqtSignal(str)
+    imageSaved = pyqtSignal(str)
+    imageSaveFailed = pyqtSignal(str)
+    saveFailed = pyqtSignal(str)
+    startup_finished = pyqtSignal(bool)
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        resource_dir: Path | str | None = None,
+        vault_root: Path | str | None = None,
+        markdown_path: Path | str | None = None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("noteEditorHost")
+        self._resource_root = Path(resource_dir or _NOTE_EDITOR_RESOURCE_DIR).expanduser().resolve()
+        self._content = ""
+        self._title = ""
+        self._revision = 0
+        self._vault_root = _VaultRoot()
+        initial_vault_root = _resolve_vault_root(vault_root)
+        self._vault_root.set(initial_vault_root)
+        self._markdown_path = _resolve_markdown_path(initial_vault_root, markdown_path)
+        self._server: ThreadingHTTPServer | None = None
+        self._server_thread: Thread | None = None
+        self._profile: QWebEngineProfile | None = None
+        self._interceptor: _NoteRequestInterceptor | None = None
+        self._channel: QWebChannel | None = None
+        self._bridge: _NoteBridge | None = None
+        self._page: _NotePage | None = None
+        self._view: QWebEngineView | None = None
+        self._editor_url: QUrl | None = None
+        self._load_started = False
+        self._startup_finished = False
+        self._retry_on_show = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        index_path = self._resource_root / "index.html"
+        if not index_path.is_file():
+            message = QLabel("Note editor resources are missing.", self)
+            message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            message.setWordWrap(True)
+            layout.addWidget(message)
+            return
+
+        self._start_server()
+        self._profile = QWebEngineProfile(self)
+        origin = QUrl(f"http://127.0.0.1:{self._server.server_port}")
+        self._editor_url = QUrl(origin)
+        self._editor_url.setPath("/index.html")
+        self._editor_url.setQuery(f"lang={current_language()}")
+        self._interceptor = _NoteRequestInterceptor(origin, self._profile)
+        self._profile.setUrlRequestInterceptor(self._interceptor)
+        self._page = _NotePage(self._profile, origin, self)
+        self._configure_page(self._page)
+
+        self._bridge = _NoteBridge(self._save_pasted_image, self)
+        self._bridge.contentReceived.connect(self._on_content_changed)
+        self._bridge.documentSaved.connect(self._on_document_saved)
+        self._bridge.wikiLinkReceived.connect(self.wikiLinkRequested)
+        self._bridge.externalUrlReceived.connect(self._open_external_url)
+        self._bridge.imageSaved.connect(self.imageSaved)
+        self._bridge.imageSaveFailed.connect(self.imageSaveFailed)
+        self._bridge.saveFailed.connect(self.saveFailed)
+        self._bridge.editor_initialized.connect(self._on_editor_initialized)
+        self._channel = QWebChannel(self._page)
+        self._channel.registerObject("noteBridge", self._bridge)
+        self._page.setWebChannel(self._channel)
+
+        self._view = QWebEngineView(self)
+        self._view.setPage(self._page)
+        self._view.loadFinished.connect(self._on_load_finished)
+        self._page.renderProcessTerminated.connect(self._on_load_failed)
+        layout.addWidget(self._view)
+        self._apply_palette()
+        QApplication.instance().paletteChanged.connect(self._apply_palette)
+
+        server = self._server
+        server_thread = self._server_thread
+        self.destroyed.connect(lambda *_: _stop_server(server, server_thread))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._retry_on_show:
+            self._retry_on_show = False
+            self._load_started = False
+            self._bridge.reset_editor()
+        self.start_loading()
+
+    def start_loading(self) -> None:
+        """Start the editor page even when the workspace is hidden."""
+        if self._load_started:
+            return
+        self._load_started = True
+        if self._view is None or self._editor_url is None:
+            self._finish_startup(False)
+            return
+        self._view.load(self._editor_url)
+
+    def _on_editor_initialized(self) -> None:
+        self._finish_startup(True)
+
+    def _on_load_finished(self, ok: bool) -> None:
+        if not ok:
+            self._on_load_failed()
+
+    def _on_load_failed(self, *_args) -> None:
+        if self._view is None or self._startup_finished or not self._load_started:
+            return
+        self._retry_on_show = not self.isVisible()
+        self._finish_startup(False)
+
+    def _finish_startup(self, ok: bool) -> None:
+        if not self._startup_finished:
+            self._startup_finished = True
+            self.startup_finished.emit(ok)
+
+    def _apply_palette(self) -> None:
+        """Match the Qt theme without reloading the editor or its document."""
+        if self._page is None or self._bridge is None:
+            return
+        theme = get_current_theme()
+        self._page.setBackgroundColor(QColor(theme["surface_solid"]))
+        self._bridge.set_palette({
+            "scheme": "dark" if theme["mode"] == Theme.DARK else "light",
+            "surface": theme["surface_solid"],
+            "raised": theme["surface_raised"],
+            "border": theme["border_solid"],
+            "text": theme_text_color("text", theme),
+            "secondary": theme_text_color("text_secondary", theme),
+            "accent": theme["accent"],
+            "accent-ink": theme_text_color("accent", theme),
+            "accent-contrast": contrasting_text(theme["accent"]),
+            "code-ink": theme_text_color("accent", theme, background=theme["surface_raised"]),
+            "selection": theme["accent_light"],
+            "active": theme["accent_subtle"],
+            "scrollbar": theme["scrollbar_hover"],
+        })
+
+    def _start_server(self) -> None:
+        handler = partial(
+            _NoteResourceHandler,
+            resource_root=self._resource_root,
+            vault_root=self._vault_root,
+        )
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self._server.daemon_threads = True
+        self._server_thread = Thread(target=self._server.serve_forever, daemon=True)
+        self._server_thread.start()
+
+    @staticmethod
+    def _configure_page(page: _NotePage) -> None:
+        settings = page.settings()
+        attributes = QWebEngineSettings.WebAttribute
+        settings.setAttribute(attributes.JavascriptEnabled, True)
+        for attribute in (
+            attributes.JavascriptCanOpenWindows,
+            attributes.JavascriptCanAccessClipboard,
+            attributes.LocalContentCanAccessFileUrls,
+            attributes.LocalContentCanAccessRemoteUrls,
+            attributes.PluginsEnabled,
+            attributes.FullScreenSupportEnabled,
+            attributes.AllowRunningInsecureContent,
+        ):
+            settings.setAttribute(attribute, False)
+
+    def set_document(
+        self,
+        content: str,
+        title: str,
+        revision: int,
+        asset_base: Path | str | None = None,
+        markdown_path: Path | str | None = None,
+        *,
+        vault_root: Path | str | None = None,
+    ) -> None:
+        if not isinstance(content, str) or not isinstance(title, str):
+            raise TypeError("Note content and title must be strings")
+        if isinstance(revision, bool) or not isinstance(revision, int):
+            raise TypeError("Note revision must be an integer")
+        if asset_base is not None and vault_root is not None:
+            raise ValueError("Specify either vault_root or asset_base")
+        root_value = vault_root if vault_root is not None else asset_base
+        resolved_root = self._vault_root.get() if root_value is None else _resolve_vault_root(root_value)
+        resolved_markdown_path = _resolve_markdown_path(resolved_root, markdown_path)
+
+        self._content = content
+        self._title = title
+        self._revision = revision
+        self._vault_root.set(resolved_root)
+        self._markdown_path = resolved_markdown_path
+        asset_base_url = ""
+        if resolved_root is not None and resolved_markdown_path is not None and self._server is not None:
+            directory = resolved_markdown_path.parent.relative_to(resolved_root).as_posix()
+            encoded_directory = "" if directory == "." else quote(directory, safe="/") + "/"
+            asset_base_url = f"http://127.0.0.1:{self._server.server_port}/vault/{encoded_directory}"
+        if self._bridge is not None:
+            self._bridge.set_document(content, title, revision, asset_base_url)
+
+    def set_markdown_path(self, vault_root: Path | str, markdown_path: Path | str) -> None:
+        resolved_root = _resolve_vault_root(vault_root)
+        resolved_markdown_path = _resolve_markdown_path(resolved_root, markdown_path)
+        if resolved_root is None or resolved_markdown_path is None:
+            raise ValueError("A vault root and Markdown file path are required")
+        self._vault_root.set(resolved_root)
+        self._markdown_path = resolved_markdown_path
+
+    def apply_content(self, content: str, new_revision: int) -> None:
+        if not isinstance(content, str):
+            raise TypeError("Note content must be a string")
+        if isinstance(new_revision, bool) or not isinstance(new_revision, int):
+            raise TypeError("Note revision must be an integer")
+        if new_revision != self._revision + 1:
+            return
+        self._content = content
+        self._revision = new_revision
+        if self._bridge is not None:
+            self._bridge.apply_content(content, new_revision)
+
+    def mark_saved(self, revision: int) -> None:
+        if isinstance(revision, bool) or not isinstance(revision, int):
+            raise TypeError("Note revision must be an integer")
+        if self._bridge is not None:
+            self._bridge.mark_saved(revision)
+        else:
+            self.documentSaved.emit(revision)
+
+    def request_snapshot(self, callback) -> None:
+        if not callable(callback):
+            raise TypeError("Snapshot callback must be callable")
+        if self._page is None:
+            callback(None)
+            return
+
+        def received(snapshot) -> None:
+            if isinstance(snapshot, str):
+                self._on_content_changed(snapshot, self._revision)
+            elif isinstance(snapshot, dict) and isinstance(snapshot.get("content"), str):
+                revision = snapshot.get("revision", self._revision)
+                if isinstance(revision, int) and not isinstance(revision, bool):
+                    self._on_content_changed(snapshot["content"], revision)
+            callback(snapshot)
+
+        self._page.runJavaScript(
+            "window.nemoNotes && typeof window.nemoNotes.requestSnapshot === 'function' "
+            "? window.nemoNotes.requestSnapshot() : null",
+            received,
+        )
+
+    def focusEditor(self) -> None:
+        if self._page is None:
+            return
+        self._page.runJavaScript("""(() => {
+            const editor = window.noteEditor;
+            if (editor && typeof editor.focusEditor === 'function') {
+                editor.focusEditor();
+                return;
+            }
+            document.querySelector('.cm-content, [contenteditable="true"], textarea')?.focus();
+        })()""")
+
+    def _on_content_changed(self, content: str, revision: int) -> None:
+        if revision < self._revision:
+            return
+        self._content = content
+        self._revision = revision
+        self.contentChanged.emit(content, revision)
+
+    def _on_document_saved(self, revision: int) -> None:
+        self.documentSaved.emit(revision)
+
+    def _save_pasted_image(self, base64_data: str, filename: str) -> str:
+        image_data = _decode_pasted_image(base64_data)
+        image_stem, image_extension = _safe_attachment_name(filename)
+        vault_root = self._vault_root.get()
+        markdown_path = self._markdown_path
+        markdown_path = _resolve_markdown_path(vault_root, markdown_path)
+        if vault_root is None or markdown_path is None:
+            raise ValueError("Open a Markdown file in a vault before pasting an image")
+        reference = MarkdownVault(vault_root).add_attachment(
+            markdown_path,
+            image_data,
+            filename=f"image{image_extension}",
+        )
+        return f"![{image_stem}](<{reference}>)"
+
+    def _open_external_url(self, value: str) -> None:
+        url = _validated_external_url(value)
+        if url is None:
+            return
+        QDesktopServices.openUrl(url)
+        self.externalLinkRequested.emit(url.toString())
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._shutdown()
+        super().closeEvent(event)
+
+    def _shutdown(self) -> None:
+        view, page, profile = self._view, self._page, self._profile
+        interceptor = self._interceptor
+        server, server_thread = self._server, self._server_thread
+        self._view = None
+        self._page = None
+        self._profile = None
+        self._interceptor = None
+        self._channel = None
+        self._bridge = None
+        self._server = None
+        self._server_thread = None
+        self._retry_on_show = False
+
+        if view is not None:
+            view.stop()
+            view.deleteLater()
+        if profile is not None:
+            profile.setUrlRequestInterceptor(None)
+        if interceptor is not None:
+            interceptor.deleteLater()
+        if page is not None:
+            page.deleteLater()
+        if profile is not None:
+            profile.deleteLater()
+        if server is not None and server_thread is not None:
+            _stop_server(server, server_thread)

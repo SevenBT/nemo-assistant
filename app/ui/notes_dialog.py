@@ -539,7 +539,9 @@ class NotesPanel(QWidget):
         if checked:
             content = self._md_editor.toPlainText()
             from app.ui.style import _current_dark_mode
-            self._md_preview.set_content(content, base_path=NOTES_IMAGES_DIR.parent, dark=_current_dark_mode)
+            note_path = self._mgr.note_file_path(note.id)
+            base_path = note_path.parent if note_path else NOTES_IMAGES_DIR.parent
+            self._md_preview.set_content(content, base_path=base_path, dark=_current_dark_mode)
             self._md_editor.hide()
             self._md_preview.show()
         else:
@@ -814,6 +816,12 @@ class NotesPanel(QWidget):
         self._title_edit.blockSignals(False)
         locked = note.note_type == "sticky" and self._mgr.get_sticky_settings(note.id)["locked"]
         self._title_edit.setReadOnly(locked)
+        note_path = self._mgr.note_file_path(note.id)
+        asset_directory = self._mgr.note_asset_directory(note.id) if note_path else None
+        self._md_editor.set_images_dir(
+            asset_directory or NOTES_IMAGES_DIR,
+            f".nemo-assets/{note.id}" if asset_directory else "images",
+        )
 
         if note.note_type == "sticky":
             self._md_editor.hide()
@@ -855,7 +863,11 @@ class NotesPanel(QWidget):
 
             if self._preview_mode:
                 from app.ui.style import _current_dark_mode
-                self._md_preview.set_content(note.content, base_path=NOTES_IMAGES_DIR.parent, dark=_current_dark_mode)
+                self._md_preview.set_content(
+                    note.content,
+                    base_path=note_path.parent if note_path else NOTES_IMAGES_DIR.parent,
+                    dark=_current_dark_mode,
+                )
                 self._md_editor.hide()
                 self._md_preview.show()
             else:
@@ -1099,6 +1111,7 @@ class NotesPanel(QWidget):
 
     def _clear_editor(self):
         self._editor_dirty = False
+        self._md_editor.set_images_dir(NOTES_IMAGES_DIR, "images")
         self._title_edit.blockSignals(True)
         self._md_editor.blockSignals(True)
         self._sticky_edit.blockSignals(True)
@@ -1236,15 +1249,13 @@ class NotesPanel(QWidget):
         self._show_status(t("notes.status.copied"))
 
     def _duplicate_note(self, note_id: int):
-        if self._sticky_controller:
-            self._flush_current()
-            return self._sticky_controller.duplicate(note_id)
         note = self._mgr.get(note_id)
         if not note:
             return
         self._flush_current()
-        new_note = self._mgr.create(note_type=note.note_type)
-        self._mgr.update(new_note.id, t("notes.copyName", title=note.title), note.content)
+        if note.note_type == "sticky" and self._sticky_controller:
+            return self._sticky_controller.duplicate(note_id)
+        self._mgr.duplicate(note_id, title=t("notes.copyName", title=note.title))
         self._load()
         self._show_status(t("notes.status.duplicated"))
 

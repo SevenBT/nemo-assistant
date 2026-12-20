@@ -30,7 +30,7 @@ from qfluentwidgets import (
 # ── Path constants ────────────────────────────────────────────────────
 
 from app.config.runtime_paths import (BASE_DIR, BUNDLE_DIR, CONFIG_DIR, DATA_DIR, SESSIONS_DIR,
-    NOTES_DIR, NOTES_IMAGES_DIR, TRASH_DIR, SCREENSHOTS_DIR, TOOLS_DIR, ASSETS_DIR)
+    NOTES_DIR, NOTES_VAULT_DIR, NOTES_IMAGES_DIR, TRASH_DIR, SCREENSHOTS_DIR, TOOLS_DIR, ASSETS_DIR)
 
 # ── Model metadata ────────────────────────────────────────────────────
 
@@ -160,6 +160,7 @@ class AppConfig(QConfig):
     editorFontSize = RangeConfigItem(
         "Editor", "EditorFontSize", 15, RangeValidator(8, 36)
     )
+    noteVaultPath = ConfigItem("Notes", "VaultPath", str(NOTES_VAULT_DIR))
 
     # -- Window --
     edgeSnap = ConfigItem("Window", "EdgeSnap", True, BoolValidator())
@@ -208,7 +209,7 @@ class AppConfig(QConfig):
     # -- Tools --
     searchProvider = OptionsConfigItem(
         "Tools", "SearchProvider", "bocha",
-        OptionsValidator(["ddg", "bing", "tavily", "brave", "bocha", "keenable"]),
+        OptionsValidator(["ddg", "bing", "tavily", "brave", "bocha", "keenable", "firecrawl"]),
     )
     toolWorkspace = ConfigItem("Tools", "Workspace", "")
     saveDir = ConfigItem("Tools", "SaveDir", "")
@@ -280,6 +281,7 @@ class AppConfig(QConfig):
     settingsHeight = ConfigItem("Layout", "SettingsHeight", 540)
     settingsPage = ConfigItem("Layout", "SettingsPage", 0)
     canvasEditorGeometry = ConfigItem("Layout", "CanvasEditorGeometry", "")
+    notesWorkspaceSplitter = ConfigItem("Layout", "NotesWorkspaceSplitter", [260, 800, 340])
 
     def save(self):
         """原子写入：先写临时文件再 os.replace，防止写入中断导致配置损坏。"""
@@ -316,7 +318,7 @@ def set_litellm_provider_api_key(provider: str, key: str) -> None:
 
 def _ensure_dirs() -> None:
     for d in [
-        CONFIG_DIR, DATA_DIR, SESSIONS_DIR, NOTES_DIR, NOTES_IMAGES_DIR,
+        CONFIG_DIR, DATA_DIR, SESSIONS_DIR, NOTES_DIR, NOTES_VAULT_DIR, NOTES_IMAGES_DIR,
         TRASH_DIR, SCREENSHOTS_DIR,
     ]:
         d.mkdir(parents=True, exist_ok=True)

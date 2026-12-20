@@ -51,6 +51,7 @@ class DatabaseManager:
                 name TEXT NOT NULL,
                 parent_id INTEGER,
                 sort_order INTEGER NOT NULL DEFAULT 0,
+                path TEXT,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (parent_id) REFERENCES folders(id) ON DELETE CASCADE
             );
@@ -61,6 +62,10 @@ class DatabaseManager:
                 content TEXT NOT NULL DEFAULT '',
                 note_type TEXT NOT NULL DEFAULT 'note',
                 folder_id INTEGER,
+                source_path TEXT,
+                file_hash TEXT,
+                file_mtime_ns INTEGER,
+                file_size INTEGER,
                 priority TEXT,
                 due_date TEXT,
                 recurrence TEXT,
@@ -125,6 +130,20 @@ class DatabaseManager:
         if "folder_id" not in cols:
             conn.execute("ALTER TABLE notes ADD COLUMN folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL")
             conn.commit()
+        if "source_path" not in cols:
+            conn.execute("ALTER TABLE notes ADD COLUMN source_path TEXT")
+            conn.commit()
+        if "file_hash" not in cols:
+            conn.execute("ALTER TABLE notes ADD COLUMN file_hash TEXT")
+            conn.commit()
+        for column, column_type in (("file_mtime_ns", "INTEGER"), ("file_size", "INTEGER")):
+            if column not in cols:
+                conn.execute(f"ALTER TABLE notes ADD COLUMN {column} {column_type}")
+                conn.commit()
+        folder_cols = [r[1] for r in conn.execute("PRAGMA table_info(folders)").fetchall()]
+        if "path" not in folder_cols:
+            conn.execute("ALTER TABLE folders ADD COLUMN path TEXT")
+            conn.commit()
         if "sort_order" not in cols:
             conn.execute("ALTER TABLE notes ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
             # Initialise sort_order from current updated_at ordering so existing notes keep their visual order
@@ -152,6 +171,7 @@ class DatabaseManager:
             CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name);
             CREATE INDEX IF NOT EXISTS idx_attachments_note_id ON attachments(note_id);
             CREATE INDEX IF NOT EXISTS idx_folders_parent_id ON folders(parent_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_path ON folders(path) WHERE path IS NOT NULL;
             """
         )
         conn.commit()
