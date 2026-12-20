@@ -16,7 +16,9 @@ from PyQt6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QToolButton,
 from qfluentwidgets import (
     FluentIcon,
     SearchLineEdit,
+    SegmentedToolWidget,
     SegmentedWidget,
+    TransparentToggleToolButton,
     TransparentToolButton,
     ToolTipFilter,
     ToolTipPosition,
@@ -184,7 +186,7 @@ class TitleBar(QWidget):
 
         # Notes controls
         self._notes_toggle = self._make_tool_btn(
-            FluentIcon.MENU, t("titlebar.toggleNotesList"), lambda: self._win._notes_panel.toggle_list()
+            FluentIcon.MENU, t("titlebar.toggleNotesList"), lambda: self._win._toggle_notes_list()
         )
         self._notes_toggle.hide()
         nav_layout.addWidget(self._notes_toggle)
@@ -196,23 +198,33 @@ class TitleBar(QWidget):
         self._notes_search.hide()
         nav_layout.addWidget(self._notes_search)
 
-        # ── Right: nav + screenshot (always visible, right-aligned) ───
+        # ── Right: navigation and global actions ─────────────────────
         nav_layout.addStretch()
 
         self._nav = SegmentedWidget()
+        self._compact_nav = SegmentedToolWidget()
         self._nav.setFont(QApplication.font())
-        self._nav.setFixedHeight(32)
-        self._nav.setSizePolicy(
-            QSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        )
-        self._nav.addItem("chat", t("nav.chat"), icon=FluentIcon.CHAT)
-        self._nav.addItem("notes", t("nav.notes"), icon=FluentIcon.EDIT)
-        self._nav.addItem("canvas", t("nav.canvas"), icon=FluentIcon.PENCIL_INK)
-        self._nav.setCurrentItem("chat")
-        self._nav.currentItemChanged.connect(self._on_nav_changed)
-        nav_layout.addWidget(self._nav)
+        for key, icon in (("chat", FluentIcon.CHAT), ("notes", FluentIcon.EDIT), ("canvas", FluentIcon.PENCIL_INK)):
+            label = t(f"nav.{key}")
+            for item in (self._nav.addItem(key, label, icon=icon), self._compact_nav.addItem(key, icon)):
+                item.setAccessibleName(label)
+                item.setToolTip(label)
+        for nav in (self._nav, self._compact_nav):
+            nav.setFixedHeight(32)
+            nav.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+            nav.setCurrentItem("chat")
+            nav.currentItemChanged.connect(self._on_nav_changed)
+            nav_layout.addWidget(nav)
+        self._compact_nav.hide()
 
         nav_layout.addSpacing(8)
+        self._sticky_button = TransparentToggleToolButton(FluentIcon.QUICK_NOTE)
+        self._sticky_button.setFixedSize(32, 32)
+        self._sticky_button.setAccessibleName(t("sticky.manager"))
+        self._configure_button(
+            self._sticky_button, t("sticky.manager"), lambda: self._win._toggle_sticky_manager(),
+        )
+        nav_layout.addWidget(self._sticky_button)
         self._screenshot_btn = self._make_tool_btn(
             FluentIcon.CLIPPING_TOOL, t("titlebar.screenshot"), self._win._start_screenshot
         )
@@ -263,19 +275,33 @@ class TitleBar(QWidget):
     # ── Navigation ────────────────────────────────────────────────────
     _NAV_KEYS = ("chat", "notes", "canvas")
 
+    def notes_search_text(self) -> str:
+        return self._notes_search.text().strip()
+
     def _on_nav_changed(self, key: str):
         if key in self._NAV_KEYS:
             self._win._switch_view(self._NAV_KEYS.index(key))
 
+    def set_sticky_manager_open(self, opened: bool) -> None:
+        self._sticky_button.setChecked(opened)
+
     def set_active_view(self, index: int):
         if not 0 <= index < len(self._NAV_KEYS):
             return
-        with QSignalBlocker(self._nav):
-            self._nav.setCurrentItem(self._NAV_KEYS[index])
+        for nav in (self._nav, self._compact_nav):
+            with QSignalBlocker(nav):
+                nav.setCurrentItem(self._NAV_KEYS[index])
         self._chat_toggle.setVisible(index == 0)
         self._chat_search.setVisible(index == 0)
         self._notes_toggle.setVisible(index == 1)
         self._notes_search.setVisible(index == 1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Leave space for the sidebar toggle and search, plus both global actions.
+        compact = event.size().width() < self._nav.minimumSizeHint().width() + 208
+        self._nav.setVisible(not compact)
+        self._compact_nav.setVisible(compact)
 
     # ── Drag + right-click ────────────────────────────────────────────
     def mousePressEvent(self, e: QMouseEvent):

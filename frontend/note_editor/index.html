@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Nemo Notes</title>
+    <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  </head>
+  <body>
+    <div id="app">
+      <main id="editor-root" aria-label="Markdown note editor"></main>
+      <div id="save-indicator" role="status" aria-live="polite"></div>
+      <div id="connection-error" role="status" hidden>
+        Could not connect to the note editor.
+      </div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

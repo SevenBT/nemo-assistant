@@ -13,6 +13,7 @@ class Note:
     content: str = ""
     note_type: str = "note"  # note | sticky | todo | daily
     folder_id: Optional[int] = None
+    source_path: Optional[str] = None
     priority: Optional[str] = None
     due_date: Optional[str] = None
     recurrence: Optional[str] = None
@@ -41,6 +42,7 @@ class Note:
             "content": self.content,
             "note_type": self.note_type,
             "folder_id": self.folder_id,
+            "source_path": self.source_path,
             "priority": self.priority,
             "due_date": self.due_date,
             "recurrence": self.recurrence,
@@ -64,6 +66,7 @@ class Note:
             content=d.get("content", ""),
             note_type=d.get("note_type", "note"),
             folder_id=d.get("folder_id"),
+            source_path=d.get("source_path"),
             priority=d.get("priority"),
             due_date=d.get("due_date"),
             recurrence=d.get("recurrence"),
@@ -88,6 +91,7 @@ class Note:
             content=row["content"],
             note_type=row["note_type"],
             folder_id=row["folder_id"] if "folder_id" in keys else None,
+            source_path=row["source_path"] if "source_path" in keys else None,
             priority=row["priority"],
             due_date=row["due_date"],
             recurrence=row["recurrence"],
@@ -112,6 +116,7 @@ class Folder:
     parent_id: Optional[int] = None
     sort_order: int = 0
     created_at: Optional[str] = None
+    path: Optional[str] = None
 
     def __post_init__(self):
         if self.created_at is None:
@@ -125,4 +130,5 @@ class Folder:
             parent_id=row["parent_id"],
             sort_order=row["sort_order"],
             created_at=row["created_at"],
+            path=row["path"] if "path" in row.keys() else None,
         )

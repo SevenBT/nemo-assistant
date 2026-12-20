@@ -6,7 +6,7 @@ Nemo Assistant is local-first, but it can still perform powerful actions on the 
 
 ## Trust Boundaries
 
-- User notes, memories, sessions, traces, screenshots, and config live under local `data/` and `config/` directories.
+- Markdown notes and their attachments live in the user's selected local vault, defaulting to `data/notes/vault/`. Stickies, long-term memories, sessions, traces, screenshots, and config live under local `data/` and `config/` directories.
 - Provider API keys and search API keys are stored through the operating system keyring.
 - Built-in tools run inside the local desktop app process unless the tool explicitly creates a subprocess.
 - The application loads only built-in tools shipped with it and does not load user-defined scripts.

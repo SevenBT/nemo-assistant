@@ -1,0 +1,23 @@
+{
+  "name": "nemo-note-editor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "build": "vite build && node ./scripts/write-licenses.js"
+  },
+  "dependencies": {
+    "@codemirror/lang-markdown": "6.5.3",
+    "@codemirror/language": "6.13.1",
+    "@lezer/highlight": "1.2.5",
+    "codemirror": "6.0.2",
+    "dompurify": "3.5.1",
+    "marked": "18.4.2"
+  },
+  "devDependencies": {
+    "vite": "8.4.4"
+  }
+}

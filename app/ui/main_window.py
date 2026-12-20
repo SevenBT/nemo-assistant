@@ -3,25 +3,27 @@ Main floating window.
 
 Layout:
   ┌─ TitleBar ───────────────────────────────────────────────────┐
-  │ [≡] Nemo Assistant ── [聊天] [笔记] [画布] ── [截图] [─] [□] [✕]  │
+  │ [≡] Nemo Assistant ── [聊天] [笔记] [画布] ── [便签] [截图]       │
   ├──────────────────────────────────────────────────────────────┤
   │ FluentWindow stackedWidget                                   │
   │  page 0: SessionPanel | ChatWidget + InputWidget             │
-  │  page 1: NotesPanel                                          │
+  │  page 1: Markdown workspace                                 │
   │  page 2: Canvas library                                      │
   └──────────────────────────────────────────────────────────────┘
 
 主浮窗。无边框透明窗口，通过 stackedWidget 切换聊天、笔记和画布库。
 """
+import logging
 import threading
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QDeadlineTimer, QEvent, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
     QLabel,
     QMessageBox,
+    QSizePolicy,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -32,7 +34,7 @@ from app.i18n import t
 from app.conversation.conversation_prompt_builder import ConversationPromptBuilder
 from app.llm.llm_gateway import LLMGateway
 from app.storage.note_manager import NoteManager
-from app.content.ocr_engine import get_shared_ocr_engine_service
+from app.content.ocr_engine import OcrEngineState, get_shared_ocr_engine_service
 from app.desktop.scheduler import SchedulerManager
 from app.storage.session_manager import SessionManager
 from app.observability.trace_store import TraceStore
@@ -44,7 +46,6 @@ from app.ui.chat_session_controller import ChatSessionController
 from app.ui.chat_widget import ChatWidget
 from app.ui.edge_snap import EdgeSnapManager
 from app.ui.input_widget import InputWidget
-from app.ui.notes_dialog import NotesPanel
 from app.desktop.hotkey_manager import HotkeyManager
 from app.desktop.hotkey_actions import GROUPS, get_hotkey_actions, read_hotkeys
 from app.ui.resize_filter import ResizeFilter
@@ -62,7 +63,9 @@ from qfluentwidgets import FluentWindow, FluentIcon
 
 
 # ─────────────────────────────────────────────────────────────────────
+_NOTES_VIEW_INDEX = 1
 _CANVAS_VIEW_INDEX = 2
+logger = logging.getLogger(__name__)
 
 
 class MainWindow(FluentWindow):
@@ -120,7 +123,6 @@ class MainWindow(FluentWindow):
         )
         self._sticky_note_controller = StickyNoteController(
             note_mgr=self._notes,
-            notes_panel=self._notes_panel,
             parent=self,
         )
         self._sticky_note_controller.note_updated.connect(self._on_note_updated)
@@ -130,7 +132,6 @@ class MainWindow(FluentWindow):
         self._sticky_reminders.changed.connect(self._sticky_note_controller._settings_changed)
         self._sticky_reminder_cards = []
         self._sticky_reminders.due.connect(self._show_sticky_reminders)
-        QTimer.singleShot(0, self._sticky_reminders.start)
         self._init_tools()
         self._init_memory()
         self._prompt_builder = ConversationPromptBuilder(
@@ -175,8 +176,8 @@ class MainWindow(FluentWindow):
             on_note_saved=self._note_created_signal.emit,
         )
         self._scheduler.set_tool_manager(self._registry)
-        self._note_created_signal.connect(self._notes_panel.refresh)
-        self._setup_tray()
+        self._scheduler.set_result_callback(self._on_scheduler_result)
+        self._note_created_signal.connect(self._refresh_notes_workspace)
         self._init_sessions()
         self._resize_filter = ResizeFilter(self)
         self._resize_filter.install()
@@ -184,16 +185,9 @@ class MainWindow(FluentWindow):
         self._snap_mgr.set_enabled(cfg.get(cfg.edgeSnap))
         self._notify_signal.connect(self._on_notify)
         self._confirm_request.connect(self._on_confirm_request)
-        self._setup_hotkeys()
-        self._restore_pinned_notes()
 
         # 启动时应用主题（palette + QSS + DWM 标题栏）
         self._reapply_theme()
-
-        self._ocr_warmup_timer = QTimer(self)
-        self._ocr_warmup_timer.setSingleShot(True)
-        self._ocr_warmup_timer.timeout.connect(self._warm_ocr_engine)
-        self._ocr_warmup_scheduled = False
 
     # ──────────────────────────────────────────── window setup
     # ──────────────────────────────────────────── window setup
@@ -263,15 +257,58 @@ class MainWindow(FluentWindow):
         self._dream_timer.timeout.connect(self._run_dream)
         self._dream_timer.start(3600_000)
 
-    def schedule_ocr_warmup(self, delay_ms: int = 2000) -> None:
-        """Warm OCR after the main window's first frame has had time to settle."""
-        if self._ocr_warmup_scheduled:
+    def prepare_first_show(self, timeout_ms: int = 2000) -> None:
+        """Let Qt finish local engine startup while the window is hidden."""
+        if getattr(self, "_first_show_started", False):
             return
-        self._ocr_warmup_scheduled = True
-        self._ocr_warmup_timer.start(max(0, delay_ms))
+        self._first_show_started = True
+        deadline = QDeadlineTimer(max(0, timeout_ms), Qt.TimerType.PreciseTimer)
+        check_timer = QTimer(self)
+        check_timer.setInterval(25)
+        workspace = None
+        editor_finished = False
+        waiting = True
 
-    def _warm_ocr_engine(self) -> None:
-        self._ocr_engine_service.warm_async()
+        def check_startup() -> None:
+            nonlocal waiting
+            if not waiting:
+                return
+            ocr_finished = self._ocr_engine_service.state in (OcrEngineState.READY, OcrEngineState.FAILED)
+            if not (editor_finished and ocr_finished) and not deadline.hasExpired():
+                return
+            waiting = False
+            check_timer.stop()
+            check_timer.deleteLater()
+            if workspace is not None:
+                workspace.editor_startup_finished.disconnect(on_editor_finished)
+            if not (editor_finished and ocr_finished):
+                logger.info("Showing main window at startup timeout (editor=%s, OCR=%s)",
+                            editor_finished, self._ocr_engine_service.state.value)
+            self.show()
+
+        def on_editor_finished(_ready: bool) -> None:
+            nonlocal editor_finished
+            editor_finished = True
+            check_startup()
+
+        check_timer.timeout.connect(check_startup)
+        if self._ocr_engine_service.state is OcrEngineState.UNINITIALIZED:
+            self._ocr_engine_service.warm_async()
+        try:
+            workspace = self._ensure_notes_workspace()
+        except (ImportError, OSError, RuntimeError, ValueError):
+            logger.exception("Could not prepare the note editor before showing the window")
+            editor_finished = True
+        else:
+            workspace.editor_startup_finished.connect(on_editor_finished)
+        check_timer.start()
+        if workspace is not None:
+            try:
+                workspace.start_editor_loading()
+            except (OSError, RuntimeError):
+                logger.exception("Could not start loading the hidden note editor")
+                editor_finished = True
+        check_startup()
 
     def _run_dream(self):
         """在后台线程执行 Dream，避免阻塞 UI。"""
@@ -454,10 +491,14 @@ class MainWindow(FluentWindow):
 
         page_layout.addWidget(self._chat_splitter)
 
-        # ── page 1: notes panel ───────────────────────────────────────
-        self._notes_panel = NotesPanel(self._notes)
-        self._notes_panel.setObjectName("notesInterface")
-        self._notes_panel.note_updated.connect(self._on_note_updated)
+        # ── page 1: Markdown workspace ───────────────────────────────
+        self._notes_workspace = None
+        self._sticky_drawer = None
+        self._notes_page = QWidget()
+        self._notes_page.setObjectName("notesInterface")
+        self._notes_page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        notes_layout = QVBoxLayout(self._notes_page)
+        notes_layout.setContentsMargins(0, 0, 0, 0)
 
         self._canvas_page = QWidget()
         self._canvas_page.setObjectName("canvasInterface")
@@ -466,15 +507,15 @@ class MainWindow(FluentWindow):
 
         # 注册页面到 FluentWindow（switchTo 需要）
         self.addSubInterface(chat_page, FluentIcon.CHAT, t("nav.chat"))
-        self.addSubInterface(self._notes_panel, FluentIcon.EDIT, t("nav.notes"))
+        self.addSubInterface(self._notes_page, FluentIcon.EDIT, t("nav.notes"))
         self.addSubInterface(self._canvas_page, FluentIcon.PENCIL_INK, t("nav.canvas"))
 
         # 保存页面引用供 _switch_view 使用
-        self._pages = [chat_page, self._notes_panel, self._canvas_page]
+        self._pages = [chat_page, self._notes_page, self._canvas_page]
 
         # 连接标题栏搜索框到各面板的过滤器
         self._title_bar.session_search_changed.connect(self._session_panel.apply_search)
-        self._title_bar.notes_search_changed.connect(self._notes_panel.apply_search)
+        self._title_bar.notes_search_changed.connect(self._on_notes_search)
         self.setMinimumSize(320, 420)
         self.setMouseTracking(True)
 
@@ -485,7 +526,6 @@ class MainWindow(FluentWindow):
         self._tray.screenshot_requested.connect(self._start_screenshot)
         self._tray.quit_requested.connect(self._on_quit)
         self._tray.stickies_requested.connect(self._sticky_note_controller.open_manager)
-        self._scheduler.set_result_callback(self._on_scheduler_result)
 
     # ──────────────────────────────────────────── 快捷键
     def _setup_hotkeys(self):
@@ -558,12 +598,82 @@ class MainWindow(FluentWindow):
 
     def _open_notes(self):
         self._show_window()
-        self._switch_view(1)
-        self._notes_panel.refresh()
+        self._switch_view(_NOTES_VIEW_INDEX)
+
+    def _ensure_notes_workspace(self):
+        if self._notes_workspace is None:
+            from app.ui.notes_workspace import NotesWorkspace
+
+            self._notes_workspace = NotesWorkspace(
+                self._notes_page,
+                self._notes,
+                self._llm_gateway,
+            )
+            self._notes_workspace.note_updated.connect(self._on_note_updated)
+            self._notes_page.layout().addWidget(self._notes_workspace)
+        return self._notes_workspace
+
+    def _open_sticky_manager(self):
+        if not self.isActiveWindow():
+            self._show_window()
+        if self._sticky_drawer is None:
+            from app.ui.sticky_note_drawer import StickyNoteDrawer
+
+            self._sticky_drawer = StickyNoteDrawer(
+                self._notes, self._sticky_note_controller, self.stackedWidget,
+            )
+            self._sticky_drawer.close_requested.connect(self._close_sticky_manager)
+            self.stackedWidget.installEventFilter(self)
+
+        self._position_sticky_drawer()
+        self._sticky_drawer.show()
+        self._sticky_drawer.raise_()
+        self._sticky_drawer.focus_search()
+        self._title_bar.set_sticky_manager_open(True)
+
+    def _toggle_sticky_manager(self):
+        if self._sticky_drawer is not None and self._sticky_drawer.isVisible():
+            self._close_sticky_manager()
+        else:
+            self._open_sticky_manager()
+
+    def _close_sticky_manager(self):
+        self._sticky_drawer.hide()
+        self._title_bar.set_sticky_manager_open(False)
+
+    def _position_sticky_drawer(self):
+        area = self.stackedWidget.contentsRect()
+        width = min(area.width(), 360, max(270, area.width() * 3 // 4))
+        self._sticky_drawer.setGeometry(
+            area.right() - width + 1, area.top(), width, area.height(),
+        )
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and watched is getattr(self, "stackedWidget", None):
+            if self._sticky_drawer is not None:
+                self._position_sticky_drawer()
+        return super().eventFilter(watched, event)
+
+    def _on_notes_search(self, keyword: str):
+        if self._notes_workspace is not None:
+            self._notes_workspace.apply_search(keyword)
+
+    def _toggle_notes_list(self):
+        if self._notes_workspace is not None:
+            self._notes_workspace.toggle_list()
+
+    def _refresh_notes_workspace(self):
+        if self._notes_workspace is not None and self._notes_workspace.isVisible():
+            self._notes_workspace.refresh()
+
+    def _on_note_trash_changed(self):
+        self._refresh_notes_workspace()
+        self._sticky_note_controller.reconcile()
 
     def _new_markdown_note(self):
         self._open_notes()
-        self._notes_panel._on_new("note")
+        if self._notes_workspace is not None:
+            self._notes_workspace._new_note()
 
     def _new_chat_via_hotkey(self):
         self._show_window()
@@ -642,11 +752,8 @@ class MainWindow(FluentWindow):
         self._sticky_note_controller.restore_pinned()
 
     def _on_note_updated(self, note_id: int, title: str, content: str):
-        """笔记内容更新时，通知所有相关浮窗和面板。"""
+        """笔记内容更新时，通知相关的桌面浮窗。"""
         self._sticky_note_controller.sync_note_update(note_id, title, content)
-        # 如果笔记在其他地方被编辑，更新笔记面板
-        self._notes_panel.refresh_note(note_id)
-        # 广播到主信号
         self.note_updated.emit(note_id, title, content)
 
     # ──────────────────────────────────────────── 会话管理
@@ -721,7 +828,7 @@ class MainWindow(FluentWindow):
             session_mgr=self._sessions,
             on_sessions_changed=self._chat_session_controller.refresh_panel,
             note_mgr=self._notes,
-            on_notes_changed=self._notes_panel.refresh,
+            on_notes_changed=self._on_note_trash_changed,
             trace_store=self._trace_store,
             parent=self,
         )
@@ -744,9 +851,6 @@ class MainWindow(FluentWindow):
         custom_qss = apply_theme(theme_name)
         self._applied_theme = theme_name
         self.setStyleSheet(custom_qss)
-        # 笔记列表 delegate 缓存了主题色，需显式刷新，否则切换深浅后
-        # 列表/便签文字色不变，必须点一下文件夹才更新。
-        self._notes_panel.refresh_theme()
         for window in self._sticky_note_controller._windows:
             window._save_position()
             window._apply_settings()
@@ -758,6 +862,9 @@ class MainWindow(FluentWindow):
         if not 0 <= index < len(self._pages):
             return
         page = self._pages[index]
+        if index == _NOTES_VIEW_INDEX:
+            self._ensure_notes_workspace()
+            self._on_notes_search(self._title_bar.notes_search_text())
         if index == _CANVAS_VIEW_INDEX and self._canvas_library is None:
             from app.ui.canvas_library import CanvasLibrary
 
@@ -785,6 +892,11 @@ class MainWindow(FluentWindow):
             total = self._chat_splitter.width()
             if total > session_width:
                 self._chat_splitter.setSizes([session_width, total - session_width])
+            # Register desktop entry points when the main window becomes usable.
+            self._setup_tray()
+            self._setup_hotkeys()
+            self._restore_pinned_notes()
+            QTimer.singleShot(0, self._sticky_reminders.start)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -949,8 +1061,9 @@ class MainWindow(FluentWindow):
         if self._canvas_library is not None:
             if not self._canvas_library.close_editors():
                 return False
+        if self._notes_workspace is not None and not self._notes_workspace.shutdown():
+            return False
         self._hotkey_mgr.stop()
-        self._notes_panel._flush_current()
         self._sticky_reminders.stop()
         self._sticky_note_controller.shutdown()
         if hasattr(self, "_selection_monitor"):

@@ -1,0 +1,249 @@
+import sqlite3
+from pathlib import Path
+
+from app.storage.db_manager import DatabaseManager
+from app.storage.markdown_vault import MarkdownVault
+from app.storage.note_conversation_store import NoteConversationStore
+from app.storage.note_manager import NoteManager
+
+
+def test_new_markdown_note_is_stored_in_a_file_not_the_notes_row(tmp_path):
+    db = DatabaseManager(tmp_path / "notes.db")
+    notes = NoteManager(db)
+
+    note = notes.create("Research", "# Draft\n\nBody")
+    note = notes.update(note.id, note.title, note.content, tags=["work"])
+    path = notes.vault_dir / note.source_path
+
+    assert path.is_file()
+    assert notes.get(note.id).content == "# Draft\n\nBody"
+    assert "nemo_id:" in path.read_text(encoding="utf-8")
+    assert "work" in path.read_text(encoding="utf-8")
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT content,source_path FROM notes WHERE id=?", (note.id,)).fetchone()
+    assert row["content"] == ""
+    assert row["source_path"] == note.source_path
+
+
+def test_note_workspace_summaries_do_not_load_markdown_bodies(tmp_path, monkeypatch):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    notes.create("Header only", "A long document body")
+
+    def body_read_forbidden(*_args, **_kwargs):
+        raise AssertionError("The notebook list should read frontmatter only")
+
+    monkeypatch.setattr(notes.vault, "read", body_read_forbidden)
+    summaries = notes.get_note_summaries(note_types=["note"])
+
+    assert len(summaries) == 1
+    assert summaries[0].title == "Header only"
+    assert summaries[0].content == ""
+
+
+def test_legacy_database_notes_migrate_with_ids_tags_and_folders(tmp_path):
+    db = DatabaseManager(tmp_path / "notes.db")
+    with db.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO folders(name,parent_id,sort_order,created_at) VALUES(?,?,?,?)",
+            ("Work", None, 0, "2025-01-01T00:00:00"),
+        )
+        folder_id = conn.execute("SELECT id FROM folders WHERE name='Work'").fetchone()[0]
+        conn.execute(
+            """INSERT INTO notes(title,content,note_type,folder_id,created_at,updated_at)
+               VALUES(?,?,?,?,?,?)""",
+            ("Legacy note", "## Kept\n\nText", "note", folder_id,
+             "2024-01-02T03:04:05", "2024-02-03T04:05:06"),
+        )
+        note_id = conn.execute("SELECT id FROM notes WHERE title='Legacy note'").fetchone()[0]
+
+    notes = NoteManager(db)
+    migrated = notes.get(note_id)
+    backup = db.db_path.with_name(db.db_path.name + ".pre-vault.bak")
+    with sqlite3.connect(backup) as conn:
+        original = conn.execute("SELECT content FROM notes WHERE id=?", (note_id,)).fetchone()[0]
+
+    assert migrated.content == "## Kept\n\nText"
+    assert original == "## Kept\n\nText"
+    assert migrated.source_path == "Work/Legacy note.md"
+    assert migrated.created_at == "2024-01-02T03:04:05"
+    assert migrated.updated_at == "2024-02-03T04:05:06"
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT content FROM notes WHERE id=?", (note_id,)).fetchone()
+    assert row["content"] == ""
+    assert (notes.vault_dir / migrated.source_path).is_file()
+
+
+def test_external_markdown_files_are_indexed_and_moves_keep_ids(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    external = notes.vault_dir / "Imported.md"
+    external.parent.mkdir(parents=True, exist_ok=True)
+    external.write_text("# Imported\n\nFrom disk", encoding="utf-8")
+
+    notes.sync_vault()
+    imported = next(note for note in notes.get_notes() if note.title == "Imported")
+    assert imported.content.replace("\r\n", "\n") == "# Imported\n\nFrom disk"
+    assert MarkdownVault(notes.vault_dir).read(external).id == imported.id
+
+    moved = notes.vault_dir / "Projects" / "Imported.md"
+    moved.parent.mkdir(parents=True)
+    external.rename(moved)
+    notes.sync_vault()
+
+    refreshed = notes.get(imported.id)
+    assert refreshed is not None
+    assert refreshed.source_path == "Projects/Imported.md"
+    assert refreshed.content.replace("\r\n", "\n") == "# Imported\n\nFrom disk"
+
+
+def test_external_file_manager_move_rehomes_note_assets(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    note = notes.create("Move with image", "Body")
+    reference = notes.add_note_attachment(note.id, b"picture", "picture.png")
+    source = notes.vault_dir / note.source_path
+    destination = notes.vault_dir / "Moved" / source.name
+    destination.parent.mkdir()
+    source.rename(destination)
+
+    notes.sync_vault()
+
+    moved = notes.get(note.id)
+    attachment = notes.vault.resolve_attachment(destination, reference)
+    assert moved.source_path == "Moved/Move with image.md"
+    assert attachment is not None and attachment.read_bytes() == b"picture"
+
+
+def test_file_updates_search_and_trash_do_not_copy_body_to_sqlite(tmp_path):
+    db = DatabaseManager(tmp_path / "notes.db")
+    notes = NoteManager(db)
+    note = notes.create("Draft", "first version")
+
+    updated = notes.update(note.id, "Draft", "revised keyword")
+    assert updated.content == "revised keyword"
+    assert notes.search_notes("keyword")[0].id == note.id
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT content FROM notes WHERE id=?", (note.id,)).fetchone()
+    assert row["content"] == ""
+
+    notes.delete(note.id)
+    conversations = NoteConversationStore(notes.vault_dir)
+    conversations.save(note.id, [{"role": "user", "content": "keep only while recoverable"}])
+    trashed = notes.get_trash()[0]
+    assert trashed.id == note.id
+    assert trashed.content == "revised keyword"
+    assert trashed.source_path.startswith(".trash/")
+    assert notes.restore(note.id)
+    assert notes.get(note.id).content == "revised keyword"
+    notes.delete(note.id)
+    notes.purge(note.id)
+    assert notes.get(note.id) is None
+    assert conversations.load(note.id) == []
+
+
+def test_regular_file_move_updates_folder_and_attachment_paths(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    note = notes.create("Image note", "![image](old)")
+    reference = notes.vault.add_attachment(
+        notes.vault_dir / note.source_path, b"image", filename="image.png"
+    )
+    folder = notes.create_folder("Work")
+
+    notes.move_note_to_folder(note.id, folder.id)
+
+    moved = notes.get(note.id)
+    assert moved.folder_id == folder.id
+    assert moved.source_path.startswith("Work/")
+    attachment = notes.vault.resolve_asset(notes.vault_dir / moved.source_path, reference)
+    assert attachment is not None and attachment.read_bytes() == b"image"
+
+
+def test_duplicate_note_copies_assets_and_uses_a_new_stable_file_id(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    note = notes.create("Original", "![image](placeholder)")
+    reference = notes.add_note_attachment(note.id, b"image-bytes", "image.png")
+    notes.update(note.id, note.title, f"![image]({reference})")
+
+    copied = notes.duplicate(note.id, "Copy")
+    copied_path = notes.vault_dir / copied.source_path
+    copied_file = notes.vault.read(copied_path)
+    copied_reference = f".nemo-assets/{copied.id}/"
+
+    assert copied.id != note.id
+    assert copied.title == "Copy"
+    assert copied_reference in copied.content
+    copied_asset_reference = copied.content.split("(", 1)[1].split(")", 1)[0]
+    copied_asset = notes.vault.resolve_asset(copied_path, copied_asset_reference)
+    assert copied_asset is not None and copied_asset.read_bytes() == b"image-bytes"
+    with notes.db.get_connection() as conn:
+        bodies = conn.execute("SELECT content FROM notes WHERE id IN (?,?)", (note.id, copied.id)).fetchall()
+    assert [row["content"] for row in bodies] == ["", ""]
+
+
+def test_legacy_global_images_move_into_note_assets_during_migration(tmp_path, monkeypatch):
+    import app.storage.note_manager as note_manager_module
+
+    legacy_images = tmp_path / "legacy-images"
+    legacy_images.mkdir()
+    (legacy_images / "photo.png").write_bytes(b"legacy-image")
+    monkeypatch.setattr(note_manager_module, "NOTES_IMAGES_DIR", legacy_images)
+    db = DatabaseManager(tmp_path / "notes.db")
+    with db.get_connection() as conn:
+        conn.execute(
+            """INSERT INTO notes(title,content,note_type,created_at,updated_at)
+               VALUES(?,?,?,?,?)""",
+            ("With image", "![photo](images/photo.png)", "note", "2025-01-01", "2025-01-02"),
+        )
+        note_id = conn.execute("SELECT id FROM notes WHERE title='With image'").fetchone()[0]
+
+    notes = NoteManager(db)
+    note = notes.get(note_id)
+    assert note.content.startswith("![photo](.nemo-assets/")
+    reference = note.content.split("(", 1)[1].split(")", 1)[0]
+    image = notes.vault.resolve_asset(notes.vault_dir / note.source_path, reference)
+    assert image is not None and image.read_bytes() == b"legacy-image"
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT content FROM notes WHERE id=?", (note_id,)).fetchone()
+    assert row["content"] == ""
+
+
+def test_folder_rename_and_delete_move_files_without_discarding_unmanaged_files(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    folder = notes.create_folder("Old")
+    note = notes.create("Entry", "Body", folder_id=folder.id)
+    unmanaged = notes.vault_dir / "Old" / "keep.txt"
+    unmanaged.write_text("keep", encoding="utf-8")
+
+    assert notes.rename_folder(folder.id, "Renamed")
+    renamed = notes.get(note.id)
+    assert renamed.source_path == "Renamed/Entry.md"
+    assert (notes.vault_dir / "Renamed" / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+    notes.delete_folder(folder.id)
+    moved = notes.get(note.id)
+    assert moved.source_path == "Entry.md"
+    assert (notes.vault_dir / "Renamed" / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_sync_recovers_note_files_left_in_vault_trash(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    note = notes.create("Interrupted deletion", "Recover this body")
+    source = notes.vault_dir / note.source_path
+
+    trash_path = notes.vault.delete(source)
+    notes.sync_vault()
+
+    trashed = next(item for item in notes.get_trash() if item.id == note.id)
+    assert trashed.content == "Recover this body"
+    assert trashed.source_path == notes.vault.relative_path(trash_path)
+
+
+def test_restore_uses_a_safe_filename_when_the_original_path_was_reused(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    deleted = notes.create("Reused", "From trash")
+    notes.delete(deleted.id)
+    replacement = notes.create("Reused", "Current file")
+
+    assert notes.restore(deleted.id)
+    restored = notes.get(deleted.id)
+    assert restored.content == "From trash"
+    assert restored.source_path == "Reused (2).md"
+    assert notes.get(replacement.id).content == "Current file"

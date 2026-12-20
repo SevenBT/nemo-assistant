@@ -36,6 +36,7 @@ a = Analysis(
         # automatically).
         ('assets', 'assets'),
         ('drawnix', 'drawnix'),
+        ('resources/note_editor', 'resources/note_editor'),
     ],
     hiddenimports=[
         *httpx_hiddenimports,
