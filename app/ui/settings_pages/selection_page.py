@@ -18,6 +18,7 @@ from app.desktop.selection_actions_config import BUILTIN_IDS, PRESET_IDS, normal
 from app.i18n import t
 from app.ui.selection_icons import SELECTION_ICONS, selection_icon
 from app.ui.message_boxes import ask_confirmation
+from app.ui.settings_pages.selection_scope_settings import SelectionScopeSettings
 from app.ui.style import ThemedDialog, style_primary_button
 from app.ui.text_actions import (
     get_all_text_actions, get_default_text_action, get_selection_actions_config,
@@ -149,6 +150,7 @@ class SelectionPage(QScrollArea):
         ):
             group.addSettingCard(SwitchSettingCard(icon, t(title), t(description), configItem=item, parent=self))
         layout.addWidget(group)
+        layout.addWidget(SelectionScopeSettings(container))
         layout.addWidget(StrongBodyLabel(t("selection.actions.manage"), container))
         hint = BodyLabel(t("selection.actions.orderHint"), container)
         hint.setWordWrap(True)

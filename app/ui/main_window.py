@@ -51,6 +51,7 @@ from app.ui.resize_filter import ResizeFilter
 from app.ui.screenshot_controller import ScreenshotController
 from app.ui.selection_controller import SelectionController
 from app.desktop.selection_monitor import SelectionMonitor
+from app.desktop.selection_scope import SelectionScope
 from app.ui.session_panel import SessionPanel
 from app.ui.settings_window import SettingsWindow
 from app.ui.sticky_note_controller import StickyNoteController
@@ -173,12 +174,15 @@ class MainWindow(FluentWindow):
             vision_callback=self._chat_session_controller.start_vision_session,
         )
         # 划词即行动：取词 → 弹动作条 → 分发到气泡/主窗/笔记库
+        self._selection_scope = SelectionScope.from_config(cfg.get(cfg.selectionScope))
+        cfg.selectionScope.valueChanged.connect(self._on_selection_scope_changed)
         self._selection_controller = SelectionController(
             self,
             note_mgr=self._notes,
             compose_callback=self._chat_session_controller.compose_in_reading,
             notify=self._notify_signal.emit,
             on_note_saved=self._note_created_signal.emit,
+            allows_source=self._allows_selection_source,
         )
         self._scheduler.set_tool_manager(self._registry)
         self._scheduler.set_result_callback(self._on_scheduler_result)
@@ -544,6 +548,7 @@ class MainWindow(FluentWindow):
     def _setup_hotkeys(self):
         self._hotkey_mgr = HotkeyManager(self)
         self._hotkey_mgr.action_triggered.connect(self._on_hotkey_action)
+        self._hotkey_mgr.selection_action_triggered.connect(self._on_selection_hotkey)
         self._screenshot_controller.capture_state_changed.connect(self._on_capture_state_changed)
         self._tray.pause_hotkeys_requested.connect(self._toggle_hotkeys_paused)
         self._tray.shortcuts_requested.connect(self._show_shortcuts)
@@ -552,7 +557,7 @@ class MainWindow(FluentWindow):
         self._hotkey_mgr.start()
 
         # 划词浮标：鼠标拖选后在光标附近弹出动作条（可在设置中开关）
-        self._selection_monitor = SelectionMonitor(self)
+        self._selection_monitor = SelectionMonitor(self, allows_source=self._allows_selection_source)
         self._selection_monitor.selection_gesture.connect(
             self._on_selection_gesture
         )
@@ -561,22 +566,30 @@ class MainWindow(FluentWindow):
     def _on_capture_state_changed(self, active: bool):
         if active:
             self._hotkey_mgr.suspend("screenshot")
-            self._selection_controller._popup.hide()
+            self._selection_controller.clear_popup()
         else:
             self._hotkey_mgr.resume("screenshot")
 
-    def _on_selection_gesture(self, x: int, y: int, text: str):
-        if not self._screenshot_controller.active:
-            self._selection_controller.trigger_at(x, y, text)
+    def _on_selection_scope_changed(self, value):
+        self._selection_scope = SelectionScope.from_config(value)
+        self._selection_controller.clear_popup()
+
+    def _allows_selection_source(self, source: int) -> bool:
+        return (not self._screenshot_controller.active
+                and not self._screenshot_controller.is_pin_window(source)
+                and self._selection_scope.allows(source))
+
+    def _on_selection_gesture(self, x: int, y: int, text: str, source: int):
+        self._selection_controller.trigger_at(x, y, text, source=source)
+
+    def _on_selection_hotkey(self, action: str, source: int):
+        if action == "selection":
+            self._selection_controller.trigger_at_cursor(source=source)
+        else:
+            self._selection_controller.trigger_shortcut(action.split(":", 1)[1], source=source)
 
     def _on_hotkey_action(self, action: str):
         if self._screenshot_controller.active:
-            return
-        if action == "selection":
-            self._selection_controller.trigger_at_cursor()
-            return
-        if action.startswith("selection:"):
-            self._selection_controller.trigger_shortcut(action.split(":", 1)[1])
             return
         handlers = {
             "screenshot": self._start_screenshot,
@@ -607,7 +620,7 @@ class MainWindow(FluentWindow):
         cfg.save()
         self._selection_monitor.set_enabled(enabled)
         if not enabled:
-            self._selection_controller._popup.hide()
+            self._selection_controller.clear_popup()
 
     def _open_notes(self):
         self._show_window()

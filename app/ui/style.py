@@ -1573,6 +1573,8 @@ QDialog {{
 #settingsNavigation::item {{
     padding: 4px 8px;
     border-radius: 5px;
+    border: none;
+    outline: none;
 }}
 #settingsNavigation::item:hover {{
     background: {theme["hover"]};
@@ -1580,6 +1582,8 @@ QDialog {{
 #settingsNavigation::item:selected {{
     background: {accent_light};
     color: {theme_text_color("text", theme, background=accent_light)};
+    border: none;
+    outline: none;
 }}
 QDialog QLineEdit, QDialog QSpinBox, QDialog QDoubleSpinBox,
 QDialog QTextEdit, QDialog QPlainTextEdit, QDialog QComboBox {{

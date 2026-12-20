@@ -1,4 +1,5 @@
 """Shortcut scope, persistence and pause/resume contracts (no OS hooks or AI)."""
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -429,7 +430,7 @@ def selection(qtbot, monkeypatch):
 def test_selection_shortcuts_without_confirmed_text_are_inert(selection, monkeypatch, status):
     controller, capture = selection
     controller._captured = "stale selection from another application"
-    monkeypatch.setattr(selection_module.selection_uia, "query_selection_at_cursor", lambda: (status, ""))
+    monkeypatch.setattr(selection_module.selection_uia, "query_selection_at_cursor", lambda source: (status, ""))
     assert not controller.trigger_shortcut("explain")
     assert not controller.trigger_shortcut()
     controller._bubble.show_oneshot.assert_not_called()
@@ -442,7 +443,7 @@ def test_selection_shortcut_uses_fresh_text_without_clipboard(selection, monkeyp
     controller, capture = selection
     controller._captured = "stale text"
     monkeypatch.setattr(selection_module.selection_uia, "query_selection_at_cursor",
-                        lambda: (SelectionStatus.HAS_TEXT, "current selected text"))
+                        lambda source: (SelectionStatus.HAS_TEXT, "current selected text"))
     assert controller.trigger_shortcut("explain")
     assert controller._bubble.show_oneshot.call_args.args[2:] == ("current selected text", "explain")
     capture.assert_not_called()
@@ -450,12 +451,53 @@ def test_selection_shortcut_uses_fresh_text_without_clipboard(selection, monkeyp
 
 def test_selection_shortcut_rejects_selection_if_foreground_changes(selection, monkeypatch):
     controller, capture = selection
-    identities = iter([123, 456])
+    identities = iter([123, 123, 456])
     monkeypatch.setattr(selection_module, "foreground_window", lambda: next(identities))
     monkeypatch.setattr(selection_module.selection_uia, "query_selection_at_cursor",
-                        lambda: (SelectionStatus.HAS_TEXT, "previous window text"))
+                        lambda source: (SelectionStatus.HAS_TEXT, "previous window text"))
     assert not controller.trigger_shortcut("note")
     controller._notes.create.assert_not_called()
+    capture.assert_not_called()
+
+
+def test_queued_selection_hotkey_keeps_original_window(shortcuts, selection, monkeypatch, qtbot):
+    config, manager, keyboard = shortcuts
+    controller, capture = selection
+    foreground = 456
+    query = Mock()
+    monkeypatch.setattr(manager_module, "foreground_window", lambda: foreground)
+    monkeypatch.setattr(selection_module, "foreground_window", lambda: foreground)
+    monkeypatch.setattr(selection_module.selection_uia, "query_selection_at_cursor", query)
+    write_hotkeys({"selection": "ctrl+alt+e"}, config)
+    manager.selection_action_triggered.connect(
+        lambda _action, source: controller.trigger_shortcut(source=source)
+    )
+    manager.start()
+    callback = next(cb for combo, cb in keyboard.bindings.values() if combo == "ctrl+alt+e")
+    thread = Thread(target=callback)
+    thread.start()
+    thread.join()
+    foreground = 123
+    qtbot.waitUntil(lambda: controller._popup.hide.called)
+    query.assert_not_called()
+    capture.assert_not_called()
+
+
+def test_blocked_shortcut_and_stale_popup_do_not_read_selection(selection, monkeypatch):
+    controller, capture = selection
+    allowed = False
+    controller._allows_source = lambda _source: allowed
+    query = Mock()
+    monkeypatch.setattr(selection_module.selection_uia, "query_selection_at_cursor", query)
+    assert not controller.trigger_shortcut("explain", source=123)
+    assert not controller.trigger_shortcut(source=123)
+    query.assert_not_called()
+
+    allowed = True
+    controller.trigger_at(25, 25, source=123)
+    controller._popup.show_at.assert_called_once()
+    allowed = False
+    assert controller._get_text() == ""
     capture.assert_not_called()
 
 

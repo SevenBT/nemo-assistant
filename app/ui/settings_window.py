@@ -8,14 +8,40 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QListWidget,
     QListWidgetItem,
+    QStyle,
+    QStyleOptionViewItem,
+    QStyledItemDelegate,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QPainter
 
 from app.config.config import cfg
 from app.i18n import t
 from app.ui.style import ThemedDialog
+
+
+class _SettingsNavigationDelegate(QStyledItemDelegate):
+    def paint(self, painter, option, index):
+        item_option = QStyleOptionViewItem(option)
+        self.initStyleOption(item_option, index)
+        item_option.state &= ~QStyle.StateFlag.State_HasFocus
+
+        if item_option.state & QStyle.StateFlag.State_Selected:
+            rect = item_option.rect.adjusted(4, 1, -4, -1)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            for spread in range(4, 0, -1):
+                shadow = rect.adjusted(-spread, -spread, spread, spread).translated(0, 1)
+                painter.setBrush(QColor(0, 0, 0, 4 + (5 - spread) * 4))
+                painter.drawRoundedRect(shadow, 5 + spread, 5 + spread)
+            painter.restore()
+            item_option.rect = rect
+
+        super().paint(painter, item_option, index)
 
 
 class SettingsWindow(ThemedDialog):
@@ -68,6 +94,7 @@ class SettingsWindow(ThemedDialog):
         # Left nav
         self._nav = QListWidget()
         self._nav.setObjectName("settingsNavigation")
+        self._nav.setItemDelegate(_SettingsNavigationDelegate(self._nav))
         self._nav.setFont(QApplication.font())
         self._nav.setFixedWidth(140)
         self._nav.setSpacing(2)

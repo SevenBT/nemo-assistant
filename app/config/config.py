@@ -239,6 +239,7 @@ class AppConfig(QConfig):
     selectionFloatEnabled = ConfigItem(
         "Selection", "FloatEnabled", True, BoolValidator()
     )
+    selectionScope = ConfigItem("Selection", "Scope", {"mode": "all", "applications": []})
     # Ordered built-in/custom buttons, visibility and toolbar placement.
     selectionActions = ConfigItem("Selection", "Actions", {})
     # 旧版显隐开关仅用于首次迁移；新版逐按钮状态由 selectionActions 保存。

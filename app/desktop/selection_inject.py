@@ -32,27 +32,12 @@ from app.desktop.clipboard_util import (
     send_hotkey,
 )
 from app.desktop.selection_capture import capture_selection
+from app.desktop.selection_scope import foreground_window
 
 logger = logging.getLogger(__name__)
 
 # 粘贴是异步的，延迟这么久再还原剪贴板，给源应用留出读取窗口。
 _RESTORE_DELAY_MS = 300
-
-
-def foreground_window() -> int:
-    """Native source window identity; zero means unavailable."""
-    if sys.platform != "win32":
-        return 0
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        get_window = ctypes.windll.user32.GetForegroundWindow
-        get_window.restype = wintypes.HWND
-        return int(get_window() or 0)
-    except Exception:
-        logger.debug("Unable to read foreground window", exc_info=True)
-        return 0
 
 
 def restore_foreground_window(hwnd: int) -> bool:

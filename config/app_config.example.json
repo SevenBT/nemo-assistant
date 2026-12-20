@@ -35,7 +35,8 @@
     "ExplainPrompt": "请用简洁的语言解释下面这段文字的含义：\n\n{text}",
     "FloatEnabled": true,
     "PolishPrompt": "润色下面这段文字，使其更通顺自然、表达更准确，保持原意与语言。只输出润色后的文字，不要任何解释、前后缀或代码块包裹：\n\n{text}",
-    "RewriteVerify": true
+    "RewriteVerify": true,
+    "Scope": {"mode": "all", "applications": []}
   },
   "API": {
     "ApiType": "litellm",

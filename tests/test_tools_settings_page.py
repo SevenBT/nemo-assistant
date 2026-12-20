@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
-from PyQt6.QtWidgets import QCheckBox, QLabel
+from PyQt6.QtWidgets import QLabel
+from qfluentwidgets import SwitchButton
 
 from app.i18n import t
 from app.tools.registry import HIGH_RISK_TOOLS
@@ -76,11 +77,13 @@ def test_tool_switches_persist_state_and_preserve_unavailable_reason(qtbot, fake
     assert not switches["multi_model_consult"].isEnabled()
     assert switches["multi_model_consult"].toolTip() == "API key missing"
 
-    switches["exec"].click()
+    switches["exec"].toggleChecked()
 
     assert exec_tool.enabled is True
     assert fake_config.values["toolStates"]["exec"] is True
     assert fake_config.writes[-1] == ("toolStates", {"exec": True, "multi_model_consult": True})
+    assert switches["exec"].indicator.lightCheckedColor.name() == "#000000"
+    assert switches["exec"].indicator.darkCheckedColor.name() == "#000000"
 
 
 def test_high_risk_tools_show_warning_in_settings(qtbot, fake_config):
@@ -90,4 +93,4 @@ def test_high_risk_tools_show_warning_in_settings(qtbot, fake_config):
 
     warnings = [label.text() for label in page.findChildren(QLabel)]
     assert t("settings.tools.highRisk") in warnings
-    assert isinstance(page._tool_switches[name], QCheckBox)
+    assert isinstance(page._tool_switches[name], SwitchButton)

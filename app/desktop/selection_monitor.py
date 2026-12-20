@@ -17,6 +17,7 @@ from ctypes import wintypes
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from app.desktop import selection_uia
+from app.desktop.selection_scope import foreground_window, window_at_point
 
 logger = logging.getLogger(__name__)
 
@@ -250,8 +251,7 @@ def is_drag_selection(
 class SelectionMonitor(QObject):
     """全局鼠标钩子，检测划词手势并通过信号通知 UI。
 
-    selection_gesture(x, y, text)：检测到一次拖选且 UIA 查到非空选区，参数为
-    松开时的屏幕坐标与已取到的选中文字。
+    selection_gesture(x, y, text, source)：参数为浮标锚点、预取文字和拖选窗口。
 
     取词时机的演进：早期靠手势 + Ctrl+C 劫持取词，导致切标签/拖滚动条等
     非选字拖动也注入全局 Ctrl+C（开发期附着控制台会被解释成 SIGINT），且无法
@@ -263,10 +263,12 @@ class SelectionMonitor(QObject):
     在点击时再用 Ctrl+C 兜底取词，保证旧行为不丢失。
     """
 
-    selection_gesture = pyqtSignal(int, int, str)
+    selection_gesture = pyqtSignal(int, int, str, object)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, allows_source=None):
         super().__init__(parent)
+        self._allows_source = allows_source
+        self._press_window = 0
         self._enabled = False
         self._press_x = 0
         self._press_y = 0
@@ -378,6 +380,8 @@ class SelectionMonitor(QObject):
         """记录一次按下边沿；事件标签优先，物理状态只作兜底。"""
         self._press_pending = True
         self._press_x, self._press_y = mx, my
+        if self._allows_source is not None:
+            self._press_window = window_at_point(mx, my)
         self._press_t = time.monotonic()
         self._press_text_cursor = is_text_cursor()
         self._release_text_cursor = self._press_text_cursor
@@ -582,13 +586,23 @@ class SelectionMonitor(QObject):
         包围盒不可用时退回「按下点 + 松手点」推算的锚点（水平中点、垂直取较低
         者）——两者都与拖选方向无关，浮标不会因方向不同而偏移或盖住文字。
         """
+        source = self._press_window
+        point = (x, y)
+        if self._allows_source is not None:
+            if (not source or source != foreground_window()
+                    or not self._allows_source(source)):
+                return
+            # Dragging outside the source is valid, but the UIA point fallback
+            # must not read another window at the end of the drag.
+            if window_at_point(x, y) != source:
+                point = None
         capture_started = time.perf_counter()
         logger.debug(
             "[SelectionTiming] stage=uia_capture_begin t=%.6f gesture_id=%s",
             capture_started, self._gesture_id,
         )
         try:
-            status, text = selection_uia.query_selection(point=(x, y))
+            status, text = selection_uia.query_selection(point=point)
         except Exception as exc:
             logger.warning(
                 "[SelectionTiming] stage=uia_capture_error gesture_id=%s exception_type=%s",
@@ -602,6 +616,8 @@ class SelectionMonitor(QObject):
             getattr(status, "name", str(status)),
             len(text or ""),
         )
+        if self._allows_source is not None and source != foreground_window():
+            return
 
         cursor_evidence = (
             self._press_text_cursor
@@ -663,4 +679,5 @@ class SelectionMonitor(QObject):
             time.perf_counter(), self._gesture_id, getattr(status, "name", str(status)),
             px, py, len(text or ""),
         )
-        self.selection_gesture.emit(px, py, text)
+        if self._allows_source is None or source == foreground_window():
+            self.selection_gesture.emit(px, py, text, source)

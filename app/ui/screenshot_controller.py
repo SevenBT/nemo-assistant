@@ -47,6 +47,7 @@ class ScreenshotController(QObject):
         self._overlay: ScreenshotOverlay | None = None
         self._starting = False
         self._pin_windows: list[PinWindow] = []
+        self._pin_window_ids: set[int] = set()
         self._shot_counter = 0
 
     def set_chat_callbacks(self, *, vision_callback):
@@ -219,20 +220,27 @@ class ScreenshotController(QObject):
 
     # ── Pin / Save ─────────────────────────────────────────────────────
 
+    def is_pin_window(self, hwnd: int) -> bool:
+        """Check a top-level HWND without touching Qt widgets from input hooks."""
+        return hwnd in self._pin_window_ids
+
     def _pin_screenshot(self, pixmap: QPixmap, pos: QPoint):
         win = PinWindow(
             pixmap,
             pos=pos,
             ocr_engine_service=self._ocr_engine_service,
         )
-        win.show()
-        win.activateWindow()
+        hwnd = int(win.winId())
+        self._pin_window_ids.add(hwnd)
+        win.destroyed.connect(lambda: self._pin_window_ids.discard(hwnd))
         self._pin_windows.append(win)
         win.closed.connect(
             lambda w=win: self._pin_windows.remove(w)
             if w in self._pin_windows
             else None
         )
+        win.show()
+        win.activateWindow()
 
     def _save_screenshot(self, pixmap: QPixmap):
         path, _ = QFileDialog.getSaveFileName(

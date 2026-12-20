@@ -2,6 +2,7 @@
 import logging
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from PyQt6.QtCore import QRect
@@ -79,7 +80,43 @@ def test_fallback_uses_drag_and_release_cursor_evidence(monkeypatch, cursor_samp
     for kind, x, y in [("down", 200, 200), ("move", 100, 100), ("up", 100, 100)]:
         monitor._on_event(SimpleNamespace(event_type=kind, button="left" if kind != "move" else "none",
                                           x=x, y=y, time=time.time()))
-    assert emitted == ([(150, 210, "")] if should_show else [])
+    assert emitted == ([(150, 210, "", 0)] if should_show else [])
+
+
+@pytest.mark.parametrize("foreground,allowed,changes_during_query,reads,shows", [
+    (123, False, False, False, False),
+    (456, True, False, False, False),
+    (123, True, True, True, False),
+    (123, True, False, True, True),
+])
+def test_drag_scope_uses_press_window_even_when_drag_ends_outside(
+    monkeypatch, foreground, allowed, changes_during_query, reads, shows,
+):
+    monitor = monitor_module.SelectionMonitor(allows_source=lambda source: allowed and source == 123)
+    emitted = []
+    monitor.selection_gesture.connect(lambda *args: emitted.append(args))
+    monkeypatch.setattr(monitor_module, "window_at_point", lambda x, y: 123 if x == 100 else 456)
+    monkeypatch.setattr(monitor_module, "foreground_window", lambda: foreground)
+    monkeypatch.setattr(monitor_module, "is_text_cursor", lambda: True)
+    monkeypatch.setattr(monitor_module, "is_left_button_physically_down", lambda: True)
+    monkeypatch.setattr(monitor_module, "caret_hotspot_to_bottom", lambda: 10)
+    monkeypatch.setattr(uia, "get_selection_bounds", lambda: None)
+
+    def query(*, point):
+        nonlocal foreground
+        if changes_during_query:
+            foreground = 456
+        return uia.SelectionStatus.HAS_TEXT, "selected text"
+
+    capture = Mock(side_effect=query)
+    monkeypatch.setattr(uia, "query_selection", capture)
+    for kind, x, y in [("down", 100, 100), ("move", 200, 200), ("up", 200, 200)]:
+        monitor._on_event(SimpleNamespace(event_type=kind, button="left", x=x, y=y, time=time.time()))
+    if reads:
+        capture.assert_called_once_with(point=None)
+    else:
+        capture.assert_not_called()
+    assert emitted == ([(150, 210, "selected text", 123)] if shows else [])
 
 
 @pytest.mark.parametrize("log_level", [logging.INFO, logging.DEBUG])

@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QApplication, QWidget
 
 from app.content.ocr_engine import OcrEngineService
 from app.ui.pin_window import PinWindow
+from app.ui.screenshot_controller import ScreenshotController
 
 
 @pytest.fixture
@@ -23,6 +24,30 @@ def make_pin(qtbot):
         return window
 
     return create
+
+
+def test_screenshot_controller_tracks_each_pin_until_destroyed(qtbot, monkeypatch):
+    monkeypatch.setattr(PinWindow, "_recognize_text", lambda self: None)
+    window = QWidget()
+    qtbot.addWidget(window)
+    controller = ScreenshotController(window, ocr_engine_service=OcrEngineService())
+    pixmap = QPixmap(200, 120)
+    pixmap.fill(QColor("white"))
+    controller._pin_screenshot(pixmap, QPoint(150, 120))
+    controller._pin_screenshot(pixmap, QPoint(400, 120))
+    first, second = controller._pin_windows
+    first_id, second_id = int(first.winId()), int(second.winId())
+    try:
+        assert controller.is_pin_window(first_id)
+        assert controller.is_pin_window(second_id)
+        assert not controller.is_pin_window(int(window.winId()))
+        first.close()
+        qtbot.waitUntil(lambda: not controller.is_pin_window(first_id))
+        assert controller.is_pin_window(second_id)
+    finally:
+        for pin in controller._pin_windows[:]:
+            pin.close()
+        qtbot.waitUntil(lambda: not controller.is_pin_window(second_id))
 
 
 @pytest.mark.parametrize("dpr", [1.0, 1.5, 2.0])
