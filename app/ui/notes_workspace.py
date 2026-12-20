@@ -36,6 +36,7 @@ from app.storage.note_conversation_store import NoteConversationStore
 from app.storage.note_manager import NoteManager
 from app.ui.note_ai_panel import NoteAIPanel
 from app.ui.note_editor_host import NoteEditorHost
+from app.ui.message_boxes import show_message
 from app.ui.style import set_text_role
 
 logger = logging.getLogger(__name__)
@@ -587,7 +588,12 @@ class NotesWorkspace(QWidget):
             self._mgr.create_folder(name.strip())
             self._refresh_notes()
         except (OSError, ValueError):
-            QMessageBox.warning(self, t("notes.workspace.title"), str(t("notes.workspace.saveFailed")))
+            show_message(
+                self,
+                t("notes.workspace.title"),
+                str(t("notes.workspace.saveFailed")),
+                icon=QMessageBox.Icon.Warning,
+            )
 
     def _choose_vault(self) -> None:
         if self._worker is not None:

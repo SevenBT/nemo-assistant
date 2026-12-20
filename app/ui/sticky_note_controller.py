@@ -7,9 +7,10 @@ import logging
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
+from PyQt6.QtWidgets import QApplication, QWidget
 
 from app.i18n import t
+from app.ui.message_boxes import ask_confirmation
 from app.models.note import Note
 from app.storage.note_manager import NoteManager
 from app.ui.sticky_note_features import prompt_save_sticky_template
@@ -257,11 +258,12 @@ class StickyNoteController(QObject):
         note = self._notes.get(note_id)
         if note is None or note.note_type != "sticky":
             return False
-        if QMessageBox.question(
-            self._dialog_parent(), t("notes.delete.title"), t("notes.delete.msgOne"),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes or not self._flush_library():
+        if not ask_confirmation(
+            self._dialog_parent(),
+            t("notes.delete.title"),
+            t("notes.delete.msgOne"),
+            confirm_text=t("common.trash"),
+        ) or not self._flush_library():
             return False
         window = self._by_id.get(note_id)
         if window is not None and window._flush() is False:

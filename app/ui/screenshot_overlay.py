@@ -68,7 +68,7 @@ from app.ui.screenshot_text_selection import (
 OVERLAY_ALPHA = 80
 BORDER_WIDTH = 2
 HANDLE_RADIUS = 6
-SELECTION_ACCENT = QColor("#3388FF")
+SELECTION_ACCENT = QColor("#BDBDBD")
 ANNOTATION_COLORS = (
     "#FF4D4F",
     "#FFC53D",
@@ -92,17 +92,17 @@ def _toolbar_style(theme: dict) -> str:
     }}
     #snipToolbar {{
         background: #1B1B1B;
-        border: 1px solid #3388FF;
+        border: 1px solid #525252;
         border-radius: 5px;
     }}
     #snipToolbarAccent {{
-        background: #3388FF;
+        background: #929292;
         border-top-left-radius: 4px;
         border-bottom-left-radius: 4px;
     }}
     #snipProperties {{
-        background: rgba(18, 20, 23, 0.98);
-        border: 1px solid #3388FF;
+        background: rgba(20, 20, 20, 0.98);
+        border: 1px solid #525252;
         border-radius: 4px;
     }}
     #snipToolbar QPushButton, #ocrPanel QPushButton {{
@@ -115,13 +115,13 @@ def _toolbar_style(theme: dict) -> str:
     }}
     #snipToolbar QPushButton {{
         padding: 4px 8px;
-        color: #F5F7FA;
+        color: #F5F5F5;
     }}
     #snipToolbar QToolButton, #snipProperties QToolButton {{
         background: transparent;
         border: none;
         border-radius: 5px;
-        color: #F5F7FA;
+        color: #F5F5F5;
         padding: 4px;
     }}
     #snipToolbar QToolButton {{ padding: 3px; }}
@@ -130,25 +130,25 @@ def _toolbar_style(theme: dict) -> str:
     }}
     #snipToolbar QToolButton::menu-indicator {{ image: none; width: 0px; }}
     #snipToolbar QToolButton:checked {{
-        background: #3388FF;
+        background: #3A3A3A;
     }}
     #snipProperties QToolButton:checked {{
-        background: rgba(51, 136, 255, 0.30);
-        border: 1px solid #3388FF;
+        background: rgba(255, 255, 255, 0.14);
+        border: 1px solid #929292;
     }}
     #snipToolbar QToolButton:disabled {{
-        color: #747A82;
+        color: #777777;
     }}
     #snipToolbar QLabel, #snipProperties QLabel {{
-        color: #C5C8CC;
+        color: #C8C8C8;
         font-size: 12px;
         background: transparent;
     }}
     #snipToolbar QLineEdit, #snipToolbar QSpinBox,
     #snipProperties QLineEdit, #snipProperties QSpinBox {{
-        color: #F5F7FA;
-        background: #292D33;
-        border: 1px solid #515761;
+        color: #F5F5F5;
+        background: #2A2A2A;
+        border: 1px solid #555555;
         border-radius: 4px;
         padding: 3px 6px;
     }}
@@ -157,10 +157,14 @@ def _toolbar_style(theme: dict) -> str:
         color: {style.theme_text_color('accent', theme)};
     }}
     #snipToolbar QPushButton:hover {{
-        background: #30363E;
-        color: #F5F7FA;
+        background: #333333;
+        color: #F5F5F5;
     }}
-    #snipToolbar QPushButton#snipCloseBtn:hover, #ocrPanel QPushButton#snipCloseBtn:hover {{
+    #snipToolbar QPushButton#snipCloseBtn:hover {{
+        background: #555555;
+        color: #FFFFFF;
+    }}
+    #ocrPanel QPushButton#snipCloseBtn:hover {{
         background: {theme["error"]};
         color: {style.contrasting_text(theme['error'])};
     }}
@@ -193,8 +197,8 @@ def _toolbar_style(theme: dict) -> str:
 # Capture chrome stays dark over arbitrary desktop pixels. Its menus and icons
 # must use the same palette, independently of the application's light theme.
 _SNIP_CHROME = {
-    "surface_solid": "#121417", "surface_raised": "#30363E",
-    "text": "#F5F7FA", "text_secondary": "#B8BEC8", "border_solid": "#515761",
+    "surface_solid": "#121212", "surface_raised": "#303030",
+    "text": "#F5F5F5", "text_secondary": "#B8B8B8", "border_solid": "#515151",
 }
 
 
@@ -735,7 +739,7 @@ class ScreenshotOverlay(QWidget):
         pixmap.fill(Qt.GlobalColor.transparent)
         p = QPainter(pixmap)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QPen(QColor("#F5F7FA"), max(1.0, width)))
+        p.setPen(QPen(QColor("#F5F5F5"), max(1.0, width)))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawLine(QPoint(4, 10), QPoint(16, 10))
         p.end()
@@ -815,7 +819,7 @@ class ScreenshotOverlay(QWidget):
                 "QToolButton { border: 1px solid rgba(255,255,255,0.25);"
                 " border-radius: 3px; }"
                 "QToolButton:checked { border: 2px solid #FFFFFF;"
-                " background: rgba(51,136,255,0.30); }"
+                " background: rgba(255,255,255,0.12); }"
             )
         for width, button in self._width_buttons.items():
             button.setChecked(abs(width - self._annotation_width) < 0.01)
@@ -823,7 +827,7 @@ class ScreenshotOverlay(QWidget):
                 "QToolButton { border: 1px solid transparent;"
                 " border-radius: 3px; }"
                 "QToolButton:checked { border: 1px solid #FFFFFF;"
-                " background: rgba(51,136,255,0.45); }"
+                " background: rgba(255,255,255,0.18); }"
             )
         is_text = self._active_tool is ScreenshotTool.TEXT
         if self._font_size_label is not None:
@@ -946,7 +950,7 @@ class ScreenshotOverlay(QWidget):
         editor.setPlaceholderText(t("screenshot.tool.textPlaceholder"))
         editor.setStyleSheet(
             "QLineEdit { color: white; background: rgba(30,30,30,0.94);"
-            " border: 1px solid #3388FF; border-radius: 4px;"
+            " border: 1px solid #A0A0A0; border-radius: 4px;"
             " padding: 3px 6px; font-size: 14px; }"
         )
         width = min(260, max(120, self.width() - pos.x() - 8))
@@ -1316,8 +1320,8 @@ class ScreenshotOverlay(QWidget):
             bounds = box.bounds
             selected = self._text_selection.get(index)
             if selected is None:
-                painter.setPen(QPen(QColor(107, 181, 255, 150), 1, Qt.PenStyle.DashLine))
-                painter.setBrush(QColor(51, 136, 255, 22))
+                painter.setPen(QPen(QColor(205, 205, 205, 150), 1, Qt.PenStyle.DashLine))
+                painter.setBrush(QColor(205, 205, 205, 22))
                 painter.drawRect(bounds)
                 continue
 
@@ -1326,7 +1330,7 @@ class ScreenshotOverlay(QWidget):
             right = bounds.left() + bounds.width() * box.boundaries[last]
             painter.fillRect(
                 QRectF(left, bounds.top(), max(1.0, right - left), bounds.height()),
-                QColor(51, 136, 255, 105),
+                QColor(205, 205, 205, 105),
             )
         painter.restore()
 
@@ -1430,7 +1434,7 @@ class ScreenshotOverlay(QWidget):
     def _draw_center_guides(self, p: QPainter, r: QRect):
         """Draw the full-screen dashed cross through the selection center."""
         p.save()
-        color = QColor("#83B9FF")
+        color = QColor("#D0D0D0")
         color.setAlpha(round(150 * self._guide_opacity))
         pen = QPen(color, 1, Qt.PenStyle.CustomDashLine)
         pen.setDashPattern([5, 5])
@@ -1479,7 +1483,7 @@ class ScreenshotOverlay(QWidget):
 
         label_rect = QRect(int(label_x), int(label_y), text_w, text_h)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(14, 16, 19, 242))
+        p.setBrush(QColor(16, 16, 16, 242))
         p.drawRect(label_rect)
         p.setPen(QPen(QColor(255, 255, 255, 220), 1))
         p.setBrush(Qt.BrushStyle.NoBrush)

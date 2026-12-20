@@ -29,7 +29,7 @@ ZH: dict[str, str] = {
     "settings.appearance.themeMode.dark": "深色",
     "settings.appearance.themeMode.light": "浅色",
     # 主题显示名（键与 app/ui/style.py 中的 THEME id 对应）
-    "theme.warm_night": "暖夜护眼",
+    "theme.warm_night": "经典黑",
     "theme.obsidian": "黑曜石",
     "theme.almond": "杏仁奶咖",
     "theme.misty": "雾屿青岚",
@@ -52,7 +52,7 @@ ZH: dict[str, str] = {
     "theme.cloud_white": "云白",
     "theme.ivory_paper": "象牙白",
     "theme.snow_white": "雪白",
-    "theme.pure_white": "纯白",
+    "theme.pure_white": "经典白",
     "theme.warm_linen": "暖亚麻",
     "theme.warm_almond": "暖杏白",
     "settings.appearance.contentFont": "内容字体大小",
@@ -91,6 +91,7 @@ ZH: dict[str, str] = {
     "titlebar.closeToTray": "关闭到托盘",
     "titlebar.toggleSessionList": "显示/隐藏会话列表",
     "titlebar.toggleNotesList": "显示/隐藏笔记列表",
+    "titlebar.toggleCanvasList": "显示/隐藏画布列表",
     "titlebar.searchSessions": "搜索会话...",
     "titlebar.searchNotes": "搜索笔记...",
     "titlebar.screenshot": "截图",
@@ -119,7 +120,6 @@ ZH: dict[str, str] = {
     "canvas.dialog.renameTitle": "重命名画布",
     "canvas.dialog.renameLabel": "名称",
     "canvas.dialog.deleteTitle": "删除画布",
-    "canvas.dialog.deleteConfirmation": "确定删除“{title}”吗？",
     "canvas.library.new": "新建",
     "canvas.library.open": "打开编辑",
     "canvas.library.back": "返回画布库",
@@ -215,6 +215,9 @@ ZH: dict[str, str] = {
     "common.ok": "确定",
     "common.cancel": "取消",
     "common.close": "关闭",
+    "common.allow": "允许执行",
+    "common.delete": "删除",
+    "common.trash": "移入回收站",
 
     # ── 查找替换对话框 ──
     "find.title": "查找和替换",

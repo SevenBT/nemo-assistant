@@ -514,8 +514,7 @@ def test_canvas_rename_stops_when_editor_save_fails(qapp, qtbot, tmp_path, monke
 
 
 def test_canvas_delete_stops_when_editor_save_fails(qapp, qtbot, tmp_path, monkeypatch):
-    from PyQt6.QtWidgets import QMessageBox
-    import app.ui.canvas_window as canvas_window
+    import app.ui.canvas_library as canvas_library
     from app.storage.canvas_store import CanvasDocumentStore
 
     store = CanvasDocumentStore(tmp_path / "documents")
@@ -528,9 +527,9 @@ def test_canvas_delete_stops_when_editor_save_fails(qapp, qtbot, tmp_path, monke
     editor.close.side_effect = lambda: editor._bridge.flush()
     library._editors[document.document_id] = editor
     monkeypatch.setattr(
-        canvas_window.QMessageBox,
-        "question",
-        lambda *_args: QMessageBox.StandardButton.Yes,
+        canvas_library,
+        "ask_confirmation",
+        lambda *_args, **_kwargs: True,
     )
 
     library._delete_selected()

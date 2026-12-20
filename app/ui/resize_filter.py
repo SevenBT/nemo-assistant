@@ -201,6 +201,7 @@ class ResizeFilter(QObject):
                     if self._win.is_maximized:
                         self._win._is_maximized = False
                         self._win._title_bar.update_max_btn(False)
+                        self._win._sync_window_corner_preference()
                     return True
 
         elif etype == QEvent.Type.MouseButtonRelease:

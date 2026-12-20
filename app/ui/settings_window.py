@@ -67,6 +67,7 @@ class SettingsWindow(ThemedDialog):
 
         # Left nav
         self._nav = QListWidget()
+        self._nav.setObjectName("settingsNavigation")
         self._nav.setFont(QApplication.font())
         self._nav.setFixedWidth(140)
         self._nav.setSpacing(2)

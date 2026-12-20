@@ -29,7 +29,7 @@ EN: dict[str, str] = {
     "settings.appearance.themeMode.dark": "Dark",
     "settings.appearance.themeMode.light": "Light",
     # Theme display names (keys match THEME ids in app/ui/style.py)
-    "theme.warm_night": "Warm Night",
+    "theme.warm_night": "Classic Black",
     "theme.obsidian": "Obsidian",
     "theme.almond": "Almond Latte",
     "theme.misty": "Misty Isle",
@@ -52,7 +52,7 @@ EN: dict[str, str] = {
     "theme.cloud_white": "Cloud White",
     "theme.ivory_paper": "Ivory Paper",
     "theme.snow_white": "Snow White",
-    "theme.pure_white": "Pure White",
+    "theme.pure_white": "Classic White",
     "theme.warm_linen": "Warm Linen",
     "theme.warm_almond": "Warm Almond",
     "settings.appearance.contentFont": "Content font size",
@@ -91,6 +91,7 @@ EN: dict[str, str] = {
     "titlebar.closeToTray": "Close to tray",
     "titlebar.toggleSessionList": "Show/hide session list",
     "titlebar.toggleNotesList": "Show/hide notes list",
+    "titlebar.toggleCanvasList": "Show/hide canvas list",
     "titlebar.searchSessions": "Search sessions...",
     "titlebar.searchNotes": "Search notes...",
     "titlebar.screenshot": "Screenshot",
@@ -119,7 +120,6 @@ EN: dict[str, str] = {
     "canvas.dialog.renameTitle": "Rename canvas",
     "canvas.dialog.renameLabel": "Name",
     "canvas.dialog.deleteTitle": "Delete canvas",
-    "canvas.dialog.deleteConfirmation": "Delete “{title}”?",
     "canvas.library.new": "New",
     "canvas.library.open": "Open Editor",
     "canvas.library.back": "Back to canvas library",
@@ -215,6 +215,9 @@ EN: dict[str, str] = {
     "common.ok": "OK",
     "common.cancel": "Cancel",
     "common.close": "Close",
+    "common.allow": "Allow",
+    "common.delete": "Delete",
+    "common.trash": "Move to trash",
 
     # ── Find & replace dialog ──
     "find.title": "Find and replace",

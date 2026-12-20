@@ -1,6 +1,7 @@
 from PyQt6.QtCore import QPoint, Qt
-from PyQt6.QtWidgets import QInputDialog, QMessageBox
+from PyQt6.QtWidgets import QInputDialog
 
+import app.ui.canvas_library as canvas_library
 from app.i18n import t
 from app.storage.canvas_store import CanvasDocumentStore
 from app.ui.canvas_library import CanvasLibrary
@@ -88,7 +89,11 @@ def test_canvas_library_title_menu_renames_and_deletes_selected_canvas(qtbot, tm
     qtbot.addWidget(library)
     library.show()
     monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Release Review", True))
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(
+        canvas_library,
+        "ask_confirmation",
+        lambda *_args, **_kwargs: True,
+    )
 
     for label, check in (
         ("canvas.library.rename", lambda: store.load(document.document_id).title == "Release Review"),

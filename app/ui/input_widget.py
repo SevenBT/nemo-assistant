@@ -26,6 +26,7 @@ from app.ui.style import (
 )
 from app.ui.pending_attachment_bar import PendingAttachmentBar
 from app.i18n import t
+from app.ui.message_boxes import show_message
 
 _MAX_CONTENT_WIDTH = 760  # must match ChatWidget._MAX_CONTENT_WIDTH
 _SIDE_MIN = 16
@@ -324,7 +325,12 @@ class InputWidget(QWidget):
         errors = []
         self.add_pending_attachments(attachments_from_paths(paths, errors=errors))
         if errors:
-            QMessageBox.warning(self, t("input.attachFailed"), "\n".join(errors))
+            show_message(
+                self,
+                t("input.attachFailed"),
+                "\n".join(errors),
+                icon=QMessageBox.Icon.Warning,
+            )
         self.focus()
 
     def _on_files_dropped(self, attachments: list):

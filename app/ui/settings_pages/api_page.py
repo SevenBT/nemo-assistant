@@ -29,6 +29,7 @@ from app.config.config import (
     set_litellm_provider_api_key,
 )
 from app.i18n import t
+from app.ui.message_boxes import ask_confirmation, show_message
 
 
 class ApiPage(QScrollArea):
@@ -246,7 +247,12 @@ class ApiPage(QScrollArea):
     def _edit_current_ll_model(self):
         model_id = self._ll_default_model.currentData()
         if not model_id:
-            QMessageBox.warning(self, t("settings.api.noModelSelectedTitle"), t("settings.api.noModelSelectedBody"))
+            show_message(
+                self,
+                t("settings.api.noModelSelectedTitle"),
+                t("settings.api.noModelSelectedBody"),
+                icon=QMessageBox.Icon.Warning,
+            )
             return
         if LiteLLMModelEditDialog(model_id, self).exec():
             self._refresh_ll_models(cfg.get(cfg.litellmDefaultModel))
@@ -254,16 +260,21 @@ class ApiPage(QScrollArea):
     def _delete_current_ll_model(self):
         model_id = self._ll_default_model.currentData()
         if not model_id:
-            QMessageBox.warning(self, t("settings.api.noModelSelectedTitle"), t("settings.api.noModelSelectedBody"))
+            show_message(
+                self,
+                t("settings.api.noModelSelectedTitle"),
+                t("settings.api.noModelSelectedBody"),
+                icon=QMessageBox.Icon.Warning,
+            )
             return
-        reply = QMessageBox.question(
+        confirmed = ask_confirmation(
             self,
             t("settings.api.deleteModelTitle"),
             t("settings.api.deleteModelConfirm", model=model_id),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            confirm_text=t("common.delete"),
+            destructive=True,
         )
-        if reply != QMessageBox.StandardButton.Yes:
+        if not confirmed:
             return
 
         models = [

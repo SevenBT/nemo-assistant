@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import QApplication, QColorDialog, QFileDialog, QInputDialo
 
 from app.storage.sticky_store import DEFAULT_STICKY_SETTINGS
 from app.i18n import t
+from app.ui.message_boxes import show_message
 
 
 def prompt_save_sticky_template(note_mgr, parent, content, settings):
@@ -258,7 +259,12 @@ class StickyNoteFeatures:
             else:
                 Path(path).write_text(self._title + "\n\n" + self._content_edit.plain_text(), encoding="utf-8")
         except (OSError, ValueError):
-            QMessageBox.warning(self, t("sticky.exportFailed"), t("sticky.exportFailed"))
+            show_message(
+                self,
+                t("sticky.exportFailed"),
+                t("sticky.exportFailed"),
+                icon=QMessageBox.Icon.Warning,
+            )
 
     def _edge_restore(self):
         if self._edge_geometry is None:

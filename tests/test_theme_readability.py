@@ -33,7 +33,13 @@ def theme_session(qapp):
 
 def test_themed_dialog_applies_titlebar_theme_when_shown(qtbot, monkeypatch):
     applied = []
+    corners = []
     monkeypatch.setattr(style, "set_dark_titlebar", lambda dialog, dark: applied.append((dialog, dark)))
+    monkeypatch.setattr(
+        style,
+        "set_window_corner_preference",
+        lambda dialog, rounded: corners.append((dialog, rounded)),
+    )
     dialog = style.ThemedDialog()
     qtbot.addWidget(dialog)
 
@@ -41,6 +47,7 @@ def test_themed_dialog_applies_titlebar_theme_when_shown(qtbot, monkeypatch):
     qtbot.waitUntil(dialog.isVisible)
 
     assert applied == [(dialog, style._current_dark_mode)]
+    assert corners == [(dialog, True)]
 
 
 @pytest.mark.parametrize("name", style.THEMES)
@@ -127,3 +134,17 @@ def test_trace_status_badges_pair_text_with_their_status_background(qtbot):
         card._badge.ensurePolished()
         assert contrast(card._badge.palette().color(QPalette.ColorRole.WindowText),
                         card._badge._backgroundColor()) >= 4.5
+
+
+def test_trace_status_colors_follow_the_pure_white_theme(monkeypatch):
+    from app.ui.settings_pages import trace_page
+
+    monkeypatch.setattr(
+        trace_page,
+        "get_current_theme",
+        lambda: style.THEMES["pure_white"],
+    )
+    for status in ("ok", "error", "cancelled", "running"):
+        _, value = trace_page._status_meta(status)
+        color = QColor(value)
+        assert color.red() == color.green() == color.blue()

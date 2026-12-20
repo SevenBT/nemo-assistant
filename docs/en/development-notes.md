@@ -10,6 +10,8 @@ These notes capture implementation trade-offs that are useful for contributors. 
 - Resizing uses a QApplication-level event filter plus `setGeometry()` to avoid ghost borders from `startSystemResize()`.
 - Empty edge values should use `Qt.Edge(0)`.
 - `QSizeGrip` is not used because it does not work reliably in this frameless setup.
+- On Windows 11, the main window requests DWM rounding in restored mode and square corners when maximized. Keep this preference in sync with the application's custom maximized state.
+- The main title bar keeps Chat, Notes and Canvas centered as text modules. The active module uses a filled neutral state. Search moves to a popup icon at narrow widths, while sticky notes and screenshot stay in the right utility group.
 
 ## Selection Capture
 
@@ -39,6 +41,7 @@ These notes capture implementation trade-offs that are useful for contributors. 
 
 ## Theming
 
+- Classic White is the default when there is no saved theme. Its white content area and light gray sidebar use neutral colors, including for status indicators.
 - Application fonts share an explicit fallback chain with Fluent widgets. On Windows, outline antialiasing and disabled hinting keep fine diagonal strokes legible at fractional scales. Rich-text views can use the Segoe UI Variable Text weight axis for regular Latin glyphs. Preserve explicit font choices and user-selected sizes.
 - FluentWindow may reapply internal styles after widgets are constructed.
 - QTextEdit foreground colors sometimes need reinforcement when focus changes.
@@ -49,7 +52,7 @@ These notes capture implementation trade-offs that are useful for contributors. 
 
 ## Embedded Dialogs
 
-Embedded settings pages use native `QMessageBox` for confirmations. qfluentwidgets `MessageBox` expects a top-level parent and can block interactions when used inside stacked panels.
+Embedded settings pages use the themed Qt message box in `app.ui.message_boxes` for confirmations. qfluentwidgets `MessageBox` expects a top-level parent and can block interactions when used inside stacked panels. Confirmation buttons name the action and default to Cancel.
 
 ## Startup
 

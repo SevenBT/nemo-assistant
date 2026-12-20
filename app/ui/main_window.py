@@ -22,7 +22,6 @@ from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
     QLabel,
-    QMessageBox,
     QSizePolicy,
     QSplitter,
     QVBoxLayout,
@@ -55,7 +54,13 @@ from app.desktop.selection_monitor import SelectionMonitor
 from app.ui.session_panel import SessionPanel
 from app.ui.settings_window import SettingsWindow
 from app.ui.sticky_note_controller import StickyNoteController
-from app.ui.style import DEFAULT_THEME, THEMES, apply_theme
+from app.ui.style import (
+    DEFAULT_THEME,
+    THEMES,
+    apply_theme,
+    set_window_corner_preference,
+)
+from app.ui.message_boxes import ask_confirmation
 from app.ui.title_bar import TitleBar
 from app.ui.toast import show_toast
 from app.ui.tray_manager import TrayManager
@@ -344,12 +349,13 @@ class MainWindow(FluentWindow):
 
     def _show_confirm_dialog(self, title: str, message: str) -> bool:
         """在主线程中显示确认对话框。"""
-        reply = QMessageBox.question(
-            self, title, message,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+        return ask_confirmation(
+            self,
+            title,
+            message,
+            confirm_text=t("common.allow"),
+            destructive=True,
         )
-        return reply == QMessageBox.StandardButton.Yes
 
     def _build_window(self):
         sg = QApplication.primaryScreen().availableGeometry()
@@ -440,10 +446,7 @@ class MainWindow(FluentWindow):
         self.widgetLayout.setContentsMargins(0, self._title_bar.height(), 0, 0)
         # 移除 FluentStyleSheet 添加的 stackedWidget 边框/背景
         self.stackedWidget.setStyleSheet("border: none; background: transparent;")
-        # 把默认的"从下往上滑入"动画换成淡入淡出：滑入动画归位时会 relayout
-        # 导致页面"一跳"，纯透明度渐变无位移则无跳动。须在 addSubInterface 前安装。
-        from app.ui.fade_stacked_widget import install_fade_transition
-        install_fade_transition(self)
+        self.stackedWidget.setAnimationEnabled(False)
 
         # ── page 0: chat view ─────────────────────────────────────────
         chat_page = QWidget()
@@ -525,6 +528,7 @@ class MainWindow(FluentWindow):
         # 连接标题栏搜索框到各面板的过滤器
         self._title_bar.session_search_changed.connect(self._session_panel.apply_search)
         self._title_bar.notes_search_changed.connect(self._on_notes_search)
+        self._title_bar.canvas_search_changed.connect(self._on_canvas_search)
         self.setMinimumSize(320, 420)
         self.setMouseTracking(True)
 
@@ -670,6 +674,14 @@ class MainWindow(FluentWindow):
     def _toggle_notes_list(self):
         if self._notes_workspace is not None:
             self._notes_workspace.toggle_list()
+
+    def _on_canvas_search(self, keyword: str) -> None:
+        if self._canvas_library is not None:
+            self._canvas_library.set_search_text(keyword)
+
+    def _toggle_canvas_list(self) -> None:
+        if self._canvas_library is not None:
+            self._canvas_library.toggle_sidebar()
 
     def _refresh_notes_workspace(self):
         if self._notes_workspace is not None and self._notes_workspace.isVisible():
@@ -885,6 +897,8 @@ class MainWindow(FluentWindow):
             self._canvas_library = CanvasLibrary(
                 store=getattr(self, "_canvas_store", None), llm_gateway=self._llm_gateway, parent=page,
             )
+            self._canvas_library.search_changed.connect(self._title_bar.set_canvas_search_text)
+            self._canvas_library.set_search_text(self._title_bar.canvas_search_text())
             page.layout().addWidget(self._canvas_library)
         self.switchTo(page)
         self._title_bar.set_active_view(index)
@@ -900,6 +914,7 @@ class MainWindow(FluentWindow):
 
     def showEvent(self, e):
         super().showEvent(e)
+        self._sync_window_corner_preference()
         if not getattr(self, '_splitter_restored', False):
             self._splitter_restored = True
             session_width = cfg.get(cfg.sessionPanelWidth)
@@ -925,6 +940,9 @@ class MainWindow(FluentWindow):
         """自定义最大化状态。不用 Qt 原生 isMaximized()——无边框 +
         setResizeEnabled(False) 下原生 showMaximized/showNormal 不可靠。"""
         return getattr(self, '_is_maximized', False)
+
+    def _sync_window_corner_preference(self) -> None:
+        set_window_corner_preference(self, rounded=not self.is_maximized)
 
     def _minimize(self):
         """最小化窗口：根据配置选择隐藏到托盘或任务栏。"""
@@ -965,6 +983,7 @@ class MainWindow(FluentWindow):
             self._is_maximized = True
             self.setGeometry(sg)
             self._title_bar.update_max_btn(True)
+        self._sync_window_corner_preference()
 
     # ──────────────────────────────────────────── 截图
     def _start_screenshot(self):

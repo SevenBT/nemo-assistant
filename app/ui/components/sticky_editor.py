@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QColorDialog, QFileDialog, QFontDialog, QMenu, QMess
 from app.config.config import NOTES_IMAGES_DIR
 from app.i18n import t
 from app.ui.fonts import LatinTextHighlighter
+from app.ui.message_boxes import show_message
 
 _EXPLICIT_COLOR = int(QTextFormat.Property.UserProperty) + 1
 _COLOR_META = "nemo-sticky-colors"
@@ -172,7 +173,10 @@ class StickyEditor(QTextEdit):
         try:
             self._insert_mime(source)
         except OSError:
-            QMessageBox.warning(self, t("sticky.error"), t("sticky.imageFailed"))
+            show_message(
+                self, t("sticky.error"), t("sticky.imageFailed"),
+                icon=QMessageBox.Icon.Warning,
+            )
 
     def _insert_mime(self, source):
         if self.isReadOnly():
@@ -226,7 +230,10 @@ class StickyEditor(QTextEdit):
             try:
                 self.add_image(QImage(path))
             except OSError:
-                QMessageBox.warning(self, t("sticky.error"), t("sticky.imageFailed"))
+                show_message(
+                    self, t("sticky.error"), t("sticky.imageFailed"),
+                    icon=QMessageBox.Icon.Warning,
+                )
 
     def add_format_menu(self, menu):
         formats = menu.addMenu(t("sticky.format"))

@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
 
 from app.config.config import cfg
 from app.i18n import t
+from app.ui.message_boxes import show_message
 from app.ui.style import ThemedDialog
 
 
@@ -84,7 +85,12 @@ class LiteLLMModelEditDialog(ThemedDialog):
         models = cfg.get(cfg.litellmModels)
         model = next((m for m in models if m["id"] == self._model_id), None)
         if not model:
-            QMessageBox.critical(self, t("litellm.model.err_title"), t("litellm.model.err_not_exist", model_id=self._model_id))
+            show_message(
+                self,
+                t("litellm.model.err_title"),
+                t("litellm.model.err_not_exist", model_id=self._model_id),
+                icon=QMessageBox.Icon.Critical,
+            )
             self.reject()
             return
 
@@ -115,13 +121,22 @@ class LiteLLMModelEditDialog(ThemedDialog):
 
         # 验证输入
         if not model_id:
-            QMessageBox.warning(self, t("litellm.model.input_err_title"), t("litellm.model.err_no_id"))
+            show_message(
+                self, t("litellm.model.input_err_title"),
+                t("litellm.model.err_no_id"), icon=QMessageBox.Icon.Warning,
+            )
             return
         if not name:
-            QMessageBox.warning(self, t("litellm.model.input_err_title"), t("litellm.model.err_no_name"))
+            show_message(
+                self, t("litellm.model.input_err_title"),
+                t("litellm.model.err_no_name"), icon=QMessageBox.Icon.Warning,
+            )
             return
         if not provider:
-            QMessageBox.warning(self, t("litellm.model.input_err_title"), t("litellm.model.err_no_provider"))
+            show_message(
+                self, t("litellm.model.input_err_title"),
+                t("litellm.model.err_no_provider"), icon=QMessageBox.Icon.Warning,
+            )
             return
 
         try:
@@ -143,7 +158,10 @@ class LiteLLMModelEditDialog(ThemedDialog):
                 cfg.set(cfg.litellmModels, models)
                 if cfg.get(cfg.litellmDefaultModel) == old_model_id:
                     cfg.set(cfg.litellmDefaultModel, model_id)
-                QMessageBox.information(self, t("litellm.model.success_title"), t("litellm.model.update_ok"))
+                show_message(
+                    self, t("litellm.model.success_title"),
+                    t("litellm.model.update_ok"),
+                )
             else:
                 # 添加模式：检查重复
                 if any(m["id"] == model_id for m in models):
@@ -157,9 +175,15 @@ class LiteLLMModelEditDialog(ThemedDialog):
                     "api_protocol": api_protocol,
                 })
                 cfg.set(cfg.litellmModels, models)
-                QMessageBox.information(self, t("litellm.model.success_title"), t("litellm.model.add_ok"))
+                show_message(
+                    self, t("litellm.model.success_title"),
+                    t("litellm.model.add_ok"),
+                )
 
             self.accept()
 
         except ValueError as e:
-            QMessageBox.critical(self, t("litellm.model.err_title"), str(e))
+            show_message(
+                self, t("litellm.model.err_title"), str(e),
+                icon=QMessageBox.Icon.Critical,
+            )

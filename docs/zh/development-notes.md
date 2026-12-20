@@ -10,6 +10,8 @@
 - 调整大小使用 QApplication 级别的事件过滤器加 `setGeometry()`，以避免 `startSystemResize()` 产生的幽灵边框。
 - 空的边缘值应使用 `Qt.Edge(0)`。
 - 不使用 `QSizeGrip`，因为它在这套无边框方案里无法可靠工作。
+- Windows 11 下，主窗口还原时向 DWM 请求圆角，最大化时请求直角。该偏好需要随应用自行管理的最大化状态同步更新。
+- 主标题栏将聊天、笔记和画布保持为居中的文字模块，当前模块使用实心中性色选中态。窄窗口将搜索收进图标弹出框，便签和截图保留在右侧工具组。
 
 ## 划词取词
 
@@ -39,6 +41,7 @@
 
 ## 主题
 
+- 无已保存主题时默认使用「经典白」。白色内容区、浅灰侧栏和状态指示都采用灰阶配色。
 - 应用和 Fluent 控件共享字体回退链。Windows 使用轮廓抗锯齿并关闭 hinting，让分数缩放下的细斜笔保持清晰。富文本可以用 Segoe UI Variable Text 的字重轴调整常规拉丁字母。保留显式选用的字体和用户设置的字号。
 - FluentWindow 可能在控件构造完成后重新应用内部样式。
 - QTextEdit 的前景色有时需要在焦点变化时重新加固。
@@ -49,7 +52,7 @@
 
 ## 嵌入式对话框
 
-嵌入式设置页使用原生 `QMessageBox` 做确认对话框。qfluentwidgets 的 `MessageBox` 要求 parent 是顶层窗口，在堆叠面板（stacked panel）内使用时会阻塞交互。
+嵌入式设置页使用 `app.ui.message_boxes` 中的主题化 Qt 确认框。qfluentwidgets 的 `MessageBox` 要求 parent 是顶层窗口，在堆叠面板（stacked panel）内使用时会阻塞交互。确认按钮显示实际动作，默认选择取消。
 
 ## 启动
 

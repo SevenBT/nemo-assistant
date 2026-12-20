@@ -147,7 +147,7 @@ class AppConfig(QConfig):
         "Appearance", "Language", "en", OptionsValidator(["en", "zh"])
     )
     theme = OptionsConfigItem(
-        "Appearance", "Theme", "almond", OptionsValidator(THEME_OPTIONS)
+        "Appearance", "Theme", "pure_white", OptionsValidator(THEME_OPTIONS)
     )
     contentFontSize = RangeConfigItem(
         "Appearance", "ContentFontSize", 15, RangeValidator(12, 24)
