@@ -278,6 +278,7 @@ class AppConfig(QConfig):
     settingsWidth = ConfigItem("Layout", "SettingsWidth", 720)
     settingsHeight = ConfigItem("Layout", "SettingsHeight", 540)
     settingsPage = ConfigItem("Layout", "SettingsPage", 0)
+    canvasEditorGeometry = ConfigItem("Layout", "CanvasEditorGeometry", "")
 
     def save(self):
         """原子写入：先写临时文件再 os.replace，防止写入中断导致配置损坏。"""

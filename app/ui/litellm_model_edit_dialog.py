@@ -1,7 +1,6 @@
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QDialogButtonBox,
     QFormLayout,
     QLineEdit,
@@ -11,9 +10,10 @@ from PyQt6.QtWidgets import (
 
 from app.config.config import cfg
 from app.i18n import t
+from app.ui.style import ThemedDialog
 
 
-class LiteLLMModelEditDialog(QDialog):
+class LiteLLMModelEditDialog(ThemedDialog):
     """添加自定义模型或编辑现有模型的对话框"""
 
     def __init__(self, model_id: str | None = None, parent=None):

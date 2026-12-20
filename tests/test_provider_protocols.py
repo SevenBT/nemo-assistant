@@ -261,7 +261,7 @@ def test_agent_next_iteration_retains_provider_history(protocol):
             return []
         def get(self, name):
             return type('Tool', (), {'read_only': False})()
-        def execute(self, name, params):
+        def execute(self, name, params, *, cancel_token=None):
             return {'status': 'success', 'data': 'result'}
     agent = Agent(AgentContext(llm_gateway=Gateway(), registry=RegistryToolRuntime(Registry()),
                   callbacks=AgentCallbacks(on_message_complete=completed.append)),

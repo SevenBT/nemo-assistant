@@ -1,4 +1,6 @@
-from PyQt6.QtCore import Qt
+from uuid import UUID
+
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -12,6 +14,7 @@ from qfluentwidgets import (
 )
 
 from app.i18n import t
+from app.canvas.chat_creation import CREATE_CANVAS_FROM_CHAT
 from app.ui import style
 
 
@@ -21,6 +24,8 @@ class ToolSummaryWidget(QFrame):
     Default: single line "⚡ 已调用 N 个工具"
     Expanded: list of tool names with status icons
     """
+
+    open_canvas_requested = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -61,6 +66,10 @@ class ToolSummaryWidget(QFrame):
         self._detail.hide()
         root.addWidget(self._detail)
 
+        self._actions = QVBoxLayout()
+        self._actions.setContentsMargins(0, 0, 0, 0)
+        root.addLayout(self._actions)
+
         self._refresh_summary()
 
     # ------------------------------------------------------------------ public
@@ -83,7 +92,28 @@ class ToolSummaryWidget(QFrame):
             )
             self._refresh_detail(tool)
             self._refresh_summary()
+            self._add_canvas_action(tool, result)
             return
+
+    def _add_canvas_action(self, tool: dict, result: dict) -> None:
+        if tool["name"] != CREATE_CANVAS_FROM_CHAT or tool["status"] != "success" or "action" in tool:
+            return
+        data = result.get("data")
+        if not isinstance(data, dict):
+            return
+        document_id = data.get("document_id")
+        try:
+            if not isinstance(document_id, str) or str(UUID(document_id)) != document_id:
+                return
+        except ValueError:
+            return
+        button = TransparentPushButton(t("canvas.chat.open"), self)
+        title = data.get("title")
+        if isinstance(title, str):
+            button.setToolTip(title)
+        button.clicked.connect(lambda: self.open_canvas_requested.emit(document_id))
+        self._actions.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+        tool["action"] = button
 
     def refresh_theme(self) -> None:
         theme = style.get_current_theme()

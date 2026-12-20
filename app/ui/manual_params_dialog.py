@@ -1,5 +1,4 @@
 from PyQt6.QtWidgets import (
-    QDialog,
     QDialogButtonBox,
     QFormLayout,
     QLabel,
@@ -8,9 +7,10 @@ from PyQt6.QtWidgets import (
 )
 
 from app.i18n import t
+from app.ui.style import ThemedDialog
 
 
-class ManualParamsDialog(QDialog):
+class ManualParamsDialog(ThemedDialog):
     """Ask the user to fill in parameters marked as source=manual."""
 
     def __init__(self, tool_name: str, param_names: list[str], parent=None):

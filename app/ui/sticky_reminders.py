@@ -2,15 +2,16 @@
 from datetime import datetime, timedelta
 
 from PyQt6.QtCore import QDateTime, Qt
-from PyQt6.QtWidgets import (QApplication, QComboBox, QDateTimeEdit, QDialog,
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDateTimeEdit,
                             QDialogButtonBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from app.desktop.sticky_reminders import local_timezone, next_occurrence
 from app.i18n import t
 from qfluentwidgets import CheckBox
+from app.ui.style import ThemedDialog
 
 
-class StickyReminderDialog(QDialog):
+class StickyReminderDialog(ThemedDialog):
     def __init__(self, service, note_id, parent=None):
         super().__init__(parent)
         self.service, self.note_id = service, note_id
@@ -119,7 +120,7 @@ class StickyReminderDialog(QDialog):
         self.accept()
 
 
-class StickyReminderCard(QDialog):
+class StickyReminderCard(ThemedDialog):
     def __init__(self, service, controller, note_ids, parent=None):
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)

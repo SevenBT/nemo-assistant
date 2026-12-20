@@ -2,7 +2,6 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QComboBox,
-    QDialog,
     QDialogButtonBox,
     QLabel,
     QListWidget,
@@ -13,9 +12,10 @@ from PyQt6.QtWidgets import (
 
 from app.config.config import MODEL_TEMPLATES, cfg
 from app.i18n import t
+from app.ui.style import ThemedDialog
 
 
-class LiteLLMTemplateDialog(QDialog):
+class LiteLLMTemplateDialog(ThemedDialog):
     """从模板快速添加模型的对话框"""
 
     def __init__(self, parent=None):

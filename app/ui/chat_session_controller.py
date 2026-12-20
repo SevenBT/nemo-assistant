@@ -1,14 +1,14 @@
 """Chat session and AgentThread UI controller."""
 
 import logging
+from functools import partial
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-logger = logging.getLogger(__name__)
-
+from app.adapters.agent.tools import CHAT_CORE_TOOLS, CHAT_TOOL_GROUPS, ScopedRegistryToolRuntime
+from app.config.config import cfg
 from app.desktop.agent_factory import create_agent_worker
 from app.desktop.agent_thread import AgentThread
-from app.config.config import cfg
 from app.i18n import t, all_translations
 from app.models.message import Message, MessageRole, ToolCall
 from app.models.session import (
@@ -19,6 +19,8 @@ from app.models.session import (
 )
 from app.ui.manual_params_dialog import ManualParamsDialog
 from app.ui.session_settings_dialog import SessionSettingsDialog
+
+logger = logging.getLogger(__name__)
 
 
 def _cancelled_marker() -> str:
@@ -422,7 +424,14 @@ class ChatSessionController(QObject):
 
         session = self._sessions.get(sid)
 
-        api_msgs = self._prompt_builder.build(session.messages[:-1], sid)
+        api_msgs = self._prompt_builder.build(session.messages[:-1], sid, include_tool_instructions=False)
+        tools = ScopedRegistryToolRuntime(
+            self._registry,
+            initial_tool_ids=CHAT_CORE_TOOLS,
+            loadable_groups=CHAT_TOOL_GROUPS,
+            loaded_tool_ids=tuple(session.loaded_tool_ids),
+            retain_loaded_tools=partial(self._sessions.remember_loaded_tools, sid),
+        )
 
         worker = create_agent_worker(
             llm_gateway=self._llm,
@@ -431,6 +440,7 @@ class ChatSessionController(QObject):
             session_id=sid,
             trace_store=self._trace_store,
             consolidator=self._consolidator,
+            scoped_tools=tools,
         )
         self._workers[sid] = worker
         self._connect_worker(sid, worker)

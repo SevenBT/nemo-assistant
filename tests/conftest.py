@@ -1,5 +1,10 @@
 import pytest
-from PyQt6.QtCore import QCoreApplication, QEvent
+from PyQt6.QtCore import QCoreApplication, QEvent, Qt
+from PyQt6.QtWidgets import QApplication
+
+
+def pytest_configure():
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
 
 
 @pytest.fixture(autouse=True)
@@ -8,6 +13,16 @@ def finish_qt_deferred_deletes():
     yield
     if QCoreApplication.instance() is not None:
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture
+def isolate_canvas_editor_geometry(monkeypatch, tmp_path):
+    from app.config.config import cfg
+
+    config_path = tmp_path / "app_config.json"
+    monkeypatch.setattr(cfg, "file", config_path)
+    monkeypatch.setattr(cfg.canvasEditorGeometry, "value", "")
+    return config_path
 
 
 @pytest.fixture

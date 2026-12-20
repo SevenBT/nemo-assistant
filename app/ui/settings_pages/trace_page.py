@@ -156,7 +156,8 @@ class TracePage(QWidget):
         data = self._store.get_trace(self._traces[row]["trace_id"])
         if data is None:
             return
-        dialog = QDialog(self)
+        from app.ui.style import ThemedDialog
+        dialog = ThemedDialog(self)
         dialog.setWindowTitle(t("settings.trace.export_preview"))
         dialog.resize(720, 520)
         layout = QVBoxLayout(dialog)

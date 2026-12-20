@@ -112,6 +112,7 @@ def _setup_crash_log():
 
 _setup_crash_log()
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
@@ -136,6 +137,7 @@ def main():
         except Exception:
             pass
 
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setApplicationName("Nemo Assistant")
     app.setQuitOnLastWindowClosed(False)  # 保持托盘常驻

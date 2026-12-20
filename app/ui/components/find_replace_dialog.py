@@ -7,7 +7,7 @@ See THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QGroupBox,
+    QVBoxLayout, QHBoxLayout, QLabel, QGroupBox,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
@@ -15,9 +15,10 @@ from PyQt6.QtGui import QKeySequence, QShortcut
 from qfluentwidgets import LineEdit, PushButton, CheckBox
 
 from app.i18n import t
+from app.ui.style import ThemedDialog
 
 
-class FindReplaceDialog(QDialog):
+class FindReplaceDialog(ThemedDialog):
     """查找替换对话框。"""
 
     find_next_requested = pyqtSignal(str, bool, bool, bool)

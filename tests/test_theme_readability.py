@@ -31,6 +31,18 @@ def theme_session(qapp):
     style.apply_theme(previous)
 
 
+def test_themed_dialog_applies_titlebar_theme_when_shown(qtbot, monkeypatch):
+    applied = []
+    monkeypatch.setattr(style, "set_dark_titlebar", lambda dialog, dark: applied.append((dialog, dark)))
+    dialog = style.ThemedDialog()
+    qtbot.addWidget(dialog)
+
+    dialog.show()
+    qtbot.waitUntil(dialog.isVisible)
+
+    assert applied == [(dialog, style._current_dark_mode)]
+
+
 @pytest.mark.parametrize("name", style.THEMES)
 def test_popup_dialog_and_primary_buttons_are_readable(name, theme_session, qtbot, monkeypatch):
     theme = style.THEMES[name]

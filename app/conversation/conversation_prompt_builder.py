@@ -39,8 +39,10 @@ class ConversationPromptBuilder:
         # 返回当前已启用工具名列表；None 表示不做过滤（拼全部工具说明）。
         self._enabled_tools_provider = enabled_tools_provider
 
-    def build(self, messages: list[Message], session_id: str | None) -> list[dict]:
-        system_prompt = self._build_system_prompt(session_id)
+    def build(
+        self, messages: list[Message], session_id: str | None, *, include_tool_instructions: bool = True,
+    ) -> list[dict]:
+        system_prompt = self._build_system_prompt(session_id, include_tool_instructions=include_tool_instructions)
         result: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt}
         ]
@@ -82,16 +84,14 @@ class ConversationPromptBuilder:
         except (AttributeError, KeyError):
             return False
 
-    def _build_system_prompt(self, session_id: str | None) -> str:
+    def _build_system_prompt(self, session_id: str | None, *, include_tool_instructions: bool = True) -> str:
         user_prompt = self._resolve_user_prompt(session_id)
-        enabled_tools = (
-            self._enabled_tools_provider() if self._enabled_tools_provider else None
-        )
-        tools_instruction = get_builtin_tools_instruction(enabled_tools)
-        # 全部工具关闭时 tools_instruction 为空，避免拼出多余换行。
         full_system_prompt = user_prompt
-        if tools_instruction:
-            full_system_prompt += "\n" + tools_instruction
+        if include_tool_instructions:
+            enabled_tools = self._enabled_tools_provider() if self._enabled_tools_provider else None
+            tools_instruction = get_builtin_tools_instruction(enabled_tools)
+            if tools_instruction:
+                full_system_prompt += "\n" + tools_instruction
 
         if session_id and self._memory_mgr is not None:
             memory_context = self._memory_mgr.build_memory_context(session_id)
