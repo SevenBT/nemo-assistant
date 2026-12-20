@@ -45,7 +45,7 @@ High-risk tools should stay disabled by default in example configs. Users can en
 - `run_python`
 - `save_file`
 
-Search providers that require API keys store those keys in keyring; if a configured key is missing, web search falls back to DuckDuckGo. When Keenable is selected, search queries are sent to Keenable and are logged under its default data policy, with or without a key; only an Enterprise zero-data-retention agreement differs (https://docs.keenable.ai/data-privacy).
+Search providers that require API keys store those keys in keyring; if a configured key is missing, web search falls back to DuckDuckGo. When Keenable is selected, search queries are sent to Keenable and are logged under its default data policy, with or without a key; only an Enterprise zero-data-retention agreement differs (https://docs.keenable.ai/data-privacy). WebRouter needs no key: it is built with `use_environment=False`, so it never reads provider API keys from the environment, and queries go to the keyless providers it tries, under each provider's terms.
 
 ## Contributor Checklist
 
