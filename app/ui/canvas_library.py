@@ -1,4 +1,4 @@
-"""Browse saved Canvas documents without loading the Drawnix editor."""
+"""Browse saved Canvas documents and host their embedded Drawnix editors."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from PyQt6.QtGui import QColor, QFont, QFontMetrics, QIcon
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QSizePolicy, QSplitter, QStyle,
-    QStyledItemDelegate, QVBoxLayout, QWidget,
+    QStackedWidget, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
     FluentIcon, PrimaryPushButton, PushButton, SearchLineEdit, StrongBodyLabel, SubtitleLabel, ToolButton,
@@ -111,7 +111,7 @@ class _CanvasListDelegate(QStyledItemDelegate):
 
 
 class CanvasLibrary(QWidget):
-    """Browse saved canvases and open them in independent editor windows."""
+    """Browse saved canvases and switch to their embedded editor pages."""
 
     def __init__(
         self,
@@ -131,9 +131,10 @@ class CanvasLibrary(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._pages = QStackedWidget(self)
+        layout.addWidget(self._pages)
+        self._splitter = QSplitter(Qt.Orientation.Horizontal, self._pages)
         self._splitter.setChildrenCollapsible(False)
-        layout.addWidget(self._splitter)
 
         sidebar = QWidget(self._splitter)
         sidebar.setMinimumWidth(120)
@@ -231,6 +232,7 @@ class CanvasLibrary(QWidget):
         self._footer.hide()
         detail_layout.addWidget(self._footer)
         self._splitter.addWidget(self._details)
+        self._pages.addWidget(self._splitter)
         self._splitter.setSizes([150, 350])
         self._details.installEventFilter(self)
         self._sidebar.installEventFilter(self)
@@ -405,7 +407,7 @@ class CanvasLibrary(QWidget):
         document_id = self._selected_id()
         editor = self._editors.get(document_id)
         if editor is not None:
-            self._show_editor(editor)
+            self._show_embedded_editor(editor)
             return
         document = self._store.load(document_id) if document_id else None
         if document is not None:
@@ -436,8 +438,12 @@ class CanvasLibrary(QWidget):
                 store=self._store,
                 dist_dir=self._dist_dir,
                 llm_gateway=self._llm_gateway,
+                parent=self._pages,
+                embedded=True,
             )
             self._editors[document.document_id] = editor
+            self._pages.addWidget(editor)
+            editor.backRequested.connect(self.show_library)
             if editor._bridge is not None:
                 editor._bridge.documentSaved.connect(
                     lambda: self._refresh(self._selected_id())
@@ -450,12 +456,14 @@ class CanvasLibrary(QWidget):
                     self._editors.pop(document.document_id)
 
             editor.destroyed.connect(forget_editor)
-        self._show_editor(editor)
+        self._show_embedded_editor(editor)
+
+    def _show_embedded_editor(self, editor: CanvasWindow) -> None:
+        self._pages.setCurrentWidget(editor)
 
     @staticmethod
     def _show_editor(editor: CanvasWindow) -> None:
         if editor.isMinimized() and editor.isMaximized() and QApplication.platformName() == "windows":
-            # Re-establish the normal bounds before unminimizing the native frame.
             normal_geometry = editor.normalGeometry()
             editor.hide()
             editor.setWindowState(Qt.WindowState.WindowNoState)
@@ -467,6 +475,10 @@ class CanvasLibrary(QWidget):
         editor.show()
         editor.raise_()
         editor.activateWindow()
+
+    def show_library(self) -> None:
+        self._pages.setCurrentWidget(self._splitter)
+        self._update_details()
 
     def _rename_selected(self) -> None:
         document_id = self._selected_id()

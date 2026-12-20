@@ -65,13 +65,15 @@ def test_canvas_library_keeps_open_reachable_and_reuses_editor(
     try:
         qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
         editor = library._editors[document.document_id]
-        assert editor.isWindow()
-        assert editor.parentWidget() is None
+        assert not editor.isWindow()
+        assert editor.parentWidget() is library._pages
         assert editor.isVisible()
-        editor.showMinimized()
+        assert library._pages.currentWidget() is editor
+        editor._back_action.trigger()
+        assert library._pages.currentWidget() is library._splitter
         qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
         assert library._editors[document.document_id] is editor
-        assert not editor.isMinimized()
+        assert library._pages.currentWidget() is editor
     finally:
         library.close_editors()
 
