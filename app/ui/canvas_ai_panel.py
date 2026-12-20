@@ -17,14 +17,18 @@ from qfluentwidgets import FluentIcon
 from app.i18n import current_language, t
 from app.ui import style
 
+_AI_PANEL_BREAKPOINT = 650
+
 
 class CanvasEditorSurface(QWidget):
     """Give the canvas and conversation their own adjustable space."""
 
-    def __init__(self, view: QWidget, parent: QWidget | None = None):
+    def __init__(self, view: QWidget, parent: QWidget | None = None, *, responsive: bool = False):
         super().__init__(parent)
         self._sidebar_width = 320
         self._initial_sidebar_size = True
+        self._responsive = responsive
+        self._auto_collapsed = False
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -33,7 +37,7 @@ class CanvasEditorSurface(QWidget):
         self._splitter.setObjectName("canvasEditorSplitter")
         self._splitter.setHandleWidth(5)
         self._splitter.setChildrenCollapsible(False)
-        view.setMinimumWidth(320)
+        view.setMinimumWidth(0 if responsive else 320)
         self._splitter.addWidget(view)
         self.panel = CanvasAIPanel(self._splitter)
         self.panel.setMinimumWidth(250)
@@ -87,7 +91,30 @@ class CanvasEditorSurface(QWidget):
         super().showEvent(event)
         if self._initial_sidebar_size:
             self._initial_sidebar_size = False
-            self._restore_sidebar_width()
+            self._update_responsive_layout()
+            if not self.panel.isHidden():
+                self._restore_sidebar_width()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_responsive_layout()
+
+    def _update_responsive_layout(self) -> None:
+        if not self._responsive or not hasattr(self, "_reopen"):
+            return
+        if self.width() < _AI_PANEL_BREAKPOINT:
+            self._reopen.setEnabled(False)
+            self._reopen.setToolTip(t("canvas.ai.expandWindow"))
+            if not self.panel.isHidden():
+                self._auto_collapsed = True
+                self._apply_sidebar_visibility(False)
+            return
+
+        self._reopen.setEnabled(True)
+        self._reopen.setToolTip(t("canvas.ai.open"))
+        if self._auto_collapsed:
+            self._auto_collapsed = False
+            self._apply_sidebar_visibility(True)
 
     def _restore_sidebar_width(self) -> None:
         canvas_width = max(0, self.width() - self._splitter.handleWidth() - self._sidebar_width)
@@ -98,6 +125,12 @@ class CanvasEditorSurface(QWidget):
             self._sidebar_width = self._splitter.sizes()[1]
 
     def set_sidebar_visible(self, visible: bool) -> None:
+        if visible and self._responsive and self.width() < _AI_PANEL_BREAKPOINT:
+            return
+        self._auto_collapsed = False
+        self._apply_sidebar_visibility(visible)
+
+    def _apply_sidebar_visibility(self, visible: bool) -> None:
         if visible == (not self.panel.isHidden()):
             return
         if visible:
@@ -111,6 +144,8 @@ class CanvasEditorSurface(QWidget):
             self._reopen.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def focus_composer(self) -> None:
+        if self._responsive and self.width() < _AI_PANEL_BREAKPOINT:
+            return
         self.set_sidebar_visible(True)
         self.panel.focus_input()
 

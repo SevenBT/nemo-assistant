@@ -527,9 +527,10 @@ class _LocalPage(QWebEnginePage):
 
 
 class CanvasWindow(QMainWindow):
-    """A resizable local Drawnix host with explicit WebEngine cleanup."""
+    """A local Drawnix host that can run in its own window or inside Canvas."""
 
     _canvas_command_requested = pyqtSignal(object)
+    backRequested = pyqtSignal()
     thumbnailSaved = pyqtSignal(str)
     templateDocumentCreated = pyqtSignal(str)
 
@@ -540,18 +541,26 @@ class CanvasWindow(QMainWindow):
         dist_dir: Path | str | None = None,
         llm_gateway=None,
         parent=None,
+        embedded: bool = False,
     ):
-        flags = Qt.WindowType.Window
-        if sys.platform == "win32":
+        flags = Qt.WindowType.Widget if embedded else Qt.WindowType.Window
+        if not embedded and sys.platform == "win32":
             flags |= Qt.WindowType.FramelessWindowHint
         super().__init__(parent, flags)
-        if sys.platform == "win32" and QApplication.platformName() == "windows":
+        if embedded:
+            self.setParent(parent, Qt.WindowType.Widget)
+        self._embedded = embedded
+        if not embedded and sys.platform == "win32" and QApplication.platformName() == "windows":
             enable_windows_frame(int(self.winId()))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self.resize(1200, 800)
-        self.setMinimumSize(800, 560)
-        self._initial_show = True
-        self._restore_geometry()
+        if embedded:
+            self.setMinimumSize(0, 0)
+            self._initial_show = False
+        else:
+            self.resize(1200, 800)
+            self.setMinimumSize(800, 560)
+            self._initial_show = True
+            self._restore_geometry()
         self._server: ThreadingHTTPServer | None = None
         self._server_thread: Thread | None = None
         self._profile: QWebEngineProfile | None = None
@@ -580,8 +589,17 @@ class CanvasWindow(QMainWindow):
         self._command_timer.setSingleShot(True)
         self._command_timer.timeout.connect(self._canvas_command_timed_out)
         self.setWindowTitle(document.title if document else t("canvas.title"))
-        self._title_bar = CanvasTitleBar(self, native_frame=sys.platform == "win32")
+        self._title_bar = CanvasTitleBar(
+            self,
+            native_frame=sys.platform == "win32" and not embedded,
+            embedded=embedded,
+        )
         self.setMenuWidget(self._title_bar)
+        if embedded:
+            self._back_action = self._title_bar.add_file_action(
+                t("canvas.library.back"), self._request_back_to_library, icon=FluentIcon.RETURN
+            )
+            self._back_action.setEnabled(True)
         self._import_action = self._title_bar.add_file_action(
             t("canvas.action.import"), self._import_drawnix, icon=FluentIcon.FOLDER
         )
@@ -626,12 +644,12 @@ class CanvasWindow(QMainWindow):
             bridge.editorWindowResized.emit()
 
     def nativeEvent(self, event_type, message):
-        if sys.platform == "win32" and event_type == b"windows_generic_MSG":
+        if not self._embedded and sys.platform == "win32" and event_type == b"windows_generic_MSG":
             return handle_windows_frame_event(self, getattr(self, "_title_bar", None), message)
         return super().nativeEvent(event_type, message)
 
     def setVisible(self, visible: bool) -> None:
-        if visible and self._initial_show:
+        if visible and self._initial_show and not self._embedded:
             self._initial_show = False
             if QApplication.platformName() == "windows" and self.isMaximized():
                 # Establish the normal bounds on the native frame before maximizing.
@@ -642,6 +660,8 @@ class CanvasWindow(QMainWindow):
         super().setVisible(visible)
 
     def _restore_geometry(self) -> None:
+        if self._embedded:
+            return
         encoded = cfg.get(cfg.canvasEditorGeometry)
         try:
             geometry = QByteArray(bytes.fromhex(encoded)) if isinstance(encoded, str) else QByteArray()
@@ -651,6 +671,8 @@ class CanvasWindow(QMainWindow):
             self.setWindowState(Qt.WindowState.WindowMaximized)
 
     def _persist_geometry(self) -> None:
+        if self._embedded:
+            return
         encoded = bytes(self.saveGeometry()).hex()
         try:
             cfg.set(cfg.canvasEditorGeometry, encoded)
@@ -693,7 +715,7 @@ class CanvasWindow(QMainWindow):
         self._view.setPage(self._page)
         self._view.loadStarted.connect(self._canvas_loading)
         self._view.renderProcessTerminated.connect(self._canvas_loading)
-        editor = CanvasEditorSurface(self._view, self)
+        editor = CanvasEditorSurface(self._view, self, responsive=self._embedded)
         self._ai_panel = editor.panel
         self.setCentralWidget(editor)
         QShortcut(QKeySequence("Ctrl+Shift+Space"), self, activated=editor.focus_composer)
@@ -1231,6 +1253,14 @@ class CanvasWindow(QMainWindow):
             timer.stop()
             loop.deleteLater()
             self._waiting_for_thumbnail = False
+
+    def _request_back_to_library(self) -> None:
+        if self._waiting_for_thumbnail or self._waiting_for_import or self._applying_ai_operations:
+            return
+        if self._bridge is not None and not self._bridge.flush():
+            return
+        self._finish_thumbnail_before_close()
+        self.backRequested.emit()
 
     def closeEvent(self, event) -> None:
         if self._waiting_for_thumbnail or self._waiting_for_import:

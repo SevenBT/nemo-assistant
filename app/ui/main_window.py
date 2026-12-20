@@ -16,7 +16,7 @@ Layout:
 import threading
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QRect, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -318,19 +318,28 @@ class MainWindow(FluentWindow):
         sg = QApplication.primaryScreen().availableGeometry()
 
         from app.config.config import CONFIG_DIR
-        if not (CONFIG_DIR / "app_config.json").exists():
-            # 初次启动：按屏幕比例设定初始尺寸（宽 1/2，高 2/3）
-            w = sg.width() // 2
-            h = sg.height() * 2 // 3
-        else:
+        config_file = CONFIG_DIR / "app_config.json"
+        if config_file.exists():
             w = cfg.get(cfg.windowWidth)
             h = cfg.get(cfg.windowHeight)
+            default_x = sg.x() + (sg.width() - w) // 2
+            default_y = sg.y() + (sg.height() - h) // 2
+            self.resize(w, h)
+            self.move(default_x, default_y)
+            self._is_maximized = cfg.get(cfg.windowMaximized)
+            self._pre_max_geo = QRect(default_x, default_y, w, h)
+            if self._is_maximized:
+                self.setGeometry(sg)
+        else:
+            restore_width = sg.width() // 2
+            restore_height = sg.height() * 2 // 3
+            restore_x = sg.x() + (sg.width() - restore_width) // 2
+            restore_y = sg.y() + (sg.height() - restore_height) // 2
+            self._pre_max_geo = QRect(restore_x, restore_y, restore_width, restore_height)
+            self._is_maximized = True
+            self.setGeometry(sg)
 
-        self.resize(w, h)
-        # 默认居中屏幕
-        default_x = sg.x() + (sg.width() - w) // 2
-        default_y = sg.y() + (sg.height() - h) // 2
-        self.move(default_x, default_y)
+        self._title_bar.update_max_btn(self._is_maximized)
         # Qt >= 6.10: qframelesswindow 使用 NoTitleBarBackgroundHint 仍会渲染系统关闭按钮，
         # 强制设置 FramelessWindowHint 来抑制它。
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
@@ -625,6 +634,8 @@ class MainWindow(FluentWindow):
             if self._snap_mgr is not None and self._snap_mgr.is_snapped:
                 self._snap_mgr.unsnap_full()
             else:
+                self._persist_layout()
+                cfg.save()
                 self.hide()
         else:
             if self.isMinimized():
@@ -757,6 +768,9 @@ class MainWindow(FluentWindow):
     def _switch_view(self, index: int):
         if not 0 <= index < len(self._pages):
             return
+        canvas_library = getattr(self, "_canvas_library", None)
+        if index != _CANVAS_VIEW_INDEX and canvas_library is not None:
+            canvas_library.show_library()
         page = self._pages[index]
         if index == _CANVAS_VIEW_INDEX and self._canvas_library is None:
             from app.ui.canvas_library import CanvasLibrary
@@ -805,10 +819,14 @@ class MainWindow(FluentWindow):
         if cfg.get(cfg.minimizeTo) == "taskbar":
             self.showMinimized()
         else:
+            self._persist_layout()
+            cfg.save()
             self.hide()
 
     def _hide_to_tray(self):
         """始终隐藏到托盘（关闭按钮专用）"""
+        self._persist_layout()
+        cfg.save()
         self.hide()
 
     def _toggle_maximize(self):
@@ -829,18 +847,7 @@ class MainWindow(FluentWindow):
             if self._snap_mgr is not None and self._snap_mgr.is_snapped:
                 self._snap_mgr.unsnap_full()
 
-            # 记下还原目标：用户手动调整过就存当前几何，否则存半屏，
-            # 这样首次最大化后还原回到舒适的半屏尺寸。
-            if getattr(self, '_user_has_resized', False):
-                self._pre_max_geo = self.geometry()
-            else:
-                sg = QApplication.primaryScreen().availableGeometry()
-                w = sg.width() // 2
-                h = sg.height() * 2 // 3
-                x = sg.x() + (sg.width() - w) // 2
-                y = sg.y() + (sg.height() - h) // 2
-                from PyQt6.QtCore import QRect
-                self._pre_max_geo = QRect(x, y, w, h)
+            self._pre_max_geo = self.geometry()
 
             sg = QApplication.primaryScreen().availableGeometry()
             self._is_maximized = True
@@ -924,6 +931,7 @@ class MainWindow(FluentWindow):
         normal_geo = self._normal_geometry()
         cfg.set(cfg.windowWidth, normal_geo.width())
         cfg.set(cfg.windowHeight, normal_geo.height())
+        cfg.set(cfg.windowMaximized, self.is_maximized)
         cfg.set(cfg.sessionPanelWidth, max(session_width, 120))
 
     def _normal_geometry(self):
@@ -972,9 +980,7 @@ class MainWindow(FluentWindow):
         card.move(screen.right() - card.width() - 20, screen.bottom() - card.height() - 20)
 
     def _on_quit(self):
-        # 仅当窗口可见时保存布局（否则 closeEvent 已保存）
-        if self.isVisible():
-            self._persist_layout()
+        self._persist_layout()
         cfg.save()
         if self.cleanup():
             QApplication.instance().quit()

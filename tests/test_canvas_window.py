@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtCore import QEvent, Qt, QUrl
 from app.canvas.agent_tools import _text as _element_text
 from app.canvas.tool_contract import CANVAS_CONTRACT_VERSION
 from app.ui.canvas_library import CanvasLibrary
@@ -354,7 +354,7 @@ def test_canvas_bridge_import_replaces_and_persists_document(qapp, qtbot, tmp_pa
     bridge.deleteLater()
 
 
-def test_canvas_library_create_and_reopen_uses_native_document(qapp, qtbot, tmp_path):
+def test_canvas_library_create_and_reopen_uses_embedded_document(qapp, qtbot, tmp_path):
     from app.storage.canvas_store import CanvasDocumentStore
 
     dist = tmp_path / "drawnix"
@@ -368,10 +368,14 @@ def test_canvas_library_create_and_reopen_uses_native_document(qapp, qtbot, tmp_
     assert library._documents.count() == 1
     document_id = library._selected_id()
     first_editor = library._editors[document_id]
-    assert first_editor.isWindow()
-    assert first_editor.parentWidget() is None
-    library._open_selected()
+    assert not first_editor.isWindow()
+    assert first_editor.parentWidget() is library._pages
+    assert library._pages.currentWidget() is first_editor
+    first_editor._back_action.trigger()
+    assert library._pages.currentWidget() is library._splitter
+    assert library.open_document(document_id)
     assert library._editors[document_id] is first_editor
+    assert library._pages.currentWidget() is first_editor
     assert first_editor._profile.isOffTheRecord()
     other_document = store.create("Other canvas")
     library._refresh(other_document.document_id)
@@ -391,8 +395,10 @@ def test_canvas_library_create_and_reopen_uses_native_document(qapp, qtbot, tmp_
     )
     assert item.text().endswith(saved_document.updated_at)
 
-    first_editor.close()
-    qapp.sendPostedEvents()
+    first_editor._back_action.trigger()
+    assert library._pages.currentWidget() is library._splitter
+    assert library.close_editors()
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     library._refresh(document_id)
     library._open_selected()
     reopened_editor = library._editors[document_id]

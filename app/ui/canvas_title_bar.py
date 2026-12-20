@@ -45,7 +45,7 @@ class _DocumentTitle(QLabel):
 
 
 class CanvasTitleBar(QFrame):
-    def __init__(self, window, *, native_frame: bool):
+    def __init__(self, window, *, native_frame: bool, embedded: bool = False):
         super().__init__(window)
         self.setObjectName("canvasTitleBar")
         self.setFixedHeight(48)
@@ -94,7 +94,7 @@ class CanvasTitleBar(QFrame):
         self.document_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.document_title.setTextFormat(Qt.TextFormat.PlainText)
         self.document_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.document_title.setVisible(native_frame)
+        self.document_title.setVisible(native_frame or embedded)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 1)

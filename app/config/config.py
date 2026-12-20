@@ -170,11 +170,12 @@ class AppConfig(QConfig):
         "Window", "MinimizeTo", "taskbar", OptionsValidator(["tray", "taskbar"])
     )
     windowWidth = RangeConfigItem(
-        "Window", "Width", 440, RangeValidator(300, 800)
+        "Window", "Width", 440, RangeValidator(300, 16_384)
     )
     windowHeight = RangeConfigItem(
-        "Window", "Height", 700, RangeValidator(400, 1200)
+        "Window", "Height", 700, RangeValidator(400, 16_384)
     )
+    windowMaximized = ConfigItem("Window", "Maximized", False, BoolValidator())
 
     # -- API --
     # Deprecated storage discriminator, retained only for old config compatibility.

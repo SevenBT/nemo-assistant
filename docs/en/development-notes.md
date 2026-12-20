@@ -51,6 +51,10 @@ These notes capture implementation trade-offs that are useful for contributors. 
 
 Embedded settings pages use native `QMessageBox` for confirmations. qfluentwidgets `MessageBox` expects a top-level parent and can block interactions when used inside stacked panels.
 
+## Startup
+
+With no saved main-window size, the window starts maximized to the screen's available area. Saved size and maximize state are restored. The Canvas library stays in the main window, and opening a document loads its WebEngine editor into that page on demand.
+
 ## Drag Reordering
 
 When two Qt list widgets behave differently, compare their event overrides before adding more painting or drag logic. Prefer native `InternalMove` and persist the result from model row movement when possible.

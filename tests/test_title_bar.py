@@ -2,7 +2,8 @@
 
 from unittest.mock import Mock
 
-from PyQt6.QtCore import QPoint, Qt
+import pytest
+from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from app.i18n import t
@@ -151,3 +152,129 @@ def test_invalid_active_view_index_is_ignored(qapp, qtbot):
 
     assert title_bar._nav.currentRouteKey() == "notes"
     window._switch_view.assert_not_called()
+
+
+@pytest.mark.parametrize("has_config, saved_maximized", [(False, False), (True, False), (True, True)])
+def test_main_window_restores_saved_geometry_or_maximizes_first_run(
+    qapp, qtbot, tmp_path, monkeypatch, has_config, saved_maximized
+):
+    import app.config.config as config_module
+    import app.ui.main_window as main_window
+    from app.config.config import cfg
+    from app.ui.main_window import MainWindow
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    if has_config:
+        (config_dir / "app_config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config_module, "CONFIG_DIR", config_dir)
+
+    def get_value(item):
+        if item is cfg.minimizeTo:
+            return "tray"
+        if item is cfg.windowWidth:
+            return 910
+        if item is cfg.windowHeight:
+            return 780
+        if item is cfg.windowMaximized:
+            return saved_maximized
+        raise AssertionError(f"Unexpected config item {item!r}")
+
+    monkeypatch.setattr(main_window.cfg, "get", get_value)
+    window = QWidget()
+    window._title_bar = Mock()
+    window.setResizeEnabled = Mock()
+    qtbot.addWidget(window)
+
+    MainWindow._build_window(window)
+
+    screen = QApplication.primaryScreen().availableGeometry()
+    assert window._is_maximized is (not has_config or saved_maximized)
+    if window._is_maximized:
+        assert window.geometry() == screen
+    else:
+        assert window.geometry() == QRect(
+            screen.x() + (screen.width() - 910) // 2,
+            screen.y() + (screen.height() - 780) // 2,
+            910,
+            780,
+        )
+    window._title_bar.update_max_btn.assert_called_once_with(window._is_maximized)
+
+
+def test_main_window_persists_maximized_state(qapp, monkeypatch):
+    import app.ui.main_window as main_window
+    from app.config.config import cfg
+    from app.ui.main_window import MainWindow
+
+    window = QWidget()
+    window._chat_splitter = Mock()
+    window._chat_splitter.sizes.return_value = [160, 400]
+    window._normal_geometry = Mock(return_value=QRect(20, 30, 900, 700))
+    window.is_maximized = True
+    saved = []
+    monkeypatch.setattr(main_window.cfg, "set", lambda item, value: saved.append((item, value)))
+
+    MainWindow._persist_layout(window)
+
+    assert (cfg.windowWidth, 900) in saved
+    assert (cfg.windowHeight, 700) in saved
+    assert (cfg.windowMaximized, True) in saved
+
+
+def test_maximize_restores_the_saved_window_geometry(qapp, qtbot):
+    from app.ui.main_window import MainWindow
+
+    class TestWindow(QWidget):
+        @property
+        def is_maximized(self):
+            return getattr(self, "_is_maximized", False)
+
+    window = TestWindow()
+    window.resize(910, 780)
+    window.move(25, 35)
+    window._snap_mgr = Mock(is_snapped=False)
+    window._title_bar = Mock()
+    qtbot.addWidget(window)
+    original_geometry = window.geometry()
+
+    MainWindow._toggle_maximize(window)
+
+    assert window.geometry() == qapp.primaryScreen().availableGeometry()
+    assert window._pre_max_geo == original_geometry
+
+    MainWindow._toggle_maximize(window)
+
+    assert window.geometry() == original_geometry
+
+
+def test_chat_canvas_action_switches_to_canvas_before_opening_document(monkeypatch):
+    import app.ui.main_window as main_window
+    from app.ui.main_window import MainWindow
+
+    window = Mock()
+    window._canvas_library.open_document.return_value = True
+
+    MainWindow._open_chat_canvas(window, "canvas-document")
+
+    window._switch_view.assert_called_once_with(main_window._CANVAS_VIEW_INDEX)
+    window._canvas_library.open_document.assert_called_once_with("canvas-document")
+    window._on_notify.assert_not_called()
+
+
+def test_hiding_main_window_saves_its_size_and_maximized_state(qtbot, monkeypatch):
+    import app.ui.main_window as main_window
+    from app.ui.main_window import MainWindow
+
+    window = QWidget()
+    window._persist_layout = Mock()
+    qtbot.addWidget(window)
+    window.show()
+    save = Mock()
+    monkeypatch.setattr(main_window.cfg, "save", save)
+
+    MainWindow._hide_to_tray(window)
+
+    assert window.isHidden()
+    window._persist_layout.assert_called_once_with()
+    save.assert_called_once_with()

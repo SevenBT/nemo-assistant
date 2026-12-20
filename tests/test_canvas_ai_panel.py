@@ -3,11 +3,11 @@ import sys
 import pytest
 from PyQt6.QtCore import QEvent, QPointF, Qt
 from PyQt6.QtGui import QMouseEvent, QTextCursor
-from PyQt6.QtWidgets import QPushButton, QWidget
+from PyQt6.QtWidgets import QLabel, QPushButton, QWidget
 
 from app.i18n import t
 from app.ui import text_action_popup
-from app.ui.canvas_ai_panel import CanvasAIPanel
+from app.ui.canvas_ai_panel import CanvasAIPanel, CanvasEditorSurface
 from app.ui.canvas_window import CanvasWindow
 from app.ui.selection_controller import SelectionController
 from app.ui.text_actions import get_text_action
@@ -56,6 +56,25 @@ def test_splitter_docks_collapses_and_restores_sidebar(
     )
     qtbot.waitUntil(panel._prompt.hasFocus)
     assert panel.width() == wider
+
+
+def test_embedded_editor_collapses_ai_in_narrow_workspace(qapp, qtbot):
+    surface = CanvasEditorSurface(QLabel(), responsive=True)
+    qtbot.addWidget(surface)
+    surface.resize(440, 500)
+    surface.show()
+
+    assert surface.panel.isHidden()
+    assert surface._reopen.isVisible()
+    assert not surface._reopen.isEnabled()
+
+    surface.resize(700, 500)
+    assert surface.panel.isVisible()
+    assert not surface._reopen.isVisibleTo(surface)
+
+    surface.panel._collapse.click()
+    surface.resize(800, 500)
+    assert surface.panel.isHidden()
 
 
 def test_history_is_visible_and_selectable_in_sidebar(qtbot):
