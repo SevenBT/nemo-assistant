@@ -3,7 +3,6 @@
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
@@ -15,6 +14,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from qfluentwidgets import IndicatorPosition, SwitchButton
 
 from app.config.config import (
     cfg,
@@ -119,25 +119,35 @@ class ToolsPage(QScrollArea):
         layout.addWidget(hint)
 
         states = dict(cfg.get(cfg.toolStates))
-        self._tool_switches: dict[str, QCheckBox] = {}
+        self._tool_switches: dict[str, SwitchButton] = {}
         for tool in sorted(self._registry.get_all(), key=lambda item: item.name):
             row = QWidget()
             row_layout = QVBoxLayout(row)
             row_layout.setContentsMargins(0, 6, 0, 6)
             row_layout.setSpacing(2)
 
-            check = QCheckBox(tool.name, row)
-            check.setChecked(bool(states.get(tool.name, tool.enabled)))
+            title_row = QWidget(row)
+            title_layout = QHBoxLayout(title_row)
+            title_layout.setContentsMargins(0, 0, 0, 0)
+            title_layout.addWidget(QLabel(tool.name, title_row))
+            title_layout.addStretch()
+
+            switch = SwitchButton(parent=title_row, indicatorPos=IndicatorPosition.RIGHT)
+            switch.setOffText("")
+            switch.setOnText("")
+            switch.setCheckedIndicatorColor("#000000", "#000000")
+            switch.setChecked(bool(states.get(tool.name, tool.enabled)))
             reason = tool.unavailable_reason
             if reason:
-                check.setEnabled(False)
-                check.setToolTip(reason)
+                switch.setEnabled(False)
+                switch.setToolTip(reason)
             else:
-                check.clicked.connect(
+                switch.checkedChanged.connect(
                     lambda checked, name=tool.name: self._on_tool_toggled(name, checked)
                 )
-            self._tool_switches[tool.name] = check
-            row_layout.addWidget(check)
+            self._tool_switches[tool.name] = switch
+            title_layout.addWidget(switch)
+            row_layout.addWidget(title_row)
 
             description = QLabel(tool.description, row)
             description.setWordWrap(True)

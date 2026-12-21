@@ -4,10 +4,11 @@ import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QTextDocument
 from PyQt6.QtWidgets import (
-    QAbstractButton, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QVBoxLayout, QWidget,
+    QAbstractButton, QInputDialog, QLabel, QLineEdit, QMenu, QVBoxLayout, QWidget,
 )
 
 from app.i18n import t
+import app.ui.sticky_note_controller as sticky_note_controller
 from app.ui.sticky_note_controller import StickyNoteController
 from app.ui.sticky_note_drawer import StickyNoteDrawer
 
@@ -115,11 +116,15 @@ def test_drawer_operations_work_without_a_legacy_notes_panel(desktop_drawer, not
     )
 
     window._content_edit.setPlainText("Latest text")
-    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.No)
+    confirmations = iter((False, True))
+    monkeypatch.setattr(
+        sticky_note_controller,
+        "ask_confirmation",
+        lambda *_args, **_kwargs: next(confirmations),
+    )
     _trigger_row_action(qtbot, drawer, note_id, "sticky.trash")
     assert note_id in _rows(drawer)
 
-    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes)
     _trigger_row_action(qtbot, drawer, note_id, "sticky.trash")
     qtbot.waitUntil(lambda: note_id not in _rows(drawer))
     assert note_id not in controller._by_id

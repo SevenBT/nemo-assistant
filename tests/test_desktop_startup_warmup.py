@@ -25,6 +25,7 @@ class _NotesProbe(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
         self.starts = 0
+        self.preloads_finished = 0
         self.result_on_start = None
 
     def start_editor_loading(self):
@@ -33,6 +34,10 @@ class _NotesProbe(QWidget):
         self.starts += 1
         if self.result_on_start is not None:
             self.editor_startup_finished.emit(self.result_on_start)
+
+    def finish_editor_preload(self):
+        assert not self.window().isVisible()
+        self.preloads_finished += 1
 
 
 class _StartupWindow(MainWindow):
@@ -99,6 +104,7 @@ def test_warmup_timeout_shows_once_even_if_a_late_engine_finishes(qtbot, startup
         window.prepare_first_show(timeout_ms=120)
 
     assert window.notes.starts == 1
+    assert window.notes.preloads_finished == 1
     assert window._ocr_engine_service.starts == 1
     assert window._ocr_engine_service.state is OcrEngineState.LOADING
 

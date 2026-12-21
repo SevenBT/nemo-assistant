@@ -7,6 +7,7 @@ import pytest
 from PyQt6.QtGui import QCloseEvent
 
 from app.config.config import DEFAULT_HOTKEYS
+from app.ui.style import DEFAULT_THEME, THEMES, _build_custom_qss
 import app.ui.settings_window as settings_window
 import app.ui.settings_pages.hotkeys_page as hotkeys_page
 
@@ -103,3 +104,13 @@ def test_switching_pages_still_applies_hotkeys(settings):
 
     assert window._stack.count() == 2
     assert window._stack.currentWidget() is hotkey_page
+
+
+def test_settings_navigation_uses_shadow_delegate_without_item_border(settings):
+    window, _config, _registrations = settings
+
+    assert isinstance(window._nav.itemDelegate(), settings_window._SettingsNavigationDelegate)
+    qss = _build_custom_qss(THEMES[DEFAULT_THEME])
+    selected_item = qss.split("#settingsNavigation::item:selected", 1)[1].split("}", 1)[0]
+    assert "border: none;" in selected_item
+    assert "outline: none;" in selected_item

@@ -17,7 +17,6 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QListWidgetItem,
-    QMessageBox,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +31,7 @@ from qfluentwidgets import (
 
 from app.storage.note_manager import NoteManager
 from app.i18n import t
+from app.ui.message_boxes import ask_confirmation
 
 
 class TrashPage(QWidget):
@@ -116,15 +116,13 @@ class TrashPage(QWidget):
             self._on_changed()
 
     def _purge(self, note_id, title: str):
-        confirm = QMessageBox(self)
-        confirm.setIcon(QMessageBox.Icon.Warning)
-        confirm.setWindowTitle(t("common.purge"))
-        confirm.setText(t("common.purge_confirm", title=title))
-        confirm.setStandardButtons(
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        confirm.setDefaultButton(QMessageBox.StandardButton.No)
-        if confirm.exec() != QMessageBox.StandardButton.Yes:
+        if not ask_confirmation(
+            self,
+            t("common.purge"),
+            t("common.purge_confirm", title=title),
+            confirm_text=t("common.purge"),
+            destructive=True,
+        ):
             return
         self._mgr.purge(note_id)
         self.reload()
@@ -135,15 +133,13 @@ class TrashPage(QWidget):
         tc = self._mgr.trash_count()
         if tc == 0:
             return
-        confirm = QMessageBox(self)
-        confirm.setIcon(QMessageBox.Icon.Warning)
-        confirm.setWindowTitle(t("settings.trash.purge_all"))
-        confirm.setText(t("settings.trash.purge_all_confirm", n=tc))
-        confirm.setStandardButtons(
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        confirm.setDefaultButton(QMessageBox.StandardButton.No)
-        if confirm.exec() != QMessageBox.StandardButton.Yes:
+        if not ask_confirmation(
+            self,
+            t("settings.trash.purge_all"),
+            t("settings.trash.purge_all_confirm", n=tc),
+            confirm_text=t("common.purge"),
+            destructive=True,
+        ):
             return
         self._mgr.purge_all()
         self.reload()

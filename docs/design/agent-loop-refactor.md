@@ -205,33 +205,7 @@ R1 的单次运行限制、R3 的历史补齐及 Hook 返回值语义需要写�
 同步迁移仓库调用方和有价值的现有测试，不维护直接调用旧私有状态处理方法的兼容壳。
 回退以完整阶段为单位，尤其 R3 要连同压缩和评估适配一起回退；本方案不引入磁盘 schema 迁移。
 
-## 9. 验证计划与完成标准
-
-重点测试行为而非文件拆分或方法数量：
-
-- 生命周期覆盖入口竞争、结束通知次数与完整载荷、回调异常、启动失败、同步状态、超时与取消前置窗口。
-- 比较 Loop 与公开 Agent 的脚本模型轨迹；忽略 trace ID、时间等非确定字段，比较状态顺序、工具调用及终态。
-- 请求准备计数区分主 Agent 请求与摘要调用；覆盖首轮、多工具轮和 WRAP_UP，确保收尾始终禁用工具。
-- 让脚本模型在工具反馈后触发压缩，验证原输入/工具参数不变、评估新增消息完整、最终答复只保存一次。
-- 覆盖摘要缓存与归档次数、摘要中取消、fallback 失败、完整工具组、服务商扩展字段、多模态及系统指令保留。
-- 复用既有真实 Qt worker、文件 checkpoint 兼容、Trace 异常隔离、工具门禁与 retry-safe 测试。
-- 扩展核心源码及受限独立进程检查；独立评估不得加载个人配置、keyring 或业务数据库。
-
-实现阶段按改动先跑相关测试，再完成：
-
-```powershell
-uv run --extra desktop --extra dev --frozen python scripts/check_repo.py
-uv run --extra desktop --extra dev --frozen pytest -q
-uv run --project evals --extra dev --frozen pytest evals/tests -q
-uv run --project evals --extra dev --frozen python evals/check_boundaries.py
-uv run --no-sync python -m scripts.agent_headless
-```
-
-无显示环境按需设置 `QT_QPA_PLATFORM=offscreen`。实际执行记录见下节。
-离线测试不代表真实模型质量或服务商联通验证；本轮不要求付费模型评估。
-
-完成标准：Agent 只有一个运行结束出口；Loop 可同步独立执行；每次主模型请求通过准备管线；
-压缩不改变权威历史；策略可独立验证；桌面与评估保留同一生产核心且没有第二套存储或会话所有权。
+## 9. 范围限制
 
 安全和运行边界继续遵循[安全模型](../en/security-model.md)。
 OS 沙箱、强制中断同步工具、工具自动重放、完整人工恢复、async 化及 Pi 式多队列调度均在本轮范围之外。

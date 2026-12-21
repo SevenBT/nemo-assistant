@@ -2,7 +2,10 @@ import base64
 import threading
 from unittest.mock import Mock
 
-from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtCore import QPoint, Qt, QTimer
+from PyQt6.QtGui import QContextMenuEvent
+from PyQt6.QtQuickWidgets import QQuickWidget
+from PyQt6.QtWidgets import QApplication, QMenu, QStackedWidget, QStyle, QWidget
 
 from app.storage.db_manager import DatabaseManager
 from app.storage.note_manager import NoteManager
@@ -16,7 +19,8 @@ def test_empty_vault_disables_note_input_until_creating_a_note(qtbot, notes):
     workspace.show()
 
     assert workspace._placeholder.isVisible()
-    assert workspace._title.isHidden()
+    assert not hasattr(workspace, "_title")
+    assert not hasattr(workspace, "_path_label")
     assert workspace._editor.isHidden()
     assert workspace._assistant.isVisible()
     assert not workspace._assistant._prompt.isEnabled()
@@ -25,7 +29,7 @@ def test_empty_vault_disables_note_input_until_creating_a_note(qtbot, notes):
 
     assert workspace._placeholder.isHidden()
     assert workspace._editor.isVisible()
-    assert workspace._title.isVisible()
+    assert workspace._note_tabs.count() == 1
     assert workspace._assistant._prompt.isEnabled()
     assert len(notes.get_notes()) == 1
 
@@ -40,17 +44,27 @@ def test_editor_preload_does_not_scan_vault_and_first_show_reads_note_once(qtbot
 
     workspace = NotesWorkspace(None, notes, llm_gateway=None)
     qtbot.addWidget(workspace)
+    view = workspace._editor._view
     with qtbot.waitSignal(workspace.editor_startup_finished, timeout=15_000) as startup:
         workspace.start_editor_loading()
+        if QApplication.platformName() == "windows":
+            preview = workspace._editor._pre_render_window
+            assert preview is not None
+            assert preview.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+            assert view.window() is preview
     assert startup.args == [True]
     assert not workspace.isVisible()
+    assert workspace._editor._pre_render_window is None
+    assert workspace._editor._view is view
+    assert view.parentWidget() is workspace._editor
     sync_vault.assert_not_called()
     get_note.assert_not_called()
 
     workspace.show()
-    assert workspace._draft_content == "Original text"
+    qtbot.waitUntil(lambda: workspace._draft_content == "Original text")
+    qtbot.waitUntil(lambda: workspace._editor._cover.isHidden())
     get_note.assert_called_once_with(note.id)
-    assert all(call.kwargs.get("force") is False for call in sync_vault.call_args_list)
+    assert sum(call.kwargs.get("force", True) for call in sync_vault.call_args_list) == 1
 
     workspace.hide()
     original_file = note_path.read_text(encoding="utf-8")
@@ -58,10 +72,46 @@ def test_editor_preload_does_not_scan_vault_and_first_show_reads_note_once(qtbot
     sync_vault.reset_mock()
     get_note.reset_mock()
     workspace.show()
-    assert workspace._draft_content == "Changed outside Nemo"
+    qtbot.waitUntil(lambda: workspace._draft_content == "Changed outside Nemo")
     get_note.assert_called_once_with(note.id)
     assert sum(call.kwargs.get("force", True) for call in sync_vault.call_args_list) == 1
     workspace.close()
+
+
+def test_fast_first_visit_covers_the_editor_through_native_frame(qtbot, notes):
+    note = notes.create("First note", "First document")
+    pages = QStackedWidget()
+    qtbot.addWidget(pages)
+    pages.addWidget(QWidget())
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    pages.addWidget(workspace)
+    editor = workspace._editor
+    browser_frames = []
+    native_frames = []
+
+    def observe_browser_frame(generation):
+        browser_frames.append((generation, editor._cover.isVisible()))
+        surface = editor._view.findChild(QQuickWidget)
+        if surface is not None and surface.quickWindow() is not None:
+            surface.quickWindow().afterFrameEnd.connect(
+                lambda: native_frames.append(generation), Qt.ConnectionType.DirectConnection,
+            )
+
+    editor._bridge.editor_document_rendered.connect(observe_browser_frame)
+    pages.resize(1100, 680)
+    workspace.start_editor_loading()
+    pages.show()
+    with qtbot.waitSignal(editor.document_rendered, timeout=15000) as presented:
+        pages.setCurrentWidget(workspace)
+    assert workspace._current_note_id == note.id
+    assert presented.args == [editor.document_generation]
+    assert browser_frames == [(editor.document_generation, True)]
+    # Headless platforms may reach the presentation timeout without a compositor frame.
+    if QApplication.platformName() not in {"offscreen", "minimal"}:
+        assert native_frames and native_frames[0] == editor.document_generation
+    assert editor._cover.isHidden()
+    workspace.close()
+    pages.close()
 
 
 def test_notes_workspace_loads_live_preview_and_saves_the_file_source(qtbot, tmp_path):
@@ -85,8 +135,7 @@ def test_notes_workspace_loads_live_preview_and_saves_the_file_source(qtbot, tmp
         row = conn.execute("SELECT content FROM notes WHERE id=?", (note.id,)).fetchone()
     assert row["content"] == ""
 
-    workspace._title.setText("Workspace renamed")
-    assert workspace._save_current()
+    assert workspace._save_current(title_override="Workspace renamed")
     assert workspace._editor._markdown_path.name == "Workspace renamed.md"
     pasted_reference = workspace._editor._save_pasted_image(
         base64.b64encode(b"image").decode("ascii"),
@@ -177,7 +226,7 @@ def test_external_file_conflict_can_be_reloaded_or_explicitly_overwritten(qtbot,
     workspace._on_editor_content_changed("My draft", 1)
     notes.update(note.id, note.title, "Changed on disk")
     workspace._check_external_changes()
-    assert workspace._external_conflict
+    qtbot.waitUntil(lambda: workspace._external_conflict)
     assert workspace._conflict_bar.isVisible()
 
     workspace._reload_external_note()
@@ -186,7 +235,330 @@ def test_external_file_conflict_can_be_reloaded_or_explicitly_overwritten(qtbot,
     workspace._on_editor_content_changed("My chosen version", 2)
     notes.update(note.id, note.title, "Another external edit")
     workspace._check_external_changes()
+    qtbot.waitUntil(lambda: workspace._external_conflict)
     workspace._overwrite_external_note()
     assert notes.get(note.id).content == "My chosen version"
     workspace.shutdown()
     workspace.close()
+
+
+def test_workspace_tabs_save_latest_snapshot_and_ignore_old_document_events(qtbot, notes, monkeypatch):
+    first = notes.create("First", "Saved first")
+    second = notes.create("Second", "Saved second")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+
+    workspace._request_open_note(first.id, new_tab=True)
+    qtbot.waitUntil(lambda: workspace._current_note_id == first.id)
+    first_generation = workspace._editor.document_generation
+    workspace._on_editor_content_changed("Earlier draft", 1, first_generation)
+
+    def request_snapshot(callback):
+        callback({
+            "content": "Latest draft",
+            "revision": 2,
+            "generation": first_generation,
+        })
+
+    monkeypatch.setattr(workspace._editor, "request_snapshot", request_snapshot)
+    workspace._request_open_note(second.id, new_tab=True)
+
+    qtbot.waitUntil(lambda: workspace._current_note_id == second.id)
+    assert workspace._open_note_ids == [first.id, second.id]
+    assert notes.get(first.id).content == "Latest draft"
+    second_generation = workspace._editor.document_generation
+    workspace._on_editor_content_changed("Stale first-note edit", 3, first_generation)
+    assert workspace._current_note_id == second.id
+    assert workspace._draft_content == "Saved second"
+    assert workspace._editor.document_generation == second_generation
+
+    workspace._close_tab(workspace._tab_index(first.id))
+    assert workspace._open_note_ids == [second.id]
+    workspace.shutdown()
+    workspace.close()
+
+
+def test_notes_menu_does_not_open_a_different_note_and_builds_folders_on_demand(qtbot, notes, monkeypatch):
+    first = notes.create("First")
+    second = notes.create("Second")
+    notes.create_folder("Destination")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._refresh_notes()
+    workspace._favorite_note_ids.update((first.id, second.id))
+    workspace._refresh_notes()
+    workspace.resize(1000, 600)
+    workspace.show()
+    qtbot.waitUntil(lambda: not workspace._refresh_task_running)
+    assert workspace._current_note_id == first.id
+    menu_paints = []
+
+    class ObservedMenu(QMenu):
+        def paintEvent(self, event):
+            menu_paints.append((workspace._current_note_id, self.parentWidget().isEnabled()))
+            super().paintEvent(event)
+
+    monkeypatch.setattr("app.ui.notes_workspace.QMenu", ObservedMenu)
+
+    for index, tree in enumerate((workspace._note_list, workspace._favorites_list)):
+        workspace._navigation.setCurrentIndex(index)
+        tree.doItemsLayout()
+        item = workspace._find_note_item(tree, second.id)
+        position = tree.visualItemRect(item).center()
+        selection = tree.currentItem()
+        menu_paints.clear()
+        qtbot.mouseClick(tree.viewport(), Qt.MouseButton.RightButton, pos=position)
+        assert not workspace._tab_switch_pending
+        assert workspace._current_note_id == first.id
+        assert tree.currentItem() is selection
+
+        # Qt's synthetic mouse click does not generate the platform context-menu event.
+        if not tree.findChildren(QMenu):
+            event = QContextMenuEvent(
+                QContextMenuEvent.Reason.Mouse, position, tree.viewport().mapToGlobal(position),
+            )
+            QApplication.sendEvent(tree.viewport(), event)
+        menu = tree.findChildren(QMenu, options=Qt.FindChildOption.FindDirectChildrenOnly)[0]
+        qtbot.waitUntil(lambda: bool(menu_paints))
+        assert menu_paints[0] == (first.id, True)
+        move_menu = next(action.menu() for action in menu.actions() if action.menu() is not None)
+        assert menu.windowFlags() & Qt.WindowType.NoDropShadowWindowHint
+        assert move_menu.windowFlags() & Qt.WindowType.NoDropShadowWindowHint
+        assert move_menu.actions() == []
+        assert menu.style().styleHint(QStyle.StyleHint.SH_Menu_SubMenuPopupDelay, None, menu) == 100
+        move_menu.aboutToShow.emit()
+        assert move_menu.actions()[-1].text() == "Destination"
+        menu.close()
+        qtbot.waitUntil(lambda: not menu.isVisible())
+        QApplication.sendEvent(tree.viewport(), QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, position, tree.viewport().mapToGlobal(position),
+        ))
+        assert tree.findChildren(QMenu, options=Qt.FindChildOption.FindDirectChildrenOnly) == [menu]
+        assert menu.isVisible()
+        menu.close()
+    workspace.close()
+
+
+def test_note_tree_refresh_keeps_expanded_folders_and_reuses_unchanged_rows(qtbot, notes):
+    parent = notes.create_folder("Parent")
+    child = notes.create_folder("Nested", parent_id=parent.id)
+    note = notes.create("First", folder_id=child.id)
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._refresh_notes()
+    parent_item = workspace._folder_tree_items["Parent"]
+    child_item = workspace._folder_tree_items["Parent/Nested"]
+    parent_item.setExpanded(True)
+    child_item.setExpanded(True)
+    note_item = workspace._note_tree_items[note.id]
+
+    workspace._refresh_notes()
+    assert workspace._folder_tree_items["Parent"] is parent_item
+    assert workspace._note_tree_items[note.id] is note_item
+
+    added = notes.create("New", folder_id=child.id)
+    workspace._refresh_notes()
+    assert workspace._folder_tree_items["Parent"].isExpanded()
+    assert workspace._folder_tree_items["Parent/Nested"].isExpanded()
+    assert workspace._note_list.currentItem() is workspace._note_tree_items[note.id]
+    assert workspace._note_tree_items[added.id].parent() is workspace._folder_tree_items["Parent/Nested"]
+    workspace.close()
+
+
+def test_autosave_keeps_folder_clicks_responsive_and_preserves_newer_edits(qtbot, notes, monkeypatch):
+    note = notes.create("Active", "Original")
+    folder = notes.create_folder("Folder")
+    notes.create("Child", folder_id=folder.id)
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._refresh_notes()
+    workspace.resize(1000, 620)
+    workspace.show()
+    qtbot.waitUntil(lambda: not workspace._refresh_task_running and workspace._editor._cover.isHidden(), timeout=15000)
+    started, released = threading.Event(), threading.Event()
+    update = notes.update
+
+    def slow_update(*args, **kwargs):
+        started.set()
+        if not released.wait(5):
+            raise TimeoutError("Test did not release autosave")
+        return update(*args, **kwargs)
+
+    monkeypatch.setattr(notes, "update", slow_update)
+    workspace._on_editor_content_changed("First draft", workspace._editor_revision + 1)
+    workspace._save_timer.start(0)
+    try:
+        qtbot.waitUntil(started.is_set)
+        workspace._save_timer.setInterval(500)
+        tree = workspace._note_list
+        folder_item = workspace._folder_tree_items["Folder"]
+        rect = tree.visualItemRect(folder_item)
+        qtbot.mouseClick(
+            tree.viewport(), Qt.MouseButton.LeftButton,
+            pos=QPoint(rect.left() - tree.indentation() // 2, rect.center().y()),
+        )
+        assert folder_item.isExpanded()
+        assert workspace._current_note_id == note.id
+        workspace._on_editor_content_changed("Second draft", workspace._editor_revision + 1)
+    finally:
+        released.set()
+
+    qtbot.waitUntil(lambda: workspace._saved_content == "First draft")
+    assert workspace._draft_content == "Second draft"
+    assert workspace._editor_dirty
+    qtbot.waitUntil(lambda: workspace._saved_content == "Second draft")
+    assert notes.get(note.id).content == "Second draft"
+    workspace.close()
+
+
+def test_autosave_preserves_external_changes_and_keeps_the_draft(qtbot, notes):
+    note = notes.create("Active", "Original")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._refresh_notes()
+    workspace._on_editor_content_changed("My draft", workspace._editor_revision + 1)
+    notes.update(note.id, note.title, "External change")
+
+    workspace._autosave_current()
+
+    qtbot.waitUntil(lambda: workspace._external_conflict)
+    assert notes.get(note.id).content == "External change"
+    assert workspace._draft_content == "My draft"
+    assert workspace._editor_dirty
+    workspace._reload_external_note()
+    workspace.close()
+
+
+def test_shutdown_waits_for_running_autosave(qtbot, notes, monkeypatch):
+    note = notes.create("Active", "Original")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._refresh_notes()
+    started, released = threading.Event(), threading.Event()
+    update = notes.update
+
+    def slow_update(*args, **kwargs):
+        started.set()
+        if not released.wait(5):
+            raise TimeoutError("Test did not release autosave")
+        return update(*args, **kwargs)
+
+    monkeypatch.setattr(notes, "update", slow_update)
+    workspace._on_editor_content_changed("Saved on close", workspace._editor_revision + 1)
+    monkeypatch.setattr(workspace._editor, "request_snapshot", lambda callback: callback({
+        "content": "Saved on close",
+        "generation": workspace._editor.document_generation,
+        "revision": workspace._editor_revision,
+    }))
+    workspace._autosave_current()
+    try:
+        qtbot.waitUntil(started.is_set)
+        QTimer.singleShot(0, released.set)
+        assert workspace.shutdown()
+    finally:
+        released.set()
+    assert not workspace._autosave_pending
+    assert notes.get(note.id).content == "Saved on close"
+
+
+def test_workspace_restores_tabs_and_presents_favorites_and_outline(qtbot, notes):
+    first = notes.create("First", "# Overview\n## Details\n\n[[Second]]")
+    second = notes.create("Second", "# Second")
+    notes.update(first.id, first.title, first.content, tags=["work"])
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._loaded_workspace_state = {
+        "open_tabs": [first.id, second.id],
+        "active_note_id": second.id,
+        "favorites": [first.id],
+        "recent": [second.id, first.id],
+        "tag_filter": "",
+    }
+    workspace._open_note_ids = [first.id, second.id]
+    workspace._favorite_note_ids = {first.id}
+    workspace._recent_note_ids = [second.id, first.id]
+
+    workspace._refresh_notes()
+
+    assert workspace._open_note_ids == [first.id, second.id]
+    assert workspace._current_note_id == second.id
+    assert workspace._note_tabs.tabData(workspace._note_tabs.currentIndex()) == second.id
+    assert not workspace._note_tabs.expanding()
+    assert workspace._find_note_item(workspace._favorites_list, first.id) is not None
+
+    workspace._request_open_note(first.id)
+    qtbot.waitUntil(lambda: workspace._current_note_id == first.id)
+    workspace._refresh_outline()
+    assert workspace._outline_list.topLevelItemCount() == 1
+    assert workspace._outline_list.topLevelItem(0).text(0) == "Overview"
+    assert workspace._outline_list.topLevelItem(0).child(0).text(0) == "Details"
+    workspace.shutdown()
+    workspace.close()
+
+
+def test_long_note_titles_do_not_expand_tabs_to_fill_the_editor(qtbot, notes):
+    note = notes.create("A very long note title " * 12, "Body")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace.resize(1100, 700)
+    workspace.show()
+    workspace._refresh_notes()
+
+    index = workspace._tab_index(note.id)
+    assert index >= 0
+    assert not workspace._note_tabs.expanding()
+    assert workspace._note_tabs.tabSizeHint(index).width() <= 280
+    assert workspace._note_tabs.tabToolTip(index) == note.source_path
+    assert not hasattr(workspace, "_title")
+    assert not hasattr(workspace, "_path_label")
+    workspace.shutdown()
+    workspace.close()
+
+
+def test_tag_filter_control_is_removed_without_hiding_tagged_notes(qtbot, notes):
+    tagged = notes.create("Tagged", "Body")
+    untagged = notes.create("Untagged", "Body")
+    notes.update(tagged.id, tagged.title, tagged.content, tags=["work"])
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._refresh_notes()
+
+    assert not hasattr(workspace, "_tag_filter")
+    assert workspace._find_note_item(workspace._note_list, tagged.id) is not None
+    assert workspace._find_note_item(workspace._note_list, untagged.id) is not None
+    workspace.shutdown()
+    workspace.close()
+
+
+def test_workspace_state_restores_tabs_favorites_and_recent_notes(qtbot, tmp_path, monkeypatch):
+    from app.config.config import cfg
+
+    monkeypatch.setattr(cfg, "file", tmp_path / "app_config.json")
+    monkeypatch.setattr(cfg.notesWorkspaceState, "value", {})
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    notes._uses_app_vault = True
+    first = notes.create("First", "Body")
+    second = notes.create("Second", "Body")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+
+    workspace._request_open_note(first.id, new_tab=True)
+    workspace._request_open_note(second.id, new_tab=True)
+    qtbot.waitUntil(lambda: workspace._current_note_id == second.id)
+    assert workspace._open_note_ids == [first.id, second.id]
+    workspace._toggle_favorite(first.id)
+    assert workspace._current_note_id == second.id
+    workspace._save_workspace_state()
+    workspace.shutdown()
+    workspace.close()
+
+    reopened = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(reopened)
+    reopened._refresh_notes()
+
+    assert reopened._open_note_ids == [first.id, second.id]
+    assert reopened._current_note_id == second.id
+    assert reopened._favorite_note_ids == {first.id}
+    assert reopened._recent_note_ids[:2] == [second.id, first.id]
+    reopened.shutdown()
+    reopened.close()

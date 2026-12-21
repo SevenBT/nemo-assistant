@@ -1,6 +1,6 @@
 """TitleBar widget for the frameless floating window.
 
-Uses Fluent Design components for navigation and compact window controls.
+Uses Fluent Design components for search and utility buttons.
 Plain QWidget injected into FluentWindow via setTitleBar().
 """
 from __future__ import annotations
@@ -11,13 +11,14 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QMouseEvent, QPainter, QPainterPath, QPalette, QPen
-from PyQt6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QToolButton, QVBoxLayout, QWidget
+from PyQt6.QtGui import QFont, QMouseEvent, QPainter, QPainterPath, QPalette, QPen
+from PyQt6.QtWidgets import (
+    QApplication, QButtonGroup, QGridLayout, QHBoxLayout, QMenu, QSizePolicy,
+    QToolButton, QVBoxLayout, QWidget, QWidgetAction,
+)
 from qfluentwidgets import (
     FluentIcon,
     SearchLineEdit,
-    SegmentedToolWidget,
-    SegmentedWidget,
     TransparentToggleToolButton,
     TransparentToolButton,
     ToolTipFilter,
@@ -127,14 +128,21 @@ class _CaptionButton(QToolButton):
 
 
 class TitleBar(QWidget):
+    _NAV_KEYS = ("chat", "notes", "canvas")
+    _COMPACT_SEARCH_WIDTH = 560
+    _NARROW_WINDOW_WIDTH = 375
+
     session_search_changed = pyqtSignal(str)   # 聊天视图搜索
     notes_search_changed = pyqtSignal(str)     # 笔记视图搜索
+    canvas_search_changed = pyqtSignal(str)    # 画布库搜索
 
     def __init__(self, window: "MainWindow"):
         super().__init__(window)
         self._win = window
+        self._active_view = 0
         self.setObjectName("titleBar")
         self.setFixedHeight(76)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         self._build()
 
     def _build(self):
@@ -167,70 +175,95 @@ class TitleBar(QWidget):
         # ── Row 2: Navigation bar ─────────────────────────────────────
         nav_row = QWidget()
         nav_row.setObjectName("titleBarNav")
-        nav_layout = QHBoxLayout(nav_row)
-        nav_layout.setContentsMargins(8, 0, 8, 0)
+        nav_row.setFixedHeight(40)
+        nav_layout = QGridLayout(nav_row)
+        self._nav_layout = nav_layout
+        nav_layout.setContentsMargins(6, 0, 6, 0)
         nav_layout.setSpacing(0)
+        nav_layout.setHorizontalSpacing(2)
+        # Equal side columns center the module buttons even when the search is hidden.
+        nav_layout.setColumnStretch(0, 1)
+        nav_layout.setColumnStretch(2, 1)
 
-        # ── Left: toggle + search (view-specific) ─────────────────────
-        # Chat controls
+        leading = QWidget(nav_row)
+        self._leading = leading
+        leading.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        leading_layout = QHBoxLayout(leading)
+        leading_layout.setContentsMargins(0, 0, 0, 0)
+        leading_layout.setSpacing(2)
         self._chat_toggle = self._make_tool_btn(
             FluentIcon.MENU, t("titlebar.toggleSessionList"), self._win._toggle_session_panel
         )
-        nav_layout.addWidget(self._chat_toggle)
-        nav_layout.addSpacing(4)
-
-        self._chat_search = self._make_search(t("titlebar.searchSessions"), self.session_search_changed)
-        self._chat_search.setMaximumWidth(180)
-        self._chat_search.setMinimumWidth(80)
-        nav_layout.addWidget(self._chat_search)
-
-        # Notes controls
         self._notes_toggle = self._make_tool_btn(
             FluentIcon.MENU, t("titlebar.toggleNotesList"), lambda: self._win._toggle_notes_list()
         )
-        self._notes_toggle.hide()
-        nav_layout.addWidget(self._notes_toggle)
-        nav_layout.addSpacing(4)
-
+        self._canvas_toggle = self._make_tool_btn(
+            FluentIcon.MENU, t("titlebar.toggleCanvasList"), lambda: self._win._toggle_canvas_list()
+        )
+        self._chat_search = self._make_search(t("titlebar.searchSessions"), self.session_search_changed)
         self._notes_search = self._make_search(t("titlebar.searchNotes"), self.notes_search_changed)
-        self._notes_search.setMaximumWidth(180)
-        self._notes_search.setMinimumWidth(80)
-        self._notes_search.hide()
-        nav_layout.addWidget(self._notes_search)
+        self._canvas_search = self._make_search(t("canvas.library.search"), self.canvas_search_changed)
+        self._search_fields = (self._chat_search, self._notes_search, self._canvas_search)
+        self._search_button = self._make_tool_btn(
+            FluentIcon.SEARCH, self._chat_search.placeholderText(), self._open_compact_search,
+        )
+        for control in (
+            self._chat_toggle, self._notes_toggle, self._canvas_toggle,
+            *self._search_fields, self._search_button,
+        ):
+            leading_layout.addWidget(control)
+        leading_layout.addStretch()
+        nav_layout.addWidget(leading, 0, 0, Qt.AlignmentFlag.AlignLeft)
+        self._build_compact_search()
 
-        # ── Right: navigation and global actions ─────────────────────
-        nav_layout.addStretch()
-
-        self._nav = SegmentedWidget()
-        self._compact_nav = SegmentedToolWidget()
-        self._nav.setFont(QApplication.font())
-        for key, icon in (("chat", FluentIcon.CHAT), ("notes", FluentIcon.EDIT), ("canvas", FluentIcon.PENCIL_INK)):
+        self._module_nav = QWidget(nav_row)
+        self._module_nav.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        module_layout = QHBoxLayout(self._module_nav)
+        module_layout.setContentsMargins(0, 0, 0, 0)
+        module_layout.setSpacing(6)
+        self._module_group = QButtonGroup(self)
+        self._module_group.setExclusive(True)
+        self._module_buttons: dict[str, QToolButton] = {}
+        font = QFont(QApplication.font())
+        font.setPixelSize(16)
+        font.setBold(True)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2)
+        for index, key in enumerate(self._NAV_KEYS):
+            button = QToolButton(self._module_nav)
+            button.setProperty("mainModule", True)
             label = t(f"nav.{key}")
-            for item in (self._nav.addItem(key, label, icon=icon), self._compact_nav.addItem(key, icon)):
-                item.setAccessibleName(label)
-                item.setToolTip(label)
-        for nav in (self._nav, self._compact_nav):
-            nav.setFixedHeight(32)
-            nav.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-            nav.setCurrentItem("chat")
-            nav.currentItemChanged.connect(self._on_nav_changed)
-            nav_layout.addWidget(nav)
-        self._compact_nav.hide()
+            button.setText(label)
+            button.setFont(font)
+            button.setCheckable(True)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            self._module_group.addButton(button, index)
+            self._module_buttons[key] = button
+            module_layout.addWidget(button)
+        self._module_group.idToggled.connect(self._on_module_toggled)
+        nav_layout.addWidget(self._module_nav, 0, 1)
 
-        nav_layout.addSpacing(8)
+        tools = QWidget(nav_row)
+        self._tools = tools
+        tools.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        tools_layout = QHBoxLayout(tools)
+        tools_layout.setContentsMargins(0, 0, 0, 0)
+        tools_layout.setSpacing(2)
+        tools_layout.addStretch()
         self._sticky_button = TransparentToggleToolButton(FluentIcon.QUICK_NOTE)
-        self._sticky_button.setFixedSize(32, 32)
         self._sticky_button.setAccessibleName(t("sticky.manager"))
         self._configure_button(
             self._sticky_button, t("sticky.manager"), lambda: self._win._toggle_sticky_manager(),
         )
-        nav_layout.addWidget(self._sticky_button)
+        tools_layout.addWidget(self._sticky_button)
         self._screenshot_btn = self._make_tool_btn(
             FluentIcon.CLIPPING_TOOL, t("titlebar.screenshot"), self._win._start_screenshot
         )
-        nav_layout.addWidget(self._screenshot_btn)
+        tools_layout.addWidget(self._screenshot_btn)
+        nav_layout.addWidget(tools, 0, 2, Qt.AlignmentFlag.AlignRight)
 
         root.addWidget(nav_row)
+        self.set_active_view(0)
+        self._resize_navigation()
 
         # Aliases required by FluentWindow's nativeEvent and setTitleBar internals.
         self.minBtn = _DummyBtn(self)
@@ -253,6 +286,7 @@ class TitleBar(QWidget):
     def _make_tool_btn(self, icon: FluentIcon, tooltip: str, slot) -> TransparentToolButton:
         btn = TransparentToolButton(icon)
         btn.setFixedSize(32, 32)
+        btn.setAccessibleName(tooltip)
         self._configure_button(btn, tooltip, slot)
         return btn
 
@@ -260,7 +294,9 @@ class TitleBar(QWidget):
         """Create a debounced SearchLineEdit wired to the given signal."""
         edit = SearchLineEdit()
         edit.setPlaceholderText(placeholder)
+        edit.setAccessibleName(placeholder)
         edit.setFixedHeight(28)
+        edit.setFixedWidth(180)
 
         timer = QTimer(self)
         timer.setSingleShot(True)
@@ -272,15 +308,50 @@ class TitleBar(QWidget):
         edit.clearSignal.connect(lambda: (timer.stop(), signal.emit("")))
         return edit
 
+    def _build_compact_search(self) -> None:
+        self._search_menu = QMenu(self)
+        self._compact_search = SearchLineEdit()
+        self._compact_search.setFixedWidth(210)
+        action = QWidgetAction(self._search_menu)
+        action.setDefaultWidget(self._compact_search)
+        self._search_menu.addAction(action)
+        self._compact_search.textChanged.connect(self._set_compact_search_text)
+        self._compact_search.searchButton.clicked.connect(self._submit_compact_search)
+        self._compact_search.returnPressed.connect(self._submit_compact_search)
+
+    def _open_compact_search(self) -> None:
+        field = self._search_fields[self._active_view]
+        with QSignalBlocker(self._compact_search):
+            self._compact_search.setText(field.text())
+            self._compact_search.setPlaceholderText(field.placeholderText())
+            self._compact_search.setAccessibleName(field.accessibleName())
+        pos = self._search_button.rect().bottomLeft()
+        self._search_menu.popup(self._search_button.mapToGlobal(pos))
+        self._compact_search.setFocus(Qt.FocusReason.PopupFocusReason)
+        self._compact_search.selectAll()
+
+    def _set_compact_search_text(self, value: str) -> None:
+        self._search_fields[self._active_view].setText(value)
+
+    def _submit_compact_search(self) -> None:
+        self._search_fields[self._active_view].search()
+        self._search_menu.close()
+
     # ── Navigation ────────────────────────────────────────────────────
-    _NAV_KEYS = ("chat", "notes", "canvas")
 
     def notes_search_text(self) -> str:
         return self._notes_search.text().strip()
 
-    def _on_nav_changed(self, key: str):
-        if key in self._NAV_KEYS:
-            self._win._switch_view(self._NAV_KEYS.index(key))
+    def canvas_search_text(self) -> str:
+        return self._canvas_search.text().strip()
+
+    def set_canvas_search_text(self, value: str) -> None:
+        if self._canvas_search.text() != value:
+            self._canvas_search.setText(value)
+
+    def _on_module_toggled(self, index: int, checked: bool) -> None:
+        if checked:
+            self._win._switch_view(index)
 
     def set_sticky_manager_open(self, opened: bool) -> None:
         self._sticky_button.setChecked(opened)
@@ -288,20 +359,60 @@ class TitleBar(QWidget):
     def set_active_view(self, index: int):
         if not 0 <= index < len(self._NAV_KEYS):
             return
-        for nav in (self._nav, self._compact_nav):
-            with QSignalBlocker(nav):
-                nav.setCurrentItem(self._NAV_KEYS[index])
+        if index != self._active_view:
+            self._search_menu.close()
+        self._active_view = index
+        with QSignalBlocker(self._module_group):
+            self._module_group.button(index).setChecked(True)
         self._chat_toggle.setVisible(index == 0)
-        self._chat_search.setVisible(index == 0)
         self._notes_toggle.setVisible(index == 1)
-        self._notes_search.setVisible(index == 1)
+        self._canvas_toggle.setVisible(index == 2)
+        self._update_search_visibility()
+
+    def _update_search_visibility(self) -> None:
+        compact = self.width() <= self._COMPACT_SEARCH_WIDTH
+        for index, field in enumerate(self._search_fields):
+            field.setVisible(index == self._active_view and not compact)
+        show_search_button = compact and self._active_view < len(self._search_fields)
+        if show_search_button:
+            label = self._search_fields[self._active_view].placeholderText()
+            self._search_button.setToolTip(label)
+            self._search_button.setAccessibleName(label)
+        else:
+            self._search_menu.close()
+        self._search_button.setVisible(show_search_button)
+
+    def _resize_navigation(self) -> None:
+        self._update_search_visibility()
+        narrow = self.width() <= self._NARROW_WINDOW_WIDTH
+        min_width = 49 if narrow else 70
+        for button in self._module_buttons.values():
+            # Longer localized labels still fit at the minimum window size.
+            width = max(min_width, button.fontMetrics().horizontalAdvance(button.text()) + 4)
+            button.setFixedSize(width, 32)
+        for button in (self._chat_toggle, self._notes_toggle, self._canvas_toggle, self._search_button,
+                       self._sticky_button, self._screenshot_btn):
+            button.setFixedSize(28 if narrow else 32, 32)
+        compact_search = self.width() <= self._COMPACT_SEARCH_WIDTH
+        leading_button = (
+            self._chat_toggle,
+            self._notes_toggle,
+            self._canvas_toggle,
+        )[self._active_view]
+        search_width = self._search_button.width() if compact_search else self._search_fields[self._active_view].width()
+        leading_width = leading_button.width() + search_width + 2
+        tools_width = self._sticky_button.width() + self._screenshot_btn.width() + 2
+        module_width = sum(button.width() for button in self._module_buttons.values()) + 12
+        side_width = max(leading_width, tools_width)
+        self._leading.setFixedWidth(leading_width)
+        self._tools.setFixedWidth(tools_width)
+        self._module_nav.setFixedWidth(module_width)
+        self._nav_layout.setColumnMinimumWidth(0, side_width)
+        self._nav_layout.setColumnMinimumWidth(2, side_width)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        # Leave space for the sidebar toggle and search, plus both global actions.
-        compact = event.size().width() < self._nav.minimumSizeHint().width() + 208
-        self._nav.setVisible(not compact)
-        self._compact_nav.setVisible(compact)
+        self._resize_navigation()
 
     # ── Drag + right-click ────────────────────────────────────────────
     def mousePressEvent(self, e: QMouseEvent):

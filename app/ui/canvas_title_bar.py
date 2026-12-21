@@ -49,6 +49,7 @@ class CanvasTitleBar(QFrame):
         super().__init__(window)
         self.setObjectName("canvasTitleBar")
         self.setFixedHeight(48)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         self._brand_icon = QLabel()
         self._brand_icon.setObjectName("canvasBrandIcon")
         self._brand_icon.setFixedSize(26, 26)
@@ -207,7 +208,10 @@ class CanvasTitleBar(QFrame):
             QToolButton[windowCaptionButton="true"]:hover {{
                 color: {hover_ink}; background: {hover};
             }}
-            QToolButton#canvasCloseButton:hover {{ color: white; background: #c42b1c; }}
+            QToolButton#canvasCloseButton:hover {{
+                color: {contrasting_text(theme['error'])};
+                background: {theme['error']};
+            }}
             QToolButton[windowCaptionButton="true"]:focus {{ border-color: {accent_ink}; }}
             QToolButton[canvasFileAction="true"] {{
                 color: {file_ink}; background: {surface}; border: 1px solid {border};

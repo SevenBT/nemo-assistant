@@ -65,11 +65,13 @@ let editor = null;
 let editorInitialized = false;
 let revision = 0;
 let activeAssetBase = "";
+let activeTitle = "";
 let saveTimer = 0;
 let statusTimer = 0;
 let isLoadingDocument = false;
 let isApplyingAgentContent = false;
 let documentGeneration = 0;
+let documentPaintFrame = 0;
 let imageSaveInFlight = null;
 const pendingImageSaves = [];
 
@@ -256,7 +258,7 @@ function saveNextImage() {
     }
 
     setSaveStatus(text("imageSaving"));
-    bridge.savePastedImage(dataUrl.slice(separator + 1), queuedImage.filename);
+    bridge.savePastedImage(dataUrl.slice(separator + 1), queuedImage.filename, queuedImage.generation);
   };
   reader.readAsDataURL(queuedImage.file);
 }
@@ -282,15 +284,30 @@ function handleImageTransfer(event) {
   return true;
 }
 
-function loadDocument(content, _title, documentRevision, assetBaseUrl = "") {
+function loadDocument(
+  content,
+  title,
+  documentRevision,
+  assetBaseUrl = "",
+  hostGeneration = null,
+  preserveView = false,
+) {
   if (typeof content !== "string") {
     return;
   }
 
+  const previousSelection = preserveView && editor ? editor.state.selection : null;
+  const previousScrollTop = preserveView && editor ? editor.scrollDOM.scrollTop : 0;
+  const previousScrollLeft = preserveView && editor ? editor.scrollDOM.scrollLeft : 0;
   window.clearTimeout(saveTimer);
   isLoadingDocument = true;
-  documentGeneration += 1;
+  documentGeneration = hostGeneration !== null
+    && hostGeneration !== undefined
+    && Number.isFinite(Number(hostGeneration))
+    ? Number(hostGeneration)
+    : documentGeneration + 1;
   revision = Number.isFinite(Number(documentRevision)) ? Number(documentRevision) : 0;
+  activeTitle = typeof title === "string" ? title : "";
   activeAssetBase = typeof assetBaseUrl === "string" ? assetBaseUrl : "";
 
   if (editor) {
@@ -300,6 +317,7 @@ function loadDocument(content, _title, documentRevision, assetBaseUrl = "") {
   editor = new EditorView({
     state: EditorState.create({
       doc: content,
+      ...(previousSelection ? { selection: previousSelection } : {}),
       extensions: [
         basicSetup,
         markdown(),
@@ -358,14 +376,39 @@ function loadDocument(content, _title, documentRevision, assetBaseUrl = "") {
     }),
     parent: editorRoot,
   });
+  editor.scrollDOM.scrollTop = previousScrollTop;
+  editor.scrollDOM.scrollLeft = previousScrollLeft;
 
   isLoadingDocument = false;
   setSaveStatus("");
+  scheduleDocumentRendered();
   if (!editorInitialized) {
     editorInitialized = true;
     bridge.editorInitialized();
   }
 }
+
+function scheduleDocumentRendered() {
+  window.cancelAnimationFrame(documentPaintFrame);
+  if (document.hidden || typeof bridge?.editorDocumentRendered !== "function") {
+    return;
+  }
+  const generation = documentGeneration;
+  // Give the visible editor a rendering opportunity before removing the Qt cover.
+  documentPaintFrame = window.requestAnimationFrame(() => {
+    documentPaintFrame = window.requestAnimationFrame(() => {
+      if (!document.hidden) {
+        bridge.editorDocumentRendered(generation);
+      }
+    });
+  });
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (editor) {
+    scheduleDocumentRendered();
+  }
+});
 
 function connectBridge(noteBridge) {
   bridge = noteBridge;
@@ -377,6 +420,13 @@ function connectBridge(noteBridge) {
   }
   if (bridge.documentLoaded && typeof bridge.documentLoaded.connect === "function") {
     bridge.documentLoaded.connect(loadDocument);
+  }
+  if (bridge.assetBaseChanged && typeof bridge.assetBaseChanged.connect === "function") {
+    bridge.assetBaseChanged.connect((assetBaseUrl) => {
+      if (editor) {
+        loadDocument(editor.state.doc.toString(), activeTitle, revision, assetBaseUrl, documentGeneration, true);
+      }
+    });
   }
   if (bridge.applyContent && typeof bridge.applyContent.connect === "function") {
     bridge.applyContent.connect(applyAgentContent);
@@ -440,15 +490,38 @@ window.nemoNotes = {
     }
     const content = editor.state.doc.toString();
     if (bridge && typeof bridge.contentChanged === "function") {
-      bridge.contentChanged(content, revision);
+      bridge.contentChanged(content, revision, documentGeneration);
     }
-    return { content, revision };
+    return { content, revision, generation: documentGeneration };
+  },
+  scrollToHeading(title, occurrence = 0) {
+    if (!editor || typeof title !== "string") {
+      return false;
+    }
+    let seen = 0;
+    for (let number = 1; number <= editor.state.doc.lines; number += 1) {
+      const line = editor.state.doc.line(number);
+      const match = line.text.match(/^#{1,6}\s+(.+?)(?:\s+#+\s*)?$/);
+      if (!match || match[1].trim() !== title) {
+        continue;
+      }
+      if (seen === occurrence) {
+        editor.dispatch({
+          selection: { anchor: line.from },
+          effects: EditorView.scrollIntoView(line.from, { y: "start" }),
+        });
+        editor.focus();
+        return true;
+      }
+      seen += 1;
+    }
+    return false;
   },
 };
 
 window.addEventListener("beforeunload", () => {
   window.clearTimeout(saveTimer);
   if (bridge && editor && typeof bridge.contentChanged === "function") {
-    bridge.contentChanged(editor.state.doc.toString(), revision);
+    bridge.contentChanged(editor.state.doc.toString(), revision, documentGeneration);
   }
 });

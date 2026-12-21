@@ -48,6 +48,7 @@ from app.storage.canvas_store import (
     normalize_mind_topics,
 )
 from app.ui.canvas_ai_panel import CanvasEditorSurface
+from app.ui.message_boxes import show_message
 from app.ui.canvas_title_bar import CanvasTitleBar, enable_windows_frame, handle_windows_frame_event
 
 DRAWNIX_DIST_ENV = "NEMO_DRAWNIX_DIST"
@@ -526,6 +527,16 @@ class _LocalPage(QWebEnginePage):
         super().javaScriptConsoleMessage(level, message, line_number, source_id)
 
 
+class _CanvasWebView(QWebEngineView):
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        if self.cursor().shape() in (Qt.CursorShape.OpenHandCursor, Qt.CursorShape.ClosedHandCursor):
+            # Clear the window's cursor while preserving the editor cursor for re-entry.
+            handle = self.window().windowHandle()
+            if handle is not None:
+                handle.unsetCursor()
+
+
 class CanvasWindow(QMainWindow):
     """A local Drawnix host that can run in its own window or inside Canvas."""
 
@@ -711,7 +722,7 @@ class CanvasWindow(QMainWindow):
         self._channel = QWebChannel(self._page)
         self._channel.registerObject("nativeCanvas", self._bridge)
         self._page.setWebChannel(self._channel)
-        self._view = QWebEngineView(self)
+        self._view = _CanvasWebView(self)
         self._view.setPage(self._page)
         self._view.loadStarted.connect(self._canvas_loading)
         self._view.renderProcessTerminated.connect(self._canvas_loading)
@@ -757,7 +768,12 @@ class CanvasWindow(QMainWindow):
                 self._bridge.replaceDocument(snapshot)
                 self._update_tool_actions()
         except (OSError, UnicodeError, ValueError, json.JSONDecodeError, MemoryError, RecursionError) as exc:
-            QMessageBox.warning(self, t("canvas.error.importTitle"), str(exc))
+            show_message(
+                self,
+                t("canvas.error.importTitle"),
+                str(exc),
+                icon=QMessageBox.Icon.Warning,
+            )
 
     def _can_import(self) -> bool:
         return (
@@ -796,7 +812,12 @@ class CanvasWindow(QMainWindow):
             for element in snapshot["elements"]
         ):
             if self._page is None:
-                QMessageBox.warning(self, t("canvas.error.exportTitle"), t("canvas.error.snapshotInvalid"))
+                show_message(
+                    self,
+                    t("canvas.error.exportTitle"),
+                    t("canvas.error.snapshotInvalid"),
+                    icon=QMessageBox.Icon.Warning,
+                )
                 return
 
             page = self._page
@@ -806,7 +827,12 @@ class CanvasWindow(QMainWindow):
                 if self._page is not page:
                     return
                 if self._bridge.revision != revision:
-                    QMessageBox.warning(self, t("canvas.error.exportTitle"), t("canvas.error.canvasChangedDuringExport"))
+                    show_message(
+                        self,
+                        t("canvas.error.exportTitle"),
+                        t("canvas.error.canvasChangedDuringExport"),
+                        icon=QMessageBox.Icon.Warning,
+                    )
                     return
                 self._save_drawnix_export(path, {**snapshot, "elements": elements})
 
@@ -821,7 +847,12 @@ class CanvasWindow(QMainWindow):
                 raise ValueError(t("canvas.error.exportTooLarge"))
             _write_text_atomically(path, payload)
         except (OSError, TypeError, ValueError, MemoryError, RecursionError) as exc:
-            QMessageBox.warning(self, t("canvas.error.exportTitle"), str(exc))
+            show_message(
+                self,
+                t("canvas.error.exportTitle"),
+                str(exc),
+                icon=QMessageBox.Icon.Warning,
+            )
 
     def _request_png_export(self) -> None:
         if self._bridge is not None:
@@ -1201,7 +1232,9 @@ class CanvasWindow(QMainWindow):
         download.accept()
 
     def _show_bridge_error(self, message: str) -> None:
-        QMessageBox.warning(self, t("canvas.title"), message)
+        show_message(
+            self, t("canvas.title"), message, icon=QMessageBox.Icon.Warning
+        )
 
     def _refresh_thumbnail(self) -> None:
         if not self._renderer_ready or self._document is None:

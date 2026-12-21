@@ -6,7 +6,7 @@ import uuid
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout,
-    QListWidget, QListWidgetItem, QMessageBox, QScrollArea, QVBoxLayout, QWidget,
+    QListWidget, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
     BodyLabel, ComboBox, FluentIcon, LineEdit, PrimaryPushButton, PushButton,
@@ -17,6 +17,8 @@ from app.config.config import cfg
 from app.desktop.selection_actions_config import BUILTIN_IDS, PRESET_IDS, normalize_selection_actions
 from app.i18n import t
 from app.ui.selection_icons import SELECTION_ICONS, selection_icon
+from app.ui.message_boxes import ask_confirmation
+from app.ui.settings_pages.selection_scope_settings import SelectionScopeSettings
 from app.ui.style import ThemedDialog, style_primary_button
 from app.ui.text_actions import (
     get_all_text_actions, get_default_text_action, get_selection_actions_config,
@@ -148,6 +150,7 @@ class SelectionPage(QScrollArea):
         ):
             group.addSettingCard(SwitchSettingCard(icon, t(title), t(description), configItem=item, parent=self))
         layout.addWidget(group)
+        layout.addWidget(SelectionScopeSettings(container))
         layout.addWidget(StrongBodyLabel(t("selection.actions.manage"), container))
         hint = BodyLabel(t("selection.actions.orderHint"), container)
         hint.setWordWrap(True)
@@ -313,8 +316,13 @@ class SelectionPage(QScrollArea):
         key = self._selected_key()
         if not key or key in BUILTIN_IDS:
             return
-        answer = QMessageBox.question(self.window(), t("selection.actions.delete"), t("selection.actions.deleteConfirm"))
-        if answer != QMessageBox.StandardButton.Yes:
+        confirmed = ask_confirmation(
+            self.window(),
+            t("selection.actions.delete"),
+            t("selection.actions.deleteConfirm"),
+            confirm_text=t("common.delete"),
+        )
+        if not confirmed:
             return
         self._config["custom"] = [a for a in self._config["custom"] if a["id"] != key]
         self._config["order"].remove(key)

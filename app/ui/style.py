@@ -19,7 +19,7 @@ from qfluentwidgets import PrimaryPushButton, Theme, setCustomStyleSheet, setThe
 THEMES: Dict[str, Dict[str, Any]] = {
     # ─── Dark Themes ─────────────────────────────────────────────────
     "warm_night": {
-        "name": "暖夜护眼",
+        "name": "经典黑",
         "mode": Theme.DARK,
         "accent": "#D4A574",
         "accent_light": "#3D3228",
@@ -668,7 +668,7 @@ THEMES: Dict[str, Dict[str, Any]] = {
         "warning": "#C7891F",
     },
     "pure_white": {
-        "name": "纯白",
+        "name": "经典白",
         "mode": Theme.LIGHT,
         "accent": "#000000",
         "accent_light": "#E6E6E6",
@@ -691,9 +691,9 @@ THEMES: Dict[str, Dict[str, Any]] = {
         "scrollbar_hover": "rgba(0,0,0,0.20)",
         "selected": "rgba(0,0,0,0.05)",
         "hover": "rgba(0,0,0,0.03)",
-        "success": "#2E7D32",
-        "error": "#D32F2F",
-        "warning": "#C7891F",
+        "success": "#4A4A4A",
+        "error": "#222222",
+        "warning": "#666666",
     },
     # ─── Warm White Themes ───────────────────────────────────────────
     "warm_linen": {
@@ -756,18 +756,18 @@ THEMES: Dict[str, Dict[str, Any]] = {
 # fmt: on
 
 # 默认主题（应用各处的 fallback）
-DEFAULT_THEME = "almond"
+DEFAULT_THEME = "pure_white"
 
 # 当前深色模式状态，供事件过滤器使用
 _current_dark_mode = False
 # 当前文本颜色，用于光标同步（QSS 不会传播到光标）
-_current_text_color: str = "#E8E0D6"
+_current_text_color: str = THEMES[DEFAULT_THEME]["text"]
 # 当前主题强调色，用于按 accent 亮度推算前景色（如发送按钮图标）
-_current_accent: str = "#D4A574"
+_current_accent: str = THEMES[DEFAULT_THEME]["accent"]
 # 当前主题表面色，用于把强调色混淡（发送按钮背景）
-_current_surface: str = "#2A2724"
+_current_surface: str = THEMES[DEFAULT_THEME]["surface_solid"]
 # 当前主题窗口底色，用于保证按钮与大背景有足够对比
-_current_bg: str = "#221F1C"
+_current_bg: str = THEMES[DEFAULT_THEME]["bg_solid"]
 
 
 _current_theme_name = DEFAULT_THEME
@@ -840,12 +840,30 @@ def set_dark_titlebar(widget, dark: bool) -> None:
         pass
 
 
+def set_window_corner_preference(widget, rounded: bool) -> bool:
+    """Request Windows 11 system corners for a top-level window."""
+    if sys.platform != "win32":
+        return False
+    try:
+        hwnd = int(widget.winId())
+        if not hwnd:
+            return False
+        preference = ctypes.c_int(2 if rounded else 1)
+        result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 33, ctypes.byref(preference), ctypes.sizeof(preference)
+        )
+        return result == 0
+    except Exception:
+        return False
+
+
 class ThemedDialog(QDialog):
     """QDialog that applies the current Windows title-bar theme when shown."""
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         set_dark_titlebar(self, _current_dark_mode)
+        set_window_corner_preference(self, rounded=True)
         theme = get_theme(_current_theme_name)
         for button in self.findChildren(PrimaryPushButton):
             _style_primary_button(button, theme)
@@ -889,11 +907,15 @@ def is_dark_theme(theme_name: str) -> bool:
 
 
 def themes_by_mode(dark: bool) -> list[str]:
-    """按深/浅模式返回主题 id 列表（保持 THEMES 声明顺序）。"""
-    return [
+    """按深浅模式返回主题 ID，默认浅色主题排在最前。"""
+    names = [
         name for name, theme in THEMES.items()
         if (theme["mode"] == Theme.DARK) == dark
     ]
+    if not dark and DEFAULT_THEME in names:
+        names.remove(DEFAULT_THEME)
+        names.insert(0, DEFAULT_THEME)
+    return names
 
 
 def get_current_theme() -> Dict[str, Any]:
@@ -1086,13 +1108,19 @@ def _build_custom_qss(theme: dict) -> str:
     accent_light = theme["accent_light"]
     accent_subtle = theme["accent_subtle"]
 
-    bg = theme["bg_solid"]
     surface = theme["surface_solid"]
 
     user_bg = theme["user_bubble"]
 
     accent_ink = theme_text_color("accent", theme)
     dialog_btn_text = contrasting_text(accent)
+    nav_selected = (
+        theme["surface_raised"]
+        if dark
+        else _blend(theme["text"], surface, 0.065)
+    )
+    nav_selected_ink = contrasting_text(nav_selected)
+    nav_pressed = _blend(theme["text"], surface, 0.12)
 
 
     return f"""
@@ -1125,6 +1153,10 @@ QLabel[themeTextRole="warning"] {{ color: {theme_text_color('warning', theme)}; 
 #chatArea {{
     border: none;
 }}
+#sessionPanel,
+#noteListPanel {{
+    background: {theme["surface_raised"]};
+}}
 
 /* ═══════════════════════════════════════════════════════════════════
    Title Bar — two-row layout
@@ -1154,14 +1186,35 @@ QLabel[themeTextRole="warning"] {{ color: {theme_text_color('warning', theme)}; 
     background: transparent;
     border-top: 1px solid {theme["border"]};
 }}
-
-/* SegmentedWidget selected item text color */
-SegmentedWidget > QWidget[selected="true"] {{
-    color: {accent_ink};
+#titleBarNav QToolButton[mainModule="true"] {{
+    background: transparent;
+    color: {theme_text_color("text_secondary", theme)};
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 0;
+    font-weight: 700;
 }}
-SegmentedToolWidget > QToolButton:checked,
-SegmentedWidget > QWidget:checked {{
-    color: {accent_ink};
+#titleBarNav QToolButton[mainModule="true"]:hover {{
+    background: {theme["surface_raised"]};
+    color: {theme_text_color("text", theme, background=theme["surface_raised"])};
+}}
+#titleBarNav QToolButton[mainModule="true"]:checked {{
+    background: {nav_selected};
+    color: {nav_selected_ink};
+}}
+#titleBarNav QToolButton[mainModule="true"]:checked:pressed {{
+    background: {nav_pressed};
+    color: {contrasting_text(nav_pressed)};
+}}
+#titleBarNav QToolButton[mainModule="true"]:focus {{
+    border-color: {accent_ink};
+}}
+#titleBarNav QToolButton[mainModule="true"]:checked:focus {{
+    border-color: {nav_selected_ink};
+}}
+#titleBarNav QToolButton[mainModule="true"]:disabled {{
+    background: {theme["surface_raised"]};
+    color: {theme_text_color("text_secondary", theme, background=theme["surface_raised"])};
 }}
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -1223,9 +1276,8 @@ QSplitter::handle:hover {{ background: {accent}; }}
 #aiMessage {{
     background: transparent;
     border: none;
-    border-left: 3px solid {accent};
     border-radius: 0;
-    padding: 2px 6px 2px 10px;
+    padding: 2px 2px;
 }}
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -1315,7 +1367,7 @@ QSplitter::handle:hover {{ background: {accent}; }}
     background: {surface};
 }}
 #notesWorkspaceSidebar {{
-    background: {bg};
+    background: {theme["surface_raised"]};
 }}
 #notesWorkspaceToolbar {{
     border-bottom: 1px solid {theme["border"]};
@@ -1323,7 +1375,8 @@ QSplitter::handle:hover {{ background: {accent}; }}
 #notesWorkspaceList {{
     background: transparent;
     border: none;
-    color: {theme_text_color("text", theme, background=bg)};
+    outline: none;
+    color: {theme_text_color("text", theme, background=theme["surface_raised"])};
 }}
 #notesWorkspaceList::item {{
     padding: 4px 6px;
@@ -1337,24 +1390,10 @@ QSplitter::handle:hover {{ background: {accent}; }}
     color: {theme_text_color("text", theme, background=accent_light)};
 }}
 #notesWorkspaceVault {{
-    color: {theme_text_color("text_secondary", theme, background=bg)};
+    color: {theme_text_color("text_secondary", theme, background=theme["surface_raised"])};
 }}
-#notesWorkspacePath,
 #notesWorkspaceStatus {{
     color: {theme_text_color("text_secondary", theme)};
-}}
-#notesWorkspaceTitle {{
-    color: {theme_text_color("text", theme)};
-    selection-background-color: {accent_light};
-    selection-color: {theme_text_color("text", theme, background=accent_light)};
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    font-weight: 600;
-    padding: 5px 7px;
-}}
-#notesWorkspaceTitle:focus {{
-    border-color: {accent_ink};
 }}
 #notesWorkspace > QSplitter::handle {{
     background: {theme["border"]};
@@ -1509,6 +1548,28 @@ QDialog QAbstractScrollArea {{ background: {theme["surface_solid"]}; }}
    ═══════════════════════════════════════════════════════════════════ */
 QDialog {{
     background: {theme["surface_solid"]};
+}}
+#settingsNavigation {{
+    background: {theme["surface_raised"]};
+    border: 1px solid {theme["border"]};
+    border-radius: 8px;
+    padding: 4px;
+    color: {theme_text_color("text", theme, background=theme["surface_raised"])};
+}}
+#settingsNavigation::item {{
+    padding: 4px 8px;
+    border-radius: 5px;
+    border: none;
+    outline: none;
+}}
+#settingsNavigation::item:hover {{
+    background: {theme["hover"]};
+}}
+#settingsNavigation::item:selected {{
+    background: {accent_light};
+    color: {theme_text_color("text", theme, background=accent_light)};
+    border: none;
+    outline: none;
 }}
 QDialog QLineEdit, QDialog QSpinBox, QDialog QDoubleSpinBox,
 QDialog QTextEdit, QDialog QPlainTextEdit, QDialog QComboBox {{

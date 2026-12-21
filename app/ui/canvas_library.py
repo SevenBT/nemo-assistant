@@ -7,7 +7,7 @@ from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QDateTime, QEvent, QLocale, QPoint, QRect, QSignalBlocker, QSize, Qt
+from PyQt6.QtCore import QDateTime, QEvent, QLocale, QPoint, QRect, QSignalBlocker, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QIcon
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
@@ -21,6 +21,7 @@ from qfluentwidgets import (
 from app.i18n import current_language, t
 from app.storage.canvas_store import CanvasDocument, CanvasDocumentStore
 from app.ui.canvas_preview import CanvasPreview
+from app.ui.message_boxes import ask_confirmation, show_message
 from app.ui.style import get_current_theme, menu_stylesheet, style_primary_button, theme_text_color
 
 if TYPE_CHECKING:
@@ -113,6 +114,8 @@ class _CanvasListDelegate(QStyledItemDelegate):
 class CanvasLibrary(QWidget):
     """Browse saved canvases and switch to their embedded editor pages."""
 
+    search_changed = pyqtSignal(str)
+
     def __init__(
         self,
         store: CanvasDocumentStore | None = None,
@@ -128,6 +131,7 @@ class CanvasLibrary(QWidget):
         self._records: dict[str, CanvasDocument] = {}
         self._preview_document: CanvasDocument | None = None
         self._updated_date = ""
+        self._saved_sidebar_width = 220
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -137,6 +141,7 @@ class CanvasLibrary(QWidget):
         self._splitter.setChildrenCollapsible(False)
 
         sidebar = QWidget(self._splitter)
+        sidebar.setObjectName("canvasLibrarySidebar")
         sidebar.setMinimumWidth(120)
         sidebar.setMaximumWidth(280)
         sidebar_layout = QVBoxLayout(sidebar)
@@ -164,7 +169,8 @@ class CanvasLibrary(QWidget):
         self._search.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._search.textChanged.connect(self._filter_documents)
         self._search.textChanged.connect(self._adjust_search_margin)
-        sidebar_layout.addWidget(self._search)
+        self._search.textChanged.connect(self.search_changed)
+        self._search.hide()
         self._documents = QListWidget(sidebar)
         self._documents.setObjectName("canvasDocumentList")
         self._documents.setAccessibleName(t("canvas.library.title"))
@@ -246,7 +252,10 @@ class CanvasLibrary(QWidget):
         theme = get_current_theme()
         text = theme_text_color("text", theme, background=theme["bg_solid"])
         secondary = theme_text_color("text_secondary", theme, background=theme["bg_solid"])
-        self._sidebar_title.setStyleSheet(f"color: {text}; background: transparent;")
+        sidebar = theme["surface_raised"]
+        sidebar_ink = theme_text_color("text", theme, background=sidebar)
+        self._sidebar.setStyleSheet(f"QWidget#canvasLibrarySidebar {{ background: {sidebar}; }}")
+        self._sidebar_title.setStyleSheet(f"color: {sidebar_ink}; background: transparent;")
         self._detail_title.setStyleSheet(f"color: {text}; background: transparent;")
         self._updated.setStyleSheet(f"color: {secondary}; background: transparent;")
         self._list_empty.setStyleSheet(f"color: {secondary}; background: transparent;")
@@ -355,6 +364,30 @@ class CanvasLibrary(QWidget):
             t("canvas.library.noMatches" if self._records else "canvas.library.noDocuments")
         )
         self._update_details()
+
+    def set_search_text(self, query: str) -> None:
+        if self._pages.currentWidget() is not self._splitter:
+            self.show_library()
+        if self._search.text() != query:
+            self._search.setText(query)
+
+    def toggle_sidebar(self) -> None:
+        if self._pages.currentWidget() is not self._splitter:
+            self.show_library()
+        sizes = self._splitter.sizes()
+        total = max(sum(sizes), self._splitter.width())
+        sidebar_width = sizes[0] if sizes else 0
+        if sidebar_width > 0:
+            self._saved_sidebar_width = sidebar_width
+            self._sidebar.setMinimumWidth(0)
+            self._splitter.setChildrenCollapsible(True)
+            self._splitter.setSizes([0, total])
+            return
+
+        self._sidebar.setMinimumWidth(120)
+        self._splitter.setChildrenCollapsible(False)
+        width = min(max(self._saved_sidebar_width, 120), max(120, total - 166))
+        self._splitter.setSizes([width, max(0, total - width)])
 
     def _update_details(self) -> None:
         self._preview_document = self._records.get(self._selected_id())
@@ -498,7 +531,12 @@ class CanvasLibrary(QWidget):
             try:
                 renamed = self._store.rename(document_id, title)
             except (TypeError, ValueError) as exc:
-                QMessageBox.warning(self, t("canvas.error.renameTitle"), t("canvas.error.renameInvalid"))
+                show_message(
+                    self,
+                    t("canvas.error.renameTitle"),
+                    t("canvas.error.renameInvalid"),
+                    icon=QMessageBox.Icon.Warning,
+                )
                 return
             if editor is not None:
                 if editor._document is not None:
@@ -511,14 +549,14 @@ class CanvasLibrary(QWidget):
         document = self._store.get(document_id) if document_id else None
         if document is None:
             return
-        answer = QMessageBox.question(
+        confirmed = ask_confirmation(
             self,
             t("canvas.dialog.deleteTitle"),
-            t("canvas.dialog.deleteConfirmation", title=document.title),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            t("common.purge_confirm", title=document.title),
+            confirm_text=t("common.purge"),
+            destructive=True,
         )
-        if answer != QMessageBox.StandardButton.Yes:
+        if not confirmed:
             return
         editor = self._editors.get(document_id)
         if editor is not None and not editor.close():

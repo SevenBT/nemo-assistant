@@ -6,6 +6,7 @@ from qfluentwidgets import ComboBox, FluentIcon, SegmentedWidget, SettingCard
 from app.config.config import cfg
 from app.i18n import t
 from app.ui.settings_pages.base_auto_page import AutoSettingPage, CardSpec
+from app.ui.message_boxes import show_message
 from app.ui.style import is_dark_theme, themes_by_mode
 
 
@@ -127,7 +128,4 @@ class AppearancePage(AutoSettingPage):
         cfg.language.valueChanged.connect(self._on_language_changed)
 
     def _on_language_changed(self, _value):
-        from PyQt6.QtWidgets import QMessageBox
-        QMessageBox.information(
-            self, t("restart.title"), t("restart.language")
-        )
+        show_message(self, t("restart.title"), t("restart.language"))

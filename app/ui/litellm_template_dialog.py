@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
 
 from app.config.config import MODEL_TEMPLATES, cfg
 from app.i18n import t
+from app.ui.message_boxes import show_message
 from app.ui.style import ThemedDialog
 
 
@@ -91,7 +92,12 @@ class LiteLLMTemplateDialog(ThemedDialog):
         selected_items = self._model_list.selectedItems()
 
         if not selected_items:
-            QMessageBox.warning(self, t("litellm.template.no_selection_title"), t("litellm.template.no_selection_body"))
+            show_message(
+                self,
+                t("litellm.template.no_selection_title"),
+                t("litellm.template.no_selection_body"),
+                icon=QMessageBox.Icon.Warning,
+            )
             return
 
         provider = self._provider_combo.currentData()
@@ -117,13 +123,14 @@ class LiteLLMTemplateDialog(ThemedDialog):
         cfg.set(cfg.litellmModels, models)
 
         if errors:
-            QMessageBox.warning(
+            show_message(
                 self,
                 t("litellm.template.partial_fail_title"),
                 t("litellm.template.partial_fail_body", count=added_count) + "\n".join(errors),
+                icon=QMessageBox.Icon.Warning,
             )
         else:
-            QMessageBox.information(
+            show_message(
                 self, t("litellm.template.success_title"), t("litellm.template.success_body", count=added_count)
             )
 

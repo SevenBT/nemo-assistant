@@ -22,7 +22,6 @@ from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
     QLabel,
-    QMessageBox,
     QSizePolicy,
     QSplitter,
     QVBoxLayout,
@@ -52,10 +51,17 @@ from app.ui.resize_filter import ResizeFilter
 from app.ui.screenshot_controller import ScreenshotController
 from app.ui.selection_controller import SelectionController
 from app.desktop.selection_monitor import SelectionMonitor
+from app.desktop.selection_scope import SelectionScope
 from app.ui.session_panel import SessionPanel
 from app.ui.settings_window import SettingsWindow
 from app.ui.sticky_note_controller import StickyNoteController
-from app.ui.style import DEFAULT_THEME, THEMES, apply_theme
+from app.ui.style import (
+    DEFAULT_THEME,
+    THEMES,
+    apply_theme,
+    set_window_corner_preference,
+)
+from app.ui.message_boxes import ask_confirmation
 from app.ui.title_bar import TitleBar
 from app.ui.toast import show_toast
 from app.ui.tray_manager import TrayManager
@@ -168,12 +174,15 @@ class MainWindow(FluentWindow):
             vision_callback=self._chat_session_controller.start_vision_session,
         )
         # 划词即行动：取词 → 弹动作条 → 分发到气泡/主窗/笔记库
+        self._selection_scope = SelectionScope.from_config(cfg.get(cfg.selectionScope))
+        cfg.selectionScope.valueChanged.connect(self._on_selection_scope_changed)
         self._selection_controller = SelectionController(
             self,
             note_mgr=self._notes,
             compose_callback=self._chat_session_controller.compose_in_reading,
             notify=self._notify_signal.emit,
             on_note_saved=self._note_created_signal.emit,
+            allows_source=self._allows_selection_source,
         )
         self._scheduler.set_tool_manager(self._registry)
         self._scheduler.set_result_callback(self._on_scheduler_result)
@@ -281,6 +290,7 @@ class MainWindow(FluentWindow):
             check_timer.deleteLater()
             if workspace is not None:
                 workspace.editor_startup_finished.disconnect(on_editor_finished)
+                workspace.finish_editor_preload()
             if not (editor_finished and ocr_finished):
                 logger.info("Showing main window at startup timeout (editor=%s, OCR=%s)",
                             editor_finished, self._ocr_engine_service.state.value)
@@ -344,12 +354,13 @@ class MainWindow(FluentWindow):
 
     def _show_confirm_dialog(self, title: str, message: str) -> bool:
         """在主线程中显示确认对话框。"""
-        reply = QMessageBox.question(
-            self, title, message,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+        return ask_confirmation(
+            self,
+            title,
+            message,
+            confirm_text=t("common.allow"),
+            destructive=True,
         )
-        return reply == QMessageBox.StandardButton.Yes
 
     def _build_window(self):
         sg = QApplication.primaryScreen().availableGeometry()
@@ -440,10 +451,7 @@ class MainWindow(FluentWindow):
         self.widgetLayout.setContentsMargins(0, self._title_bar.height(), 0, 0)
         # 移除 FluentStyleSheet 添加的 stackedWidget 边框/背景
         self.stackedWidget.setStyleSheet("border: none; background: transparent;")
-        # 把默认的"从下往上滑入"动画换成淡入淡出：滑入动画归位时会 relayout
-        # 导致页面"一跳"，纯透明度渐变无位移则无跳动。须在 addSubInterface 前安装。
-        from app.ui.fade_stacked_widget import install_fade_transition
-        install_fade_transition(self)
+        self.stackedWidget.setAnimationEnabled(False)
 
         # ── page 0: chat view ─────────────────────────────────────────
         chat_page = QWidget()
@@ -525,6 +533,7 @@ class MainWindow(FluentWindow):
         # 连接标题栏搜索框到各面板的过滤器
         self._title_bar.session_search_changed.connect(self._session_panel.apply_search)
         self._title_bar.notes_search_changed.connect(self._on_notes_search)
+        self._title_bar.canvas_search_changed.connect(self._on_canvas_search)
         self.setMinimumSize(320, 420)
         self.setMouseTracking(True)
 
@@ -540,6 +549,7 @@ class MainWindow(FluentWindow):
     def _setup_hotkeys(self):
         self._hotkey_mgr = HotkeyManager(self)
         self._hotkey_mgr.action_triggered.connect(self._on_hotkey_action)
+        self._hotkey_mgr.selection_action_triggered.connect(self._on_selection_hotkey)
         self._screenshot_controller.capture_state_changed.connect(self._on_capture_state_changed)
         self._tray.pause_hotkeys_requested.connect(self._toggle_hotkeys_paused)
         self._tray.shortcuts_requested.connect(self._show_shortcuts)
@@ -548,7 +558,7 @@ class MainWindow(FluentWindow):
         self._hotkey_mgr.start()
 
         # 划词浮标：鼠标拖选后在光标附近弹出动作条（可在设置中开关）
-        self._selection_monitor = SelectionMonitor(self)
+        self._selection_monitor = SelectionMonitor(self, allows_source=self._allows_selection_source)
         self._selection_monitor.selection_gesture.connect(
             self._on_selection_gesture
         )
@@ -557,22 +567,30 @@ class MainWindow(FluentWindow):
     def _on_capture_state_changed(self, active: bool):
         if active:
             self._hotkey_mgr.suspend("screenshot")
-            self._selection_controller._popup.hide()
+            self._selection_controller.clear_popup()
         else:
             self._hotkey_mgr.resume("screenshot")
 
-    def _on_selection_gesture(self, x: int, y: int, text: str):
-        if not self._screenshot_controller.active:
-            self._selection_controller.trigger_at(x, y, text)
+    def _on_selection_scope_changed(self, value):
+        self._selection_scope = SelectionScope.from_config(value)
+        self._selection_controller.clear_popup()
+
+    def _allows_selection_source(self, source: int) -> bool:
+        return (not self._screenshot_controller.active
+                and not self._screenshot_controller.is_pin_window(source)
+                and self._selection_scope.allows(source))
+
+    def _on_selection_gesture(self, x: int, y: int, text: str, source: int):
+        self._selection_controller.trigger_at(x, y, text, source=source)
+
+    def _on_selection_hotkey(self, action: str, source: int):
+        if action == "selection":
+            self._selection_controller.trigger_at_cursor(source=source)
+        else:
+            self._selection_controller.trigger_shortcut(action.split(":", 1)[1], source=source)
 
     def _on_hotkey_action(self, action: str):
         if self._screenshot_controller.active:
-            return
-        if action == "selection":
-            self._selection_controller.trigger_at_cursor()
-            return
-        if action.startswith("selection:"):
-            self._selection_controller.trigger_shortcut(action.split(":", 1)[1])
             return
         handlers = {
             "screenshot": self._start_screenshot,
@@ -603,7 +621,7 @@ class MainWindow(FluentWindow):
         cfg.save()
         self._selection_monitor.set_enabled(enabled)
         if not enabled:
-            self._selection_controller._popup.hide()
+            self._selection_controller.clear_popup()
 
     def _open_notes(self):
         self._show_window()
@@ -670,6 +688,14 @@ class MainWindow(FluentWindow):
     def _toggle_notes_list(self):
         if self._notes_workspace is not None:
             self._notes_workspace.toggle_list()
+
+    def _on_canvas_search(self, keyword: str) -> None:
+        if self._canvas_library is not None:
+            self._canvas_library.set_search_text(keyword)
+
+    def _toggle_canvas_list(self) -> None:
+        if self._canvas_library is not None:
+            self._canvas_library.toggle_sidebar()
 
     def _refresh_notes_workspace(self):
         if self._notes_workspace is not None and self._notes_workspace.isVisible():
@@ -885,6 +911,8 @@ class MainWindow(FluentWindow):
             self._canvas_library = CanvasLibrary(
                 store=getattr(self, "_canvas_store", None), llm_gateway=self._llm_gateway, parent=page,
             )
+            self._canvas_library.search_changed.connect(self._title_bar.set_canvas_search_text)
+            self._canvas_library.set_search_text(self._title_bar.canvas_search_text())
             page.layout().addWidget(self._canvas_library)
         self.switchTo(page)
         self._title_bar.set_active_view(index)
@@ -900,6 +928,7 @@ class MainWindow(FluentWindow):
 
     def showEvent(self, e):
         super().showEvent(e)
+        self._sync_window_corner_preference()
         if not getattr(self, '_splitter_restored', False):
             self._splitter_restored = True
             session_width = cfg.get(cfg.sessionPanelWidth)
@@ -925,6 +954,9 @@ class MainWindow(FluentWindow):
         """自定义最大化状态。不用 Qt 原生 isMaximized()——无边框 +
         setResizeEnabled(False) 下原生 showMaximized/showNormal 不可靠。"""
         return getattr(self, '_is_maximized', False)
+
+    def _sync_window_corner_preference(self) -> None:
+        set_window_corner_preference(self, rounded=not self.is_maximized)
 
     def _minimize(self):
         """最小化窗口：根据配置选择隐藏到托盘或任务栏。"""
@@ -965,6 +997,7 @@ class MainWindow(FluentWindow):
             self._is_maximized = True
             self.setGeometry(sg)
             self._title_bar.update_max_btn(True)
+        self._sync_window_corner_preference()
 
     # ──────────────────────────────────────────── 截图
     def _start_screenshot(self):

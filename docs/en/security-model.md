@@ -35,15 +35,9 @@ The following tool classes need extra care:
 - Scheduled tasks and reminders.
 - Note and memory mutation.
 
-High-risk tools should stay disabled by default in example configs. Users can enable them as needed in **Settings → Tools**.
+Users can enable tools as needed in **Settings → Tools**.
 
 ## Current Defaults
-
-`config/app_config.example.json` disables the highest-risk tool states by default:
-
-- `exec`
-- `run_python`
-- `save_file`
 
 Search providers that require API keys store those keys in keyring; if a configured key is missing, web search falls back to DuckDuckGo. When Keenable is selected, search queries are sent to Keenable and are logged under its default data policy, with or without a key; only an Enterprise zero-data-retention agreement differs (https://docs.keenable.ai/data-privacy).
 
@@ -60,10 +54,4 @@ When adding or changing tools:
 
 ## Release Checklist
 
-Before shipping a binary release:
-
-- Run the test suite.
-- Run `python scripts/check_repo.py`.
-- Run a PyInstaller build from a clean `dist/` directory.
-- Review bundled dependency licenses.
-- Check that packaged builds do not contain local `config/`, `data/`, logs, caches, or API keys.
+Follow the [release checklist](release-checklist.md) before shipping a binary.

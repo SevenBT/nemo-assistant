@@ -147,7 +147,7 @@ class AppConfig(QConfig):
         "Appearance", "Language", "en", OptionsValidator(["en", "zh"])
     )
     theme = OptionsConfigItem(
-        "Appearance", "Theme", "almond", OptionsValidator(THEME_OPTIONS)
+        "Appearance", "Theme", "pure_white", OptionsValidator(THEME_OPTIONS)
     )
     contentFontSize = RangeConfigItem(
         "Appearance", "ContentFontSize", 15, RangeValidator(12, 24)
@@ -239,6 +239,7 @@ class AppConfig(QConfig):
     selectionFloatEnabled = ConfigItem(
         "Selection", "FloatEnabled", True, BoolValidator()
     )
+    selectionScope = ConfigItem("Selection", "Scope", {"mode": "all", "applications": []})
     # Ordered built-in/custom buttons, visibility and toolbar placement.
     selectionActions = ConfigItem("Selection", "Actions", {})
     # 旧版显隐开关仅用于首次迁移；新版逐按钮状态由 selectionActions 保存。
@@ -282,6 +283,7 @@ class AppConfig(QConfig):
     settingsPage = ConfigItem("Layout", "SettingsPage", 0)
     canvasEditorGeometry = ConfigItem("Layout", "CanvasEditorGeometry", "")
     notesWorkspaceSplitter = ConfigItem("Layout", "NotesWorkspaceSplitter", [260, 800, 340])
+    notesWorkspaceState = ConfigItem("Notes", "WorkspaceState", {})
 
     def save(self):
         """原子写入：先写临时文件再 os.replace，防止写入中断导致配置损坏。"""

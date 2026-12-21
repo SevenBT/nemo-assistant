@@ -25,6 +25,7 @@ class CanvasEditorSurface(QWidget):
 
     def __init__(self, view: QWidget, parent: QWidget | None = None, *, responsive: bool = False):
         super().__init__(parent)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         self._sidebar_width = 320
         self._initial_sidebar_size = True
         self._responsive = responsive

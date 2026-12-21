@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import logging
 import re
 from functools import partial
@@ -12,8 +13,9 @@ from pathlib import Path, PurePosixPath
 from threading import Lock, Thread
 from urllib.parse import quote, unquote, urlsplit
 
-from PyQt6.QtCore import QObject, Qt, QUrl, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices
+from PyQt6.QtCore import QMetaObject, QObject, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices, QPainter, QPalette
+from PyQt6.QtQuickWidgets import QQuickWidget
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineCore import (
     QWebEnginePage,
@@ -23,7 +25,7 @@ from PyQt6.QtWebEngineCore import (
     QWebEngineUrlRequestInterceptor,
 )
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QStackedLayout, QVBoxLayout, QWidget
 from qfluentwidgets import Theme
 
 from app.config.runtime_paths import BUNDLE_DIR
@@ -263,14 +265,16 @@ class _NotePage(QWebEnginePage):
 
 class _NoteBridge(QObject):
     editor_initialized = pyqtSignal()
-    documentLoaded = pyqtSignal(str, str, int, str)
+    editor_document_rendered = pyqtSignal(int)
+    documentLoaded = pyqtSignal(str, str, int, str, int)
+    assetBaseChanged = pyqtSignal(str)
     paletteChanged = pyqtSignal("QVariantMap")
     saveFailed = pyqtSignal(str)
     documentSaved = pyqtSignal(int)
     applyContent = pyqtSignal(str, int)
     imageSaved = pyqtSignal(str)
     imageSaveFailed = pyqtSignal(str)
-    contentReceived = pyqtSignal(str, int)
+    contentReceived = pyqtSignal(str, int, int)
     wikiLinkReceived = pyqtSignal(str)
     externalUrlReceived = pyqtSignal(str)
 
@@ -279,6 +283,7 @@ class _NoteBridge(QObject):
         self._content = ""
         self._title = ""
         self._revision = 0
+        self._document_generation = 0
         self._asset_base = ""
         self._editor_ready = False
         self._palette: dict[str, str] = {}
@@ -289,13 +294,23 @@ class _NoteBridge(QObject):
         if self._editor_ready:
             self.paletteChanged.emit(palette)
 
-    def set_document(self, content: str, title: str, revision: int, asset_base: str = "") -> None:
+    def set_document(
+        self,
+        content: str,
+        title: str,
+        revision: int,
+        asset_base: str = "",
+        document_generation: int = 0,
+    ) -> None:
         self._content = content
         self._title = title
         self._revision = revision
         self._asset_base = asset_base
+        self._document_generation = document_generation
         if self._editor_ready:
-            self.documentLoaded.emit(self._content, self._title, self._revision, self._asset_base)
+            self.documentLoaded.emit(
+                self._content, self._title, self._revision, self._asset_base, self._document_generation,
+            )
 
     def reset_editor(self) -> None:
         self._editor_ready = False
@@ -304,23 +319,47 @@ class _NoteBridge(QObject):
     def editorReady(self) -> None:
         self._editor_ready = True
         self.paletteChanged.emit(self._palette)
-        self.documentLoaded.emit(self._content, self._title, self._revision, self._asset_base)
+        self.documentLoaded.emit(
+            self._content, self._title, self._revision, self._asset_base, self._document_generation,
+        )
 
     @pyqtSlot()
     def editorInitialized(self) -> None:
         if self._editor_ready:
             self.editor_initialized.emit()
 
+    @pyqtSlot(int)
+    def editorDocumentRendered(self, document_generation: int) -> None:
+        if isinstance(document_generation, bool) or not isinstance(document_generation, int):
+            return
+        if document_generation == self._document_generation:
+            self.editor_document_rendered.emit(document_generation)
+
     @pyqtSlot(str)
     @pyqtSlot(str, int)
-    def contentChanged(self, content: str, revision: int | None = None) -> None:
+    @pyqtSlot(str, int, int)
+    def contentChanged(
+        self,
+        content: str,
+        revision: int | None = None,
+        document_generation: int | None = None,
+    ) -> None:
+        if document_generation is not None and document_generation != self._document_generation:
+            return
         if revision is None:
             revision = self._revision
         if revision < self._revision:
             return
         self._content = content
         self._revision = revision
-        self.contentReceived.emit(content, revision)
+        self.contentReceived.emit(content, revision, self._document_generation)
+
+    def set_asset_base(self, asset_base: str) -> None:
+        if asset_base == self._asset_base:
+            return
+        self._asset_base = asset_base
+        if self._editor_ready:
+            self.assetBaseChanged.emit(asset_base)
 
     @pyqtSlot(str)
     def openWikiLink(self, target: str) -> None:
@@ -345,7 +384,16 @@ class _NoteBridge(QObject):
         self.documentSaved.emit(revision)
 
     @pyqtSlot(str, str)
-    def savePastedImage(self, base64_data: str, filename: str) -> None:
+    @pyqtSlot(str, str, int)
+    def savePastedImage(
+        self,
+        base64_data: str,
+        filename: str,
+        document_generation: int | None = None,
+    ) -> None:
+        if document_generation is not None and document_generation != self._document_generation:
+            self.imageSaveFailed.emit("The note changed before the image was saved.")
+            return
         if self._image_saver is None:
             message = "Image saving is unavailable without an active Markdown file"
             self.imageSaveFailed.emit(message)
@@ -368,10 +416,17 @@ def _stop_server(server: ThreadingHTTPServer, thread: Thread) -> None:
     thread.join(timeout=2)
 
 
+class _EditorCover(QWidget):
+    def paintEvent(self, event) -> None:
+        # autoFillBackground would let Qt skip drawing the view underneath.
+        painter = QPainter(self)
+        painter.fillRect(event.rect(), self.palette().window())
+
+
 class NoteEditorHost(QWidget):
     """QWebEngine-based Markdown editor host with a loopback-only resource boundary."""
 
-    contentChanged = pyqtSignal(str, int)
+    contentChanged = pyqtSignal(str, int, int)
     documentSaved = pyqtSignal(int)
     wikiLinkRequested = pyqtSignal(str)
     externalLinkRequested = pyqtSignal(str)
@@ -379,6 +434,7 @@ class NoteEditorHost(QWidget):
     imageSaveFailed = pyqtSignal(str)
     saveFailed = pyqtSignal(str)
     startup_finished = pyqtSignal(bool)
+    document_rendered = pyqtSignal(int)
 
     def __init__(
         self,
@@ -394,6 +450,7 @@ class NoteEditorHost(QWidget):
         self._content = ""
         self._title = ""
         self._revision = 0
+        self._document_generation = 0
         self._vault_root = _VaultRoot()
         initial_vault_root = _resolve_vault_root(vault_root)
         self._vault_root.set(initial_vault_root)
@@ -408,10 +465,30 @@ class NoteEditorHost(QWidget):
         self._view: QWebEngineView | None = None
         self._editor_url: QUrl | None = None
         self._load_started = False
+        self._load_failed = False
         self._startup_finished = False
         self._retry_on_show = False
+        self._pre_render_window: QWidget | None = None
+        self._pre_render_timer = QTimer(self)
+        self._pre_render_timer.setInterval(33)
+        self._pre_render_timer.timeout.connect(self._render_preview_frame)
+        self._pre_render_attempts = 0
+        self._pre_render_frames = 0
+        self._pre_rendered = False
+        self._presented_once = False
+        self._presentation_request = 0
+        self._presentation_generation: int | None = None
+        self._presentation_settling = False
+        self._frame_connection: QMetaObject.Connection | None = None
+        self._presentation_timer = QTimer(self)
+        self._presentation_timer.setSingleShot(True)
+        self._presentation_timer.timeout.connect(
+            lambda: self._finish_presentation(self._presentation_request)
+        )
+        self.setAutoFillBackground(True)
 
-        layout = QVBoxLayout(self)
+        layout = QStackedLayout(self)
+        layout.setStackingMode(QStackedLayout.StackingMode.StackAll)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         index_path = self._resource_root / "index.html"
@@ -442,6 +519,7 @@ class NoteEditorHost(QWidget):
         self._bridge.imageSaveFailed.connect(self.imageSaveFailed)
         self._bridge.saveFailed.connect(self.saveFailed)
         self._bridge.editor_initialized.connect(self._on_editor_initialized)
+        self._bridge.editor_document_rendered.connect(self._on_document_rendered)
         self._channel = QWebChannel(self._page)
         self._channel.registerObject("noteBridge", self._bridge)
         self._page.setWebChannel(self._channel)
@@ -451,6 +529,11 @@ class NoteEditorHost(QWidget):
         self._view.loadFinished.connect(self._on_load_finished)
         self._page.renderProcessTerminated.connect(self._on_load_failed)
         layout.addWidget(self._view)
+
+        # Keep the view visible so WebEngine can produce a frame beneath the cover.
+        self._cover = _EditorCover(self)
+        layout.addWidget(self._cover)
+        layout.setCurrentWidget(self._cover)
         self._apply_palette()
         QApplication.instance().paletteChanged.connect(self._apply_palette)
 
@@ -460,11 +543,55 @@ class NoteEditorHost(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self.finish_pre_render()
+        self._native_paint_surface()
         if self._retry_on_show:
             self._retry_on_show = False
             self._load_started = False
             self._bridge.reset_editor()
         self.start_loading()
+
+    def hideEvent(self, event) -> None:
+        self._cancel_presentation()
+        super().hideEvent(event)
+
+    def pre_render(self) -> None:
+        """Warm the actual WebEngine view without displaying the main window."""
+        if (
+            QApplication.platformName() != "windows" or self.isVisible()
+            or self._load_started or self._view is None
+        ):
+            self.start_loading()
+            return
+        preview = QWidget(self, Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+        preview.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        preview.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        preview.resize(self.window().size())
+        layout = QVBoxLayout(preview)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.layout().removeWidget(self._view)
+        layout.addWidget(self._view)
+        self._pre_render_window = preview
+        preview.show()
+        self._view.show()
+        self.start_loading()
+        self._page.setVisible(True)
+
+    def finish_pre_render(self) -> None:
+        """Return the live view to its editor, including when startup hits its deadline."""
+        preview = self._pre_render_window
+        if preview is None:
+            return
+        self._pre_render_window = None
+        self._pre_render_timer.stop()
+        preview.hide()
+        layout = self.layout()
+        layout.insertWidget(0, self._view)
+        layout.setCurrentWidget(self._cover)
+        self._view.show()
+        self._cover.raise_()
+        self._page.setVisible(self._view.isVisible())
+        preview.deleteLater()
 
     def start_loading(self) -> None:
         """Start the editor page even when the workspace is hidden."""
@@ -474,20 +601,109 @@ class NoteEditorHost(QWidget):
         if self._view is None or self._editor_url is None:
             self._finish_startup(False)
             return
+        self._load_failed = False
+        self._cover.show()
         self._view.load(self._editor_url)
 
     def _on_editor_initialized(self) -> None:
-        self._finish_startup(True)
+        if self._pre_render_window is None:
+            self._finish_startup(True)
+
+    def _render_preview_frame(self) -> None:
+        self._pre_render_attempts += 1
+        surface = self._native_paint_surface()
+        if surface is not None and not surface.grabFramebuffer().isNull():
+            self._pre_render_frames += 1
+        if self._pre_render_frames >= 2 or self._pre_render_attempts >= 3:
+            self._pre_rendered = self._pre_render_frames >= 2
+            self.finish_pre_render()
+            self._finish_startup(True)
+
+    def _on_document_rendered(self, document_generation: int) -> None:
+        if self._pre_render_window is not None:
+            if not self._pre_render_timer.isActive():
+                self._pre_render_timer.start()
+            return
+        if not self.isVisible() or self._load_failed or document_generation != self._document_generation:
+            return
+        if self._cover.isHidden():
+            self.document_rendered.emit(document_generation)
+            return
+        if self._presentation_generation == document_generation:
+            return
+
+        self._cancel_presentation()
+        self._presentation_generation = document_generation
+        request = self._presentation_request
+        surface = self._native_paint_surface()
+        quick_window = surface.quickWindow() if surface is not None else None
+        if quick_window is None:
+            self._view.update()
+            self._presentation_timer.start(0)
+            return
+
+        # A browser rAF acknowledgement can arrive before its texture reaches Qt.
+        self._frame_connection = quick_window.afterFrameEnd.connect(
+            lambda: self._finish_presentation(request), Qt.ConnectionType.QueuedConnection,
+        )
+        # Keep the editor usable if the graphics backend stops reporting frames.
+        self._presentation_timer.start(250)
+        quick_window.update()
+
+    def _native_paint_surface(self) -> QQuickWidget | None:
+        if self._view is None:
+            return None
+        surface = self._view.findChild(QQuickWidget)
+        if surface is not None:
+            surface.setClearColor(self._page.backgroundColor())
+        return surface
+
+    def _cancel_presentation(self) -> None:
+        self._presentation_request += 1
+        self._presentation_generation = None
+        self._presentation_settling = False
+        self._presentation_timer.stop()
+        if self._frame_connection is not None:
+            QObject.disconnect(self._frame_connection)
+            self._frame_connection = None
+
+    def _finish_presentation(self, request: int) -> None:
+        if request != self._presentation_request or self._presentation_generation is None:
+            return
+        if (
+            QApplication.platformName() == "windows" and not self._presented_once
+            and not self._pre_rendered and not self._presentation_settling
+        ):
+            # A cold Windows surface can still present an empty texture after frame end.
+            self._presentation_settling = True
+            self._presentation_request += 1
+            if self._frame_connection is not None:
+                QObject.disconnect(self._frame_connection)
+                self._frame_connection = None
+            self._presentation_timer.start(220)
+            return
+        document_generation = self._presentation_generation
+        self._cancel_presentation()
+        if not self.isVisible() or document_generation != self._document_generation:
+            return
+        self._presented_once = True
+        self._cover.hide()
+        self.document_rendered.emit(document_generation)
 
     def _on_load_finished(self, ok: bool) -> None:
         if not ok:
             self._on_load_failed()
 
     def _on_load_failed(self, *_args) -> None:
-        if self._view is None or self._startup_finished or not self._load_started:
+        if self._view is None or not self._load_started:
             return
-        self._retry_on_show = not self.isVisible()
-        self._finish_startup(False)
+        self._cancel_presentation()
+        self.finish_pre_render()
+        self._load_failed = True
+        self._cover.hide()
+        if not self._startup_finished:
+            self._retry_on_show = not self.isVisible()
+            self._finish_startup(False)
 
     def _finish_startup(self, ok: bool) -> None:
         if not self._startup_finished:
@@ -499,7 +715,12 @@ class NoteEditorHost(QWidget):
         if self._page is None or self._bridge is None:
             return
         theme = get_current_theme()
-        self._page.setBackgroundColor(QColor(theme["surface_solid"]))
+        surface = QColor(theme["surface_solid"])
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window, surface)
+        self.setPalette(palette)
+        self._page.setBackgroundColor(surface)
+        self._native_paint_surface()
         self._bridge.set_palette({
             "scheme": "dark" if theme["mode"] == Theme.DARK else "light",
             "surface": theme["surface_solid"],
@@ -566,6 +787,8 @@ class NoteEditorHost(QWidget):
         self._content = content
         self._title = title
         self._revision = revision
+        self._document_generation += 1
+        self._cancel_presentation()
         self._vault_root.set(resolved_root)
         self._markdown_path = resolved_markdown_path
         asset_base_url = ""
@@ -574,7 +797,11 @@ class NoteEditorHost(QWidget):
             encoded_directory = "" if directory == "." else quote(directory, safe="/") + "/"
             asset_base_url = f"http://127.0.0.1:{self._server.server_port}/vault/{encoded_directory}"
         if self._bridge is not None:
-            self._bridge.set_document(content, title, revision, asset_base_url)
+            if not self._load_failed:
+                self._cover.show()
+            self._bridge.set_document(
+                content, title, revision, asset_base_url, self._document_generation,
+            )
 
     def set_markdown_path(self, vault_root: Path | str, markdown_path: Path | str) -> None:
         resolved_root = _resolve_vault_root(vault_root)
@@ -583,6 +810,17 @@ class NoteEditorHost(QWidget):
             raise ValueError("A vault root and Markdown file path are required")
         self._vault_root.set(resolved_root)
         self._markdown_path = resolved_markdown_path
+        asset_base_url = ""
+        if self._server is not None:
+            directory = resolved_markdown_path.parent.relative_to(resolved_root).as_posix()
+            encoded_directory = "" if directory == "." else quote(directory, safe="/") + "/"
+            asset_base_url = f"http://127.0.0.1:{self._server.server_port}/vault/{encoded_directory}"
+        if self._bridge is not None:
+            self._bridge.set_asset_base(asset_base_url)
+
+    @property
+    def document_generation(self) -> int:
+        return self._document_generation
 
     def apply_content(self, content: str, new_revision: int) -> None:
         if not isinstance(content, str):
@@ -613,11 +851,24 @@ class NoteEditorHost(QWidget):
 
         def received(snapshot) -> None:
             if isinstance(snapshot, str):
-                self._on_content_changed(snapshot, self._revision)
+                self._on_content_changed(snapshot, self._revision, self._document_generation)
+                snapshot = {
+                    "content": snapshot,
+                    "revision": self._revision,
+                    "generation": self._document_generation,
+                }
             elif isinstance(snapshot, dict) and isinstance(snapshot.get("content"), str):
                 revision = snapshot.get("revision", self._revision)
+                generation = snapshot.get("generation", self._document_generation)
+                if generation != self._document_generation:
+                    callback(None)
+                    return
                 if isinstance(revision, int) and not isinstance(revision, bool):
-                    self._on_content_changed(snapshot["content"], revision)
+                    self._on_content_changed(snapshot["content"], revision, generation)
+                snapshot = {**snapshot, "generation": generation}
+            else:
+                callback(None)
+                return
             callback(snapshot)
 
         self._page.runJavaScript(
@@ -638,12 +889,29 @@ class NoteEditorHost(QWidget):
             document.querySelector('.cm-content, [contenteditable="true"], textarea')?.focus();
         })()""")
 
-    def _on_content_changed(self, content: str, revision: int) -> None:
+    def scroll_to_heading(self, title: str, occurrence: int = 0) -> None:
+        if self._page is None:
+            return
+        self._page.runJavaScript(
+            "window.nemoNotes && typeof window.nemoNotes.scrollToHeading === 'function' "
+            f"&& window.nemoNotes.scrollToHeading({json.dumps(title)}, {int(occurrence)})"
+        )
+
+    def _on_content_changed(
+        self,
+        content: str,
+        revision: int,
+        document_generation: int | None = None,
+    ) -> None:
+        if document_generation is None:
+            document_generation = self._document_generation
+        if document_generation != self._document_generation:
+            return
         if revision < self._revision:
             return
         self._content = content
         self._revision = revision
-        self.contentChanged.emit(content, revision)
+        self.contentChanged.emit(content, revision, document_generation)
 
     def _on_document_saved(self, revision: int) -> None:
         self.documentSaved.emit(revision)
@@ -675,6 +943,8 @@ class NoteEditorHost(QWidget):
         super().closeEvent(event)
 
     def _shutdown(self) -> None:
+        self._cancel_presentation()
+        self.finish_pre_render()
         view, page, profile = self._view, self._page, self._profile
         interceptor = self._interceptor
         server, server_thread = self._server, self._server_thread

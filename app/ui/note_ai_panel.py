@@ -385,6 +385,9 @@ class NoteAIPanel(QWidget):
     def clear_prompt(self) -> None:
         self._prompt.clear()
 
+    def set_prompt(self, text: str) -> None:
+        self._prompt.setPlainText(text)
+
     def current_prompt(self) -> str:
         return self._prompt.toPlainText()
 

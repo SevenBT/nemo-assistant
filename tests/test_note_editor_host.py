@@ -145,11 +145,24 @@ def test_bridge_emits_current_document_after_editor_ready():
     assert loaded == []
 
     bridge.editorReady()
-    assert loaded == [("# Draft", "Draft", 7, "")]
+    assert loaded == [("# Draft", "Draft", 7, "", 0)]
     bridge.set_document("# Updated", "Updated", 8)
-    assert loaded[-1] == ("# Updated", "Updated", 8, "")
+    assert loaded[-1] == ("# Updated", "Updated", 8, "", 0)
     bridge.contentChanged("# User edit", 8)
-    assert changed == [("# User edit", 8)]
+    assert changed == [("# User edit", 8, 0)]
+    stale_bridge = _NoteBridge()
+    stale_bridge.set_document("# New document", "New document", 0, document_generation=1)
+    stale_changes = []
+    stale_bridge.contentReceived.connect(lambda *values: stale_changes.append(values))
+    stale_bridge.contentChanged("# Stale edit", 9, 0)
+    assert stale_changes == []
+    saved_images = []
+    image_failures = []
+    stale_bridge._image_saver = lambda data, filename: saved_images.append((data, filename))
+    stale_bridge.imageSaveFailed.connect(image_failures.append)
+    stale_bridge.savePastedImage("aW1hZ2U=", "stale.png", 0)
+    assert saved_images == []
+    assert image_failures
     applied = []
     bridge.applyContent.connect(lambda *values: applied.append(values))
     bridge.apply_content("# Agent edit", 9)
@@ -175,6 +188,7 @@ def test_bridge_ignores_unsupported_external_schemes():
 def test_hidden_note_editor_finishes_startup_after_codemirror_is_ready(qtbot):
     host = NoteEditorHost()
     qtbot.addWidget(host)
+    host.resize(640, 480)
     host.set_document("# Draft", "Draft", 7)
     loads = []
     host._view.loadStarted.connect(lambda: loads.append(True))
@@ -190,9 +204,21 @@ def test_hidden_note_editor_finishes_startup_after_codemirror_is_ready(qtbot):
             "document.querySelector('.cm-editor') && window.nemoNotes.requestSnapshot()",
             snapshot,
         )
-    assert snapshot.args == [{"content": "# Draft", "revision": 7}]
+    assert snapshot.args == [{
+        "content": "# Draft", "revision": 7, "generation": host.document_generation,
+    }]
+    heading_result = []
+    host._page.runJavaScript("window.nemoNotes.scrollToHeading('Draft', 0)", heading_result.append)
+    qtbot.waitUntil(lambda: bool(heading_result), timeout=3_000)
+    assert heading_result == [True]
 
-    host.show()
+    with qtbot.waitSignal(host.document_rendered, timeout=5_000) as rendered:
+        host.show()
+        assert host._view.isVisible()
+        assert host.childAt(host.rect().center()) is host._cover
+        assert host._cover.palette().window().color() == host._page.backgroundColor()
+    assert rendered.args == [host.document_generation]
+    assert host._cover.isHidden()
     assert loads == [True]
     host.close()
 
@@ -356,7 +382,9 @@ new window.QWebChannel(window.qt.webChannelTransport, channel => {
     with qtbot.waitSignal(host._bridge.documentLoaded, timeout=5_000) as loaded_document:
         host.set_document("# Note", "Note title", 5, markdown_path=markdown_path, vault_root=vault)
         qtbot.waitUntil(lambda: host._bridge._editor_ready, timeout=3_000)
-    assert loaded_document.args == ["# Note", "Note title", 5, f"http://127.0.0.1:{server.server_port}/vault/"]
+    assert loaded_document.args == [
+        "# Note", "Note title", 5, f"http://127.0.0.1:{server.server_port}/vault/", host.document_generation,
+    ]
 
     saved_references = []
     failed_saves = []
@@ -370,7 +398,7 @@ new window.QWebChannel(window.qt.webChannelTransport, channel => {
     host._bridge.applyContent.connect(lambda *values: applied_content.append(values))
     host._page.runJavaScript("window.noteBridge.contentChanged('# From JS', 5)")
     qtbot.waitUntil(lambda: bool(changed_content), timeout=3_000)
-    assert changed_content == [("# From JS", 5)]
+    assert changed_content == [("# From JS", 5, host.document_generation)]
 
     host._bridge.savePastedImage(base64.b64encode(b"image-bytes").decode("ascii"), "pasted image.png")
     assert len(saved_references) == 1
@@ -404,8 +432,11 @@ new window.QWebChannel(window.qt.webChannelTransport, channel => {
     )
     host.request_snapshot(snapshots.append)
     qtbot.waitUntil(lambda: bool(snapshots), timeout=3_000)
-    assert snapshots == [{"content": "# Snapshot", "revision": 6}]
-    assert changed_content == [("# From JS", 5), ("# Snapshot", 6)]
+    assert snapshots == [{"content": "# Snapshot", "revision": 6, "generation": host.document_generation}]
+    assert changed_content == [
+        ("# From JS", 5, host.document_generation),
+        ("# Snapshot", 6, host.document_generation),
+    ]
 
     connection = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
     connection.request("GET", "/vault/images/note.png")
@@ -472,7 +503,7 @@ def test_note_editor_follows_the_application_palette_in_place(qtbot):
         assert evaluate("window.testEditor === document.querySelector('.cm-editor')")
         assert evaluate("getComputedStyle(document.querySelector('.cm-gutters')).display") == "none"
         assert evaluate("window.nemoNotes.requestSnapshot()") == {
-            "content": "# Keep this draft", "revision": 4,
+            "content": "# Keep this draft", "revision": 4, "generation": host.document_generation,
         }
         host.close()
     finally:

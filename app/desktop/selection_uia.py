@@ -132,7 +132,7 @@ def query_selection(*, point: tuple[int, int] | None = None) -> tuple[SelectionS
         return _query_selection(point=point)
 
 
-def query_selection_at_cursor() -> tuple[SelectionStatus, str]:
+def query_selection_at_cursor(source: int) -> tuple[SelectionStatus, str]:
     """Use the current physical mouse position for the existing UIA fallback.
 
     Browser/Electron focus can belong to an outer pane. Physical coordinates
@@ -143,7 +143,10 @@ def query_selection_at_cursor() -> tuple[SelectionStatus, str]:
         import ctypes
         from ctypes import wintypes
         position = wintypes.POINT()
-        if ctypes.windll.user32.GetPhysicalCursorPos(ctypes.byref(position)):
+        from app.desktop.selection_scope import window_at_point
+
+        if (ctypes.windll.user32.GetPhysicalCursorPos(ctypes.byref(position))
+                and window_at_point(position.x, position.y) == source):
             point = (position.x, position.y)
     except (AttributeError, OSError):
         pass

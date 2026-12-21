@@ -40,6 +40,7 @@ from app.i18n import t
 from app.storage.note_manager import NoteManager
 from app.models.note import Folder
 from app.ui.style import get_current_theme, readable_color
+from app.ui.message_boxes import ask_confirmation, show_message
 from app.ui.components.markdown_editor import MarkdownEditor
 from app.ui.components.markdown_preview import MarkdownPreview
 from app.ui.components.context_menu import ContextMenu
@@ -332,10 +333,14 @@ class NotesPanel(QWidget):
         self._build()
         self._load()
 
-    def _confirm(self, title: str, msg: str) -> bool:
+    def _confirm(self, title: str, msg: str, confirm_text: str) -> bool:
         """显示确认对话框，返回用户是否确认。"""
-        reply = QMessageBox.question(self, title, msg)
-        return reply == QMessageBox.StandardButton.Yes
+        return ask_confirmation(
+            self,
+            title,
+            msg,
+            confirm_text=confirm_text,
+        )
 
     def _build(self):
         layout = QVBoxLayout(self)
@@ -781,7 +786,7 @@ class NotesPanel(QWidget):
             self._on_folder_renamed(folder_id, name.strip())
 
     def _delete_folder_confirm(self, folder_id: int):
-        if self._confirm(t("notes.folder.delete.title"), t("notes.folder.delete.msg")):
+        if self._confirm(t("notes.folder.delete.title"), t("notes.folder.delete.msg"), t("common.delete")):
             self._on_folder_deleted(folder_id)
 
     def _on_tag_filter_changed(self, tag_name: str):
@@ -993,7 +998,7 @@ class NotesPanel(QWidget):
         n = len(selected)
         msg = t("notes.delete.msgMany", n=n) if n > 1 else t("notes.delete.msgOne")
 
-        if not self._confirm(t("notes.delete.title"), msg):
+        if not self._confirm(t("notes.delete.title"), msg, t("common.trash")):
             return
 
         self._auto_save_timer.stop()
@@ -1282,7 +1287,12 @@ class NotesPanel(QWidget):
                 f.write(f"{note.title}\n{'─' * 40}\n{body}\n")
             self._show_status(t("notes.status.exported"))
         except OSError:
-            QMessageBox.warning(self, t("notes.export.failed.title"), t("notes.export.failed.msg"))
+            show_message(
+                self,
+                t("notes.export.failed.title"),
+                t("notes.export.failed.msg"),
+                icon=QMessageBox.Icon.Warning,
+            )
 
     def _export_note_md(self, note_id: int):
         note = self._mgr.get(note_id)
@@ -1299,10 +1309,15 @@ class NotesPanel(QWidget):
                 f.write(f"# {note.title}\n\n{note.content}\n")
             self._show_status(t("notes.status.exported"))
         except OSError:
-            QMessageBox.warning(self, t("notes.export.failed.title"), t("notes.export.failed.msg"))
+            show_message(
+                self,
+                t("notes.export.failed.title"),
+                t("notes.export.failed.msg"),
+                icon=QMessageBox.Icon.Warning,
+            )
 
     def _on_delete_by_id(self, note_id: int):
-        if not self._confirm(t("notes.delete.title"), t("notes.delete.msgOne")):
+        if not self._confirm(t("notes.delete.title"), t("notes.delete.msgOne"), t("common.trash")):
             return
         self._flush_current()
         self._auto_save_timer.stop()

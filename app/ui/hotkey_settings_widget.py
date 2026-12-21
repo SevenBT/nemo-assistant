@@ -19,6 +19,7 @@ except ImportError:
     _KB_OK = False
 
 from app.i18n import t
+from app.ui.message_boxes import show_message
 from app.ui.style import set_text_role
 from app.desktop.hotkey_actions import GROUPS, MODIFIERS, normalize_combo, scopes_overlap
 
@@ -185,7 +186,12 @@ class _HotkeyRow(QWidget):
                 error = t("hotkeys.err.occupied", label=conflict_label)
 
         if error:
-            QMessageBox.warning(self, t("hotkeys.err.invalidTitle"), error)
+            show_message(
+                self,
+                t("hotkeys.err.invalidTitle"),
+                error,
+                icon=QMessageBox.Icon.Warning,
+            )
             self._combo_lbl.setText(_fmt(self._combo))
             if self._hotkey_mgr:
                 self._hotkey_mgr.reload()
@@ -322,10 +328,11 @@ class HotkeySettingsWidget(QWidget):
         if not failed:
             return
         names = "、".join(self._label(a) if a in self._actions else a for a in failed)
-        QMessageBox.warning(
+        show_message(
             self,
             t("hotkeys.err.registerFailedTitle"),
             t("hotkeys.err.registerFailedBody", names=names),
+            icon=QMessageBox.Icon.Warning,
         )
 
     def _reset_defaults(self, group=None):

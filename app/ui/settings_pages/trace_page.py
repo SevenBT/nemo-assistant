@@ -31,18 +31,19 @@ from qfluentwidgets import (
     HyperlinkButton,
     setFont,
 )
+from app.ui.message_boxes import show_message
 
 from app.i18n import t
-from app.ui.style import contrasting_text
+from app.ui.style import contrasting_text, get_current_theme, theme_text_color
 from app.llm.billing import normalize_provider_cost, validate_billing_url
 
-# 状态 → (i18n key, 语义色)。语义色固定不随主题，对齐 InfoBadge 内部用色。
+# 状态 → (i18n key, 主题语义色)。
 # 文案存 key，在 _status_meta 运行时取（语言启动后才锁定）。
 _STATUS = {
-    "ok": ("settings.trace.status_ok", "#2e9e5b"),
-    "error": ("settings.trace.status_error", "#d03050"),
-    "cancelled": ("settings.trace.status_cancelled", "#9aa0a6"),
-    "running": ("settings.trace.status_running", "#5b8def"),
+    "ok": ("settings.trace.status_ok", "success"),
+    "error": ("settings.trace.status_error", "error"),
+    "cancelled": ("settings.trace.status_cancelled", "text_muted"),
+    "running": ("settings.trace.status_running", "accent"),
 }
 
 _MAX_TURNS = 100
@@ -51,8 +52,8 @@ _MAX_TURNS = 100
 def _status_meta(status: str) -> tuple[str, str]:
     entry = _STATUS.get(status)
     if entry is None:
-        return (status or "?", "#9aa0a6")
-    return (t(entry[0]), entry[1])
+        return (status or "?", get_current_theme()["text_muted"])
+    return (t(entry[0]), get_current_theme()[entry[1]])
 
 
 class TracePage(QWidget):
@@ -179,7 +180,12 @@ class TracePage(QWidget):
             if filename:
                 Path(filename).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, t("settings.trace.export"), str(exc))
+            show_message(
+                self,
+                t("settings.trace.export"),
+                str(exc),
+                icon=QMessageBox.Icon.Warning,
+            )
 
 
 # ── 列表行 ──────────────────────────────────────────────────────────────
@@ -333,7 +339,8 @@ class _OverviewCard(SimpleCardWidget):
 
         self._error = CaptionLabel("", self)
         self._error.setWordWrap(True)
-        self._error.setTextColor(QColor("#d03050"), QColor("#ff7875"))
+        error_color = theme_text_color("error", get_current_theme())
+        self._error.setTextColor(QColor(error_color), QColor(error_color))
         layout.addWidget(self._error)
 
     def set_trace(self, trace: dict, cost: dict | None = None):
@@ -473,7 +480,8 @@ def _llm_card(c: dict, parent: QWidget) -> QWidget:
     if c.get("total_tokens"):
         metrics.append(f"{c['total_tokens']} tok")
     title = f"#{c.get('seq', 0)}  {c.get('model') or c.get('provider') or '?'}"
-    _title_row(col, card, dot=("#2e9e5b" if ok else "#d03050"),
+    theme = get_current_theme()
+    _title_row(col, card, dot=(theme["success"] if ok else theme["error"]),
                title=title, right="　·　".join(metrics))
     cost = normalize_provider_cost({"amount": c.get("reported_cost_amount"),
                                     "currency": c.get("reported_cost_currency")})
@@ -490,7 +498,8 @@ def _llm_card(c: dict, parent: QWidget) -> QWidget:
     if c.get("error_message"):
         err = CaptionLabel(c["error_message"], card)
         err.setWordWrap(True)
-        err.setTextColor(QColor("#d03050"), QColor("#ff7875"))
+        error_color = theme_text_color("error", get_current_theme())
+        err.setTextColor(QColor(error_color), QColor(error_color))
         col.addWidget(err)
     return card
 
@@ -499,7 +508,8 @@ def _tool_card(tc: dict, parent: QWidget) -> QWidget:
     card, col = _row_card(parent)
     ok = tc.get("status") != "error"
     right = f"{tc['duration_ms']:.0f}ms" if tc.get("duration_ms") else ""
-    _title_row(col, card, dot=("#2e9e5b" if ok else "#d03050"),
+    theme = get_current_theme()
+    _title_row(col, card, dot=(theme["success"] if ok else theme["error"]),
                title=tc.get("name", "?"), right=right)
     if tc.get("arguments"):
         args = CaptionLabel(t("settings.trace.tool_args", args=tc['arguments']), card)
@@ -512,7 +522,8 @@ def _security_card(e: dict, parent: QWidget) -> QWidget:
     card, col = _row_card(parent)
     rejected = e.get("decision") == "reject"
     right = t("settings.trace.sec_rejected") if rejected else t("settings.trace.sec_allowed")
-    _title_row(col, card, dot=("#d03050" if rejected else "#e0a400"),
+    theme = get_current_theme()
+    _title_row(col, card, dot=(theme["error"] if rejected else theme["text_secondary"]),
                title=e.get("tool_name", "?"), right=right)
     if e.get("reason"):
         reason = CaptionLabel(e["reason"], card)

@@ -43,17 +43,25 @@ def extract_headings(text: str) -> list[tuple[int, str]]:
     Returns a list of (level, title).
     """
     headings = []
-    in_code = False
+    fence_character = ""
+    fence_length = 0
     for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```"):
-            in_code = not in_code
-        if in_code:
+        fence = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if fence_character:
+            marker = fence.group(1) if fence else ""
+            if marker and marker[0] == fence_character and len(marker) >= fence_length:
+                fence_character = ""
+                fence_length = 0
             continue
-        m = re.match(r'^(#{1,6})\s+(.+)', line)
+        if fence:
+            marker = fence.group(1)
+            fence_character = marker[0]
+            fence_length = len(marker)
+            continue
+        m = re.match(r"^ {0,3}(#{1,6})\s+(.+)", line)
         if m:
             level = len(m.group(1))
-            title = m.group(2).strip()
+            title = re.sub(r"\s+#+\s*$", "", m.group(2)).strip()
             headings.append((level, title))
     return headings
 

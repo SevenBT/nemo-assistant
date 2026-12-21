@@ -21,6 +21,7 @@ except ImportError:
     _KB_OK = False
 
 from app.desktop.hotkey_actions import get_hotkey_actions, normalize_combo, read_hotkeys
+from app.desktop.selection_scope import foreground_window
 
 _get_async_key_state = ctypes.windll.user32.GetAsyncKeyState if sys.platform == "win32" else None
 _map_virtual_key = ctypes.windll.user32.MapVirtualKeyW if sys.platform == "win32" else None
@@ -79,9 +80,10 @@ class HotkeyManager(QObject):
     toggle_window_triggered = pyqtSignal()
     quick_ask_triggered     = pyqtSignal()
     selection_triggered     = pyqtSignal()
+    selection_action_triggered = pyqtSignal(str, object)
     action_triggered = pyqtSignal(str)
     paused_changed = pyqtSignal(bool)
-    _requested = pyqtSignal(str, int)
+    _requested = pyqtSignal(str, int, object)
 
     _SIGNAL_MAP = {
         "screenshot":    "screenshot_triggered",
@@ -214,7 +216,7 @@ class HotkeyManager(QObject):
             combo = normalize_combo(hotkeys.get(action.id, ""))
             if not combo:
                 continue
-            callback = lambda key=action.id, epoch=generation: self._requested.emit(key, epoch)
+            callback = lambda key=action.id, epoch=generation: self._request_action(key, epoch)
             if combo in registered or not self._safe_add(combo, callback):
                 self.failed_actions.append(action.id)
             else:
@@ -254,7 +256,12 @@ class HotkeyManager(QObject):
             callback()
         return True
 
-    def _dispatch(self, action: str, generation: int):
+    def _request_action(self, action: str, generation: int):
+        # Capture the selection source at key-down, before queueing to Qt.
+        source = foreground_window() if action == "selection" or action.startswith("selection:") else None
+        self._requested.emit(action, generation, source)
+
+    def _dispatch(self, action: str, generation: int, source: int | None):
         if (generation != self._generation or not self._running or self._suspended
                 or self._waiting_for_release
                 or (self._paused and action != "system:pause")):
@@ -263,6 +270,8 @@ class HotkeyManager(QObject):
         if now - self._last_trigger.get(action, 0) < 0.25:
             return
         self._last_trigger[action] = now
+        if source is not None:
+            self.selection_action_triggered.emit(action, source)
         self.action_triggered.emit(action)
         if action in self._SIGNAL_MAP:
             getattr(self, self._SIGNAL_MAP[action]).emit()

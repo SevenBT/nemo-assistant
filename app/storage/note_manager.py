@@ -14,13 +14,17 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
+from contextlib import contextmanager
 from datetime import datetime
 from dataclasses import replace
+from functools import wraps
 from pathlib import Path, PurePosixPath
 from time import monotonic
 from typing import Optional, Union
 
 from app.models.note import Note, Folder
+from app.content.note_links import LinkUpdatePlan, plan_note_link_updates
 from app.storage.db_manager import DatabaseManager
 from app.storage.markdown_vault import MarkdownVault, VaultConflictError, VaultNote
 from app.storage.sticky_store import StickyStore
@@ -28,6 +32,15 @@ from app.config.config import DATA_DIR, NOTES_IMAGES_DIR, NOTES_VAULT_DIR, cfg
 
 logger = logging.getLogger(__name__)
 _FILE_NOTE_TYPES = {"note", "todo", "daily"}
+
+
+def _serialized_vault_operation(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._vault_operation_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapped
 
 
 class NoteManager(StickyStore):
@@ -41,6 +54,7 @@ class NoteManager(StickyStore):
             db_manager: 数据库管理器实例，默认创建新实例
         """
         self.db = db_manager or DatabaseManager()
+        self._vault_operation_lock = threading.RLock()
         self._uses_app_vault = Path(self.db.db_path).resolve() == (DATA_DIR / "notes.db").resolve()
         if vault_dir is None:
             configured = cfg.get(cfg.noteVaultPath) if self._uses_app_vault else None
@@ -48,6 +62,7 @@ class NoteManager(StickyStore):
         self.vault = MarkdownVault(vault_dir)
         self._vault_syncing = False
         self._last_vault_sync = 0.0
+        self.last_link_update_plan = LinkUpdatePlan()
         self._backup_legacy_note_bodies()
         self.migrate_html_to_markdown()
         self._prepare_legacy_folders()
@@ -58,6 +73,13 @@ class NoteManager(StickyStore):
     def vault_dir(self) -> Path:
         return self.vault.root
 
+    @contextmanager
+    def serialized_vault_access(self):
+        """Keep a workspace snapshot consistent with vault reconciliation and writes."""
+        with self._vault_operation_lock:
+            yield
+
+    @_serialized_vault_operation
     def note_file_path(self, note_id: int | str) -> Path | None:
         note = self.get(note_id)
         if note is None or not self._is_file_note(note.note_type) or not note.source_path:
@@ -65,16 +87,19 @@ class NoteManager(StickyStore):
         path = self.vault.resolve_path(note.source_path)
         return path if path.is_file() else None
 
+    @_serialized_vault_operation
     def note_asset_directory(self, note_id: int | str) -> Path | None:
         path = self.note_file_path(note_id)
         return self.vault.attachment_directory(path) if path is not None else None
 
+    @_serialized_vault_operation
     def add_note_attachment(self, note_id: int | str, data: bytes, filename: str | None = None) -> str:
         path = self.note_file_path(note_id)
         if path is None:
             raise FileNotFoundError(f"Markdown note {note_id} is unavailable")
         return self.vault.add_attachment(path, data, filename=filename)
 
+    @_serialized_vault_operation
     def get_by_path(self, path: Path | str) -> Note | None:
         resolved = self.vault._safe_note_path(path, allow_trash=False)
         relative = self.vault.relative_path(resolved)
@@ -104,6 +129,7 @@ class NoteManager(StickyStore):
             note.tags = self._get_note_tags(conn, note.id)
         return self._hydrate_file_note(note)
 
+    @_serialized_vault_operation
     def duplicate(self, note_id: int | str, title: str | None = None) -> Note | None:
         note = self.get(note_id)
         if note is None:
@@ -126,6 +152,7 @@ class NoteManager(StickyStore):
         self._index_file(copied, note_id_new)
         return self.get(note_id_new)
 
+    @_serialized_vault_operation
     def set_vault_dir(self, path: Path | str) -> None:
         """Switch to a Markdown vault and rebuild the local note index from it."""
         target = Path(path).expanduser().resolve()
@@ -235,7 +262,9 @@ class NoteManager(StickyStore):
             return self.vault.root
         with self.db.get_connection() as conn:
             row = conn.execute("SELECT path FROM folders WHERE id=?", (folder_id,)).fetchone()
-        return self.vault.resolve_path(row["path"]) if row and row["path"] else self.vault.root
+        if row is None or not row["path"]:
+            raise ValueError(f"Folder {folder_id} does not exist")
+        return self.vault.resolve_path(row["path"])
 
     def _unique_note_path(self, directory: Path, title: str, current: Path | None = None) -> Path:
         stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", title.strip()).rstrip(" .")
@@ -524,6 +553,7 @@ class NoteManager(StickyStore):
                 new_assets.rename(old_assets)
             raise
 
+    @_serialized_vault_operation
     def sync_vault(self, *, force: bool = True) -> None:
         """Reconcile Markdown files into the rebuildable SQLite note index."""
         if self._vault_syncing:
@@ -688,6 +718,7 @@ class NoteManager(StickyStore):
             raise ValueError(f"Invalid note_id: {note_id}") from e
 
     # ------------------------------------------------------------------ notes CRUD
+    @_serialized_vault_operation
     def get_notes(self) -> list[Note]:
         """获取所有未删除的笔记，按 sort_order 排列。"""
         self.sync_vault(force=False)
@@ -703,6 +734,7 @@ class NoteManager(StickyStore):
             self._attach_tags(conn, notes)
             return notes
 
+    @_serialized_vault_operation
     def get_note_summaries(self, note_types: list[str] | None = None) -> list[Note]:
         """List Markdown note metadata without loading document bodies."""
         self.sync_vault(force=False)
@@ -720,26 +752,9 @@ class NoteManager(StickyStore):
                 ).fetchall()
             summaries = [Note.from_row(row) for row in rows]
             self._attach_tags(conn, summaries, hydrate_files=False)
-        for note in summaries:
-            if not self._is_file_note(note.note_type) or not note.source_path:
-                continue
-            try:
-                path = self.vault.resolve_path(note.source_path)
-                if not path.is_file():
-                    continue
-                header = self.vault.read_header(path, note_id=note.id)
-            except (OSError, ValueError):
-                logger.warning("Could not read Markdown metadata for note %s", note.id, exc_info=True)
-                continue
-            note.title = path.stem
-            note.tags = header.tags
-            note.note_type = header.note_type if self._is_file_note(header.note_type) else "note"
-            note.priority = header.priority
-            note.due_date = header.due_date
-            note.recurrence = header.recurrence
-            note.is_completed = header.is_completed
         return summaries
 
+    @_serialized_vault_operation
     def get(self, note_id: Union[str, int]) -> Optional[Note]:
         """
         根据 ID 获取单个笔记。
@@ -763,6 +778,7 @@ class NoteManager(StickyStore):
             note.tags = self._get_note_tags(conn, note.id)
         return self._hydrate_file_note(note)
 
+    @_serialized_vault_operation
     def create(self, title: str = "新笔记", content: str = "", note_type: str = "note", folder_id: int | None = None) -> Note:
         """
         创建新笔记。
@@ -821,6 +837,7 @@ class NoteManager(StickyStore):
             conn.commit()
         return note
 
+    @_serialized_vault_operation
     def update(
         self,
         note_id: Union[str, int],
@@ -846,6 +863,7 @@ class NoteManager(StickyStore):
         Returns:
             Optional[Note]: 更新后的笔记对象，不存在则返回 None
         """
+        self.last_link_update_plan = LinkUpdatePlan()
         note_id = self._normalize_id(note_id)
         current_note = self.get(note_id)
         if current_note and self._is_file_note(current_note.note_type):
@@ -868,7 +886,23 @@ class NoteManager(StickyStore):
                 current_path = note_file.path
             note_file = self.vault.read(current_path, note_id=note_id)
             normalized_title = title.strip() or "未命名"
+            destination = current_path
+            link_plan = LinkUpdatePlan()
+            if current_note.title != normalized_title:
+                destination = self._unique_note_path(
+                    self._folder_path(current_note.folder_id), normalized_title, current_path,
+                )
+                if destination != current_path:
+                    link_plan = plan_note_link_updates(
+                        self.vault.root,
+                        self.vault.list_note_paths(),
+                        current_path,
+                        destination,
+                        source_content_override=content,
+                    )
+                    content = link_plan.updates.get(current_path, content)
             normalized_tags = note_file.tags if tags is None else list(dict.fromkeys(tags))
+            self.last_link_update_plan = link_plan
             normalized_priority = priority
             normalized_due_date = due_date
             normalized_recurrence = recurrence
@@ -883,11 +917,8 @@ class NoteManager(StickyStore):
                 return current_note
 
             now = datetime.now().isoformat()
-            destination = current_path
-            if current_note.title != normalized_title:
-                destination = self._unique_note_path(self._folder_path(current_note.folder_id), normalized_title, current_path)
-                if destination != current_path:
-                    note_file = self.vault.move(current_path, destination)
+            if destination != current_path:
+                note_file = self.vault.move(current_path, destination)
             updated_file = self.vault.write(replace(
                 note_file,
                 path=destination,
@@ -914,6 +945,9 @@ class NoteManager(StickyStore):
                 if tags is not None:
                     self._set_note_tags(conn, note_id, normalized_tags)
                 conn.commit()
+            if link_plan.updates:
+                self._apply_note_link_updates(link_plan, current_path, destination)
+            self.last_link_update_plan = link_plan
             return self.get(note_id)
 
         with self.db.get_connection() as conn:
@@ -947,6 +981,7 @@ class NoteManager(StickyStore):
             conn.commit()
         return self.get(note_id)
 
+    @_serialized_vault_operation
     def delete(self, note_id: Union[str, int]):
         """
         将笔记移入回收站（软删除）。
@@ -1014,6 +1049,7 @@ class NoteManager(StickyStore):
             cursor = conn.execute("SELECT COUNT(*) FROM notes WHERE is_deleted = 1")
             return cursor.fetchone()[0]
 
+    @_serialized_vault_operation
     def restore(self, note_id: Union[str, int]) -> bool:
         """
         从回收站恢复笔记。
@@ -1057,6 +1093,7 @@ class NoteManager(StickyStore):
             conn.commit()
             return cursor.rowcount > 0
 
+    @_serialized_vault_operation
     def purge(self, note_id: Union[str, int]):
         """
         永久删除回收站中的笔记。
@@ -1083,6 +1120,7 @@ class NoteManager(StickyStore):
             from app.storage.note_conversation_store import NoteConversationStore
             NoteConversationStore(self.vault.root).clear(note_id)
 
+    @_serialized_vault_operation
     def purge_all(self):
         """清空整个回收站。"""
         trashed_notes = self.get_trash()
@@ -1412,6 +1450,7 @@ class NoteManager(StickyStore):
             self._attach_tags(conn, notes)
             return notes
 
+    @_serialized_vault_operation
     def toggle_todo_completed(self, note_id: Union[str, int]) -> bool:
         """
         切换待办的完成状态。
@@ -1492,6 +1531,7 @@ class NoteManager(StickyStore):
                     )
             conn.commit()
 
+    @_serialized_vault_operation
     def search_notes(
         self,
         keyword: str,
@@ -1540,6 +1580,7 @@ class NoteManager(StickyStore):
         return filtered
 
     # ------------------------------------------------------------------ folder CRUD
+    @_serialized_vault_operation
     def get_folders(self) -> list[Folder]:
         """获取所有文件夹，按 sort_order 排序。"""
         self.sync_vault(force=False)
@@ -1547,6 +1588,7 @@ class NoteManager(StickyStore):
             cursor = conn.execute("SELECT * FROM folders ORDER BY sort_order, name")
             return [Folder.from_row(row) for row in cursor.fetchall()]
 
+    @_serialized_vault_operation
     def create_folder(self, name: str, parent_id: int | None = None) -> Folder:
         """创建文件夹。"""
         normalized_name = self._safe_folder_name(name)
@@ -1566,6 +1608,7 @@ class NoteManager(StickyStore):
             conn.commit()
         return folder
 
+    @_serialized_vault_operation
     def rename_folder(self, folder_id: int, name: str) -> bool:
         """重命名文件夹。"""
         row = self._folder_row(folder_id)
@@ -1614,6 +1657,7 @@ class NoteManager(StickyStore):
         with self.db.get_connection() as conn:
             return conn.execute("SELECT * FROM folders WHERE id=?", (folder_id,)).fetchone()
 
+    @_serialized_vault_operation
     def delete_folder(self, folder_id: int, move_notes_to: int | None = None):
         """删除文件夹。笔记移到 move_notes_to 文件夹，或置为无文件夹（None）。"""
         folder = self._folder_row(folder_id)
@@ -1677,17 +1721,55 @@ class NoteManager(StickyStore):
             conn.execute(f"DELETE FROM folders WHERE id IN ({placeholders})", list(descendants))
             conn.commit()
 
-    def move_note_to_folder(self, note_id: int | str, folder_id: int | None):
+    @_serialized_vault_operation
+    def note_move_paths(self, note_id: int | str, folder_id: int | None) -> tuple[Path, Path] | None:
+        """Resolve a note move without scanning the Markdown vault."""
+        note = self.get(note_id)
+        if note is None or not self._is_file_note(note.note_type) or not note.source_path:
+            return None
+        source = self.vault.resolve_path(note.source_path)
+        if not source.is_file():
+            return None
+        destination = self._unique_note_path(self._folder_path(folder_id), note.title, source)
+        return source, destination
+
+    @_serialized_vault_operation
+    def move_note_to_folder(
+        self,
+        note_id: int | str,
+        folder_id: int | None,
+        *,
+        link_plan: LinkUpdatePlan | None = None,
+    ):
         """将笔记移入文件夹（folder_id=None 表示移出文件夹）。"""
+        self.last_link_update_plan = LinkUpdatePlan()
+        if link_plan is None:
+            self.sync_vault(force=False)
         note_id = self._normalize_id(note_id)
         note = self.get(note_id)
         if note is not None and note.folder_id == folder_id:
-            return
+            return LinkUpdatePlan()
         if note and self._is_file_note(note.note_type) and note.source_path:
             source = self.vault.resolve_path(note.source_path)
             if source.is_file():
                 destination_dir = self._folder_path(folder_id)
                 destination = self._unique_note_path(destination_dir, note.title, source)
+                if destination == source:
+                    return link_plan or LinkUpdatePlan(source_path=source, destination_path=destination)
+                if link_plan is None:
+                    link_plan = plan_note_link_updates(
+                        self.vault.root,
+                        self.vault.list_note_paths(),
+                        source,
+                        destination,
+                    )
+                elif (
+                    (link_plan.source_path, link_plan.destination_path) != (source, destination)
+                    or not destination_dir.is_dir()
+                ):
+                    raise VaultConflictError("The Markdown vault changed while the note was being moved")
+                elif any(not link_plan.file_is_current(path) for path in link_plan.file_versions):
+                    raise VaultConflictError("A note changed while the move was being prepared")
                 moved = self.vault.move(source, destination)
                 with self.db.get_connection() as conn:
                     conn.execute(
@@ -1695,13 +1777,111 @@ class NoteManager(StickyStore):
                         (folder_id, self.vault.relative_path(moved.path), note_id),
                     )
                     conn.commit()
-                return
+                if link_plan.updates:
+                    self._apply_note_link_updates(link_plan, source, moved.path)
+                self.last_link_update_plan = link_plan
+                return link_plan
+        if link_plan is not None:
+            raise VaultConflictError("The note is no longer in the Markdown vault")
         with self.db.get_connection() as conn:
             conn.execute(
                 "UPDATE notes SET folder_id = ? WHERE id = ?", (folder_id, note_id)
             )
             conn.commit()
+        return LinkUpdatePlan()
 
+    @_serialized_vault_operation
+    def preview_note_move(self, note_id: int | str, folder_id: int | None) -> LinkUpdatePlan:
+        note = self.get(note_id)
+        if note is None or not self._is_file_note(note.note_type) or not note.source_path:
+            return LinkUpdatePlan()
+        source = self.vault.resolve_path(note.source_path)
+        destination = self._unique_note_path(self._folder_path(folder_id), note.title, source)
+        return self.preview_note_path_change(note.id, destination)
+
+    @_serialized_vault_operation
+    def preview_note_rename(
+        self,
+        note_id: int | str,
+        title: str,
+        *,
+        source_content_override: str | None = None,
+    ) -> LinkUpdatePlan:
+        note = self.get(note_id)
+        if note is None or not self._is_file_note(note.note_type) or not note.source_path:
+            return LinkUpdatePlan()
+        source = self.vault.resolve_path(note.source_path)
+        normalized_title = title.strip() or "未命名"
+        destination = self._unique_note_path(
+            self._folder_path(note.folder_id), normalized_title, source,
+        )
+        return self.preview_note_path_change(
+            note.id,
+            destination,
+            source_content_override=source_content_override,
+        )
+
+    @_serialized_vault_operation
+    def preview_note_path_change(
+        self,
+        note_id: int | str,
+        destination: Path | str,
+        *,
+        source_content_override: str | None = None,
+    ) -> LinkUpdatePlan:
+        """Return link rewrites and ambiguous references for a proposed move."""
+        self.sync_vault(force=False)
+        note = self.get(note_id)
+        if note is None or not self._is_file_note(note.note_type) or not note.source_path:
+            return LinkUpdatePlan()
+        source = self.vault.resolve_path(note.source_path)
+        destination_path = Path(destination).expanduser()
+        if destination_path.is_absolute():
+            try:
+                relative_destination = destination_path.resolve().relative_to(self.vault.root)
+            except ValueError as error:
+                raise ValueError("Destination must stay inside the Markdown vault") from error
+        else:
+            relative_destination = destination_path
+        target = self.vault.resolve_path(relative_destination)
+        return plan_note_link_updates(
+            self.vault.root,
+            self.vault.list_note_paths(),
+            source,
+            target,
+            source_content_override=source_content_override,
+        )
+
+    def _apply_note_link_updates(
+        self,
+        plan: LinkUpdatePlan,
+        source: Path,
+        destination: Path,
+    ) -> None:
+        for original_path, content in plan.updates.items():
+            target_path = destination if original_path == source else original_path
+            if not target_path.is_file():
+                plan.failed_references.append(original_path)
+                continue
+            try:
+                note_file = self.vault.read(target_path)
+                if note_file.id is None:
+                    continue
+                # The move publishes a copy of the source with a new file identity.
+                if original_path != source and not plan.file_is_current(original_path):
+                    plan.failed_references.append(original_path)
+                    continue
+                updated = self.vault.write(replace(note_file, content=content))
+                with self.db.get_connection() as conn:
+                    existing = conn.execute(
+                        "SELECT * FROM notes WHERE id=? AND is_deleted=0", (note_file.id,),
+                    ).fetchone()
+                self._index_file(updated, note_file.id, existing=existing)
+            except (OSError, ValueError, sqlite3.Error):
+                logger.exception("Could not update links in Markdown note %s", target_path)
+                plan.failed_references.append(original_path)
+
+    @_serialized_vault_operation
     def reorder_notes(self, ordered_ids: list[int], folder_id: int | None):
         """
         按给定顺序更新同一 folder_id 下笔记的 sort_order，

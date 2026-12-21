@@ -334,7 +334,9 @@ class MarkdownVault:
         moves = [(source_path, destination_path)]
         assets = self._asset_directory(source_path, note.id)
         if note.id is not None and assets.is_dir():
-            moves.append((assets, self._asset_directory(destination_path, note.id)))
+            target_assets = self._asset_directory(destination_path, note.id)
+            if assets != target_assets:
+                moves.append((assets, target_assets))
         with self._lock:
             self._move_transaction(moves)
         self._remove_empty_assets_parent(source_path, note.id)

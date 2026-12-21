@@ -50,6 +50,7 @@ class SelectionController(QObject):
         compose_callback=None,
         notify=None,
         on_note_saved=None,
+        allows_source=None,
     ):
         """
         Args:
@@ -66,6 +67,8 @@ class SelectionController(QObject):
         self._compose = compose_callback
         self._notify = notify
         self._on_note_saved = on_note_saved
+        self._allows_source = allows_source
+        self._popup_source = None
 
         # Showing a topmost owned popup on Windows can raise the main window
         # over the selection source, even while the source keeps focus.
@@ -80,7 +83,7 @@ class SelectionController(QObject):
         self._bubble.edit_requested.connect(self._on_edit_requested)
 
         # UIA 在手势命中时已取到的选中文字（若可用）；点击动作时优先消费它，
-        # 取不到才退回 Ctrl+C 兜底。热键路径无此预取，恒为空。
+        # 鼠标路径取不到时才在点击动作后退回 Ctrl+C。
         self._captured = ""
         # 改写回填：记下当前改写动作的原始选中文字，回填时校验选区未变。
         self._rewrite_original = ""
@@ -96,39 +99,40 @@ class SelectionController(QObject):
 
     # ── 触发入口 ────────────────────────────────────────────────────────
 
-    def trigger_at_cursor(self):
+    def trigger_at_cursor(self, *, source: int | None = None):
         """Only show the hotkey popup after confirming a current text selection."""
-        self.trigger_shortcut()
+        self.trigger_shortcut(source=source)
 
-    def trigger_shortcut(self, key: str | None = None) -> bool:
+    def trigger_shortcut(self, key: str | None = None, *, source: int | None = None) -> bool:
         """Shortcut actions require fresh, read-only selection evidence.
 
         Never use a previous popup's cached text or a speculative Ctrl+C here:
         editors can copy the whole current line even when nothing is selected.
         The mouse popup keeps its existing explicit clipboard fallback.
         """
-        self._captured = ""
-        source = foreground_window()
-        if not source:
+        self.clear_popup()
+        if source is None:
+            source = foreground_window()
+        if not self._source_is_current(source):
             return False
         try:
-            status, text = selection_uia.query_selection_at_cursor()
+            status, text = selection_uia.query_selection_at_cursor(source)
         except Exception:
             return False
         if (status is not selection_uia.SelectionStatus.HAS_TEXT or not text.strip()
-                or source != foreground_window()):
+                or not self._source_is_current(source)):
             return False
         pos = QCursor.pos()
         self._captured = text
+        self._popup_source = source
         self._popup_x, self._popup_y = pos.x(), pos.y()
         if key is None:
             self._trigger(pos.x(), pos.y(), captured=text)
         else:
-            self._popup.hide()
             self._on_action_bubble(key)
         return True
 
-    def trigger_at(self, x: int, y: int, text: str = ""):
+    def trigger_at(self, x: int, y: int, text: str = "", *, source: int | None = None):
         """浮标路径：拖选松开后在指定屏幕坐标弹出动作条。
 
         x, y 来自 mouse hook / UIA，是**物理像素**（不受 DPI 缩放影响）。
@@ -138,6 +142,9 @@ class SelectionController(QObject):
         text 为 SelectionMonitor 用 UIA 预取到的选中文字：非空则点击动作时直接
         用它，省去再发 Ctrl+C；为空（UIA 不可用）则点击时退回 Ctrl+C 兜底取词。
         """
+        if source is not None and not self._source_is_current(source):
+            return
+        self._popup_source = source
         logger.debug(
             "[SelectionTiming] stage=signal_received t=%.6f text_chars=%d anchor_physical=(%d,%d)",
             time.perf_counter(), len(text or ""), x, y,
@@ -188,8 +195,21 @@ class SelectionController(QObject):
 
     # ── 取词辅助 ────────────────────────────────────────────────────────
 
+    def clear_popup(self):
+        self._popup.hide()
+        self._captured = ""
+        self._popup_source = None
+
+    def _source_is_current(self, source: int) -> bool:
+        return bool(source and source == foreground_window()
+                    and (self._allows_source is None or self._allows_source(source)))
+
     def _get_text(self) -> str:
         """获取选中文字：优先 UIA 预取，兜底 Ctrl+C。"""
+        source_window = self._popup_source
+        if source_window is not None and not self._source_is_current(source_window):
+            self.clear_popup()
+            return ""
         if self._captured:
             text = self._captured
             source = "uia_prefetch"
@@ -197,6 +217,9 @@ class SelectionController(QObject):
         else:
             started = time.perf_counter()
             text = capture_selection()
+            if source_window is not None and not self._source_is_current(source_window):
+                self.clear_popup()
+                return ""
             elapsed_ms = (time.perf_counter() - started) * 1000
             source = "clipboard_fallback"
         logger.debug(
@@ -247,7 +270,7 @@ class SelectionController(QObject):
         记下原始选中文字，供 _on_replace_requested 回填时校验选区未变。
         """
         self._rewrite_original = text
-        self._source_window = foreground_window()
+        self._source_window = self._popup_source or foreground_window()
         self._rewrite_needs_verification = False
         self._bubble.show_rewrite(
             self._popup_x, self._popup_y, text, action_key
@@ -263,7 +286,9 @@ class SelectionController(QObject):
         if not result:
             return
         verify = bool(cfg.get(cfg.selectionRewriteVerify))
-        source_matches = not self._source_window or foreground_window() == self._source_window
+        source_matches = self._source_is_current(self._source_window) or (
+            not self._source_window and self._allows_source is None
+        )
         ok = False
         if source_matches:
             if self._rewrite_needs_verification:
