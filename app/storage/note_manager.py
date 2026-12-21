@@ -1763,8 +1763,13 @@ class NoteManager(StickyStore):
                         source,
                         destination,
                     )
-                elif (link_plan.source_path, link_plan.destination_path) != (source, destination):
-                    raise ValueError("The Markdown vault changed while the note was being moved")
+                elif (
+                    (link_plan.source_path, link_plan.destination_path) != (source, destination)
+                    or not destination_dir.is_dir()
+                ):
+                    raise VaultConflictError("The Markdown vault changed while the note was being moved")
+                elif any(not link_plan.file_is_current(path) for path in link_plan.file_versions):
+                    raise VaultConflictError("A note changed while the move was being prepared")
                 moved = self.vault.move(source, destination)
                 with self.db.get_connection() as conn:
                     conn.execute(
@@ -1776,6 +1781,8 @@ class NoteManager(StickyStore):
                     self._apply_note_link_updates(link_plan, source, moved.path)
                 self.last_link_update_plan = link_plan
                 return link_plan
+        if link_plan is not None:
+            raise VaultConflictError("The note is no longer in the Markdown vault")
         with self.db.get_connection() as conn:
             conn.execute(
                 "UPDATE notes SET folder_id = ? WHERE id = ?", (folder_id, note_id)
@@ -1859,6 +1866,10 @@ class NoteManager(StickyStore):
             try:
                 note_file = self.vault.read(target_path)
                 if note_file.id is None:
+                    continue
+                # The move publishes a copy of the source with a new file identity.
+                if original_path != source and not plan.file_is_current(original_path):
+                    plan.failed_references.append(original_path)
                     continue
                 updated = self.vault.write(replace(note_file, content=content))
                 with self.db.get_connection() as conn:

@@ -20,6 +20,10 @@ _MARKDOWN_REFERENCE = re.compile(
 _FENCE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})")
 
 
+def _file_version(stat: os.stat_result) -> tuple[int, int, int, int]:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
 @dataclass
 class LinkUpdatePlan:
     """Text updates keyed by each note's path before the move."""
@@ -29,6 +33,16 @@ class LinkUpdatePlan:
     failed_references: list[Path] = field(default_factory=list)
     source_path: Path | None = None
     destination_path: Path | None = None
+    file_versions: dict[Path, tuple[int, int, int, int]] = field(default_factory=dict)
+
+    def file_is_current(self, path: Path) -> bool:
+        expected = self.file_versions.get(path)
+        if expected is None:
+            return True
+        try:
+            return expected == _file_version(path.stat())
+        except FileNotFoundError:
+            return False
 
 
 def plan_note_link_updates(
@@ -59,23 +73,28 @@ def plan_note_link_updates(
     if source_path not in paths:
         paths.append(source_path)
     for note_path in paths:
+        version = None
         try:
             if note_path == source_path and source_content_override is not None:
                 content = source_content_override
             else:
-                content = _body_text(note_path.read_text(encoding="utf-8"))
+                with note_path.open(encoding="utf-8") as stream:
+                    version = _file_version(os.fstat(stream.fileno()))
+                    content = _body_text(stream.read())
         except (OSError, UnicodeError):
             continue
 
         visible_content = _mask_code(content)
         updated = content
         replacements: list[tuple[int, int, str]] = []
+        has_ambiguous_reference = False
 
         for match in _WIKI_LINK.finditer(visible_content):
             target = match.group(1).strip()
             matches = _resolve_wiki_target(root, paths, target)
             if len(matches) > 1 and source_path in matches:
                 plan.ambiguous_references.append((note_path, target))
+                has_ambiguous_reference = True
                 continue
             if matches != [source_path]:
                 continue
@@ -129,6 +148,8 @@ def plan_note_link_updates(
             updated = updated[:start] + replacement + updated[end:]
         if updated != content:
             plan.updates[note_path] = updated
+        if version is not None and (note_path == source_path or updated != content or has_ambiguous_reference):
+            plan.file_versions[note_path] = version
 
     plan.ambiguous_references = list(dict.fromkeys(plan.ambiguous_references))
     return plan

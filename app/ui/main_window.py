@@ -290,6 +290,7 @@ class MainWindow(FluentWindow):
             check_timer.deleteLater()
             if workspace is not None:
                 workspace.editor_startup_finished.disconnect(on_editor_finished)
+                workspace.finish_editor_preload()
             if not (editor_finished and ocr_finished):
                 logger.info("Showing main window at startup timeout (editor=%s, OCR=%s)",
                             editor_finished, self._ocr_engine_service.state.value)

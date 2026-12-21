@@ -13,8 +13,9 @@ from pathlib import Path, PurePosixPath
 from threading import Lock, Thread
 from urllib.parse import quote, unquote, urlsplit
 
-from PyQt6.QtCore import QObject, Qt, QUrl, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QMetaObject, QObject, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices, QPainter, QPalette
+from PyQt6.QtQuickWidgets import QQuickWidget
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineCore import (
     QWebEnginePage,
@@ -24,7 +25,7 @@ from PyQt6.QtWebEngineCore import (
     QWebEngineUrlRequestInterceptor,
 )
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QApplication, QLabel, QStackedLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QStackedLayout, QVBoxLayout, QWidget
 from qfluentwidgets import Theme
 
 from app.config.runtime_paths import BUNDLE_DIR
@@ -467,6 +468,24 @@ class NoteEditorHost(QWidget):
         self._load_failed = False
         self._startup_finished = False
         self._retry_on_show = False
+        self._pre_render_window: QWidget | None = None
+        self._pre_render_timer = QTimer(self)
+        self._pre_render_timer.setInterval(33)
+        self._pre_render_timer.timeout.connect(self._render_preview_frame)
+        self._pre_render_attempts = 0
+        self._pre_render_frames = 0
+        self._pre_rendered = False
+        self._presented_once = False
+        self._presentation_request = 0
+        self._presentation_generation: int | None = None
+        self._presentation_settling = False
+        self._frame_connection: QMetaObject.Connection | None = None
+        self._presentation_timer = QTimer(self)
+        self._presentation_timer.setSingleShot(True)
+        self._presentation_timer.timeout.connect(
+            lambda: self._finish_presentation(self._presentation_request)
+        )
+        self.setAutoFillBackground(True)
 
         layout = QStackedLayout(self)
         layout.setStackingMode(QStackedLayout.StackingMode.StackAll)
@@ -524,11 +543,55 @@ class NoteEditorHost(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self.finish_pre_render()
+        self._native_paint_surface()
         if self._retry_on_show:
             self._retry_on_show = False
             self._load_started = False
             self._bridge.reset_editor()
         self.start_loading()
+
+    def hideEvent(self, event) -> None:
+        self._cancel_presentation()
+        super().hideEvent(event)
+
+    def pre_render(self) -> None:
+        """Warm the actual WebEngine view without displaying the main window."""
+        if (
+            QApplication.platformName() != "windows" or self.isVisible()
+            or self._load_started or self._view is None
+        ):
+            self.start_loading()
+            return
+        preview = QWidget(self, Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+        preview.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        preview.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        preview.resize(self.window().size())
+        layout = QVBoxLayout(preview)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.layout().removeWidget(self._view)
+        layout.addWidget(self._view)
+        self._pre_render_window = preview
+        preview.show()
+        self._view.show()
+        self.start_loading()
+        self._page.setVisible(True)
+
+    def finish_pre_render(self) -> None:
+        """Return the live view to its editor, including when startup hits its deadline."""
+        preview = self._pre_render_window
+        if preview is None:
+            return
+        self._pre_render_window = None
+        self._pre_render_timer.stop()
+        preview.hide()
+        layout = self.layout()
+        layout.insertWidget(0, self._view)
+        layout.setCurrentWidget(self._cover)
+        self._view.show()
+        self._cover.raise_()
+        self._page.setVisible(self._view.isVisible())
+        preview.deleteLater()
 
     def start_loading(self) -> None:
         """Start the editor page even when the workspace is hidden."""
@@ -543,9 +606,87 @@ class NoteEditorHost(QWidget):
         self._view.load(self._editor_url)
 
     def _on_editor_initialized(self) -> None:
-        self._finish_startup(True)
+        if self._pre_render_window is None:
+            self._finish_startup(True)
+
+    def _render_preview_frame(self) -> None:
+        self._pre_render_attempts += 1
+        surface = self._native_paint_surface()
+        if surface is not None and not surface.grabFramebuffer().isNull():
+            self._pre_render_frames += 1
+        if self._pre_render_frames >= 2 or self._pre_render_attempts >= 3:
+            self._pre_rendered = self._pre_render_frames >= 2
+            self.finish_pre_render()
+            self._finish_startup(True)
 
     def _on_document_rendered(self, document_generation: int) -> None:
+        if self._pre_render_window is not None:
+            if not self._pre_render_timer.isActive():
+                self._pre_render_timer.start()
+            return
+        if not self.isVisible() or self._load_failed or document_generation != self._document_generation:
+            return
+        if self._cover.isHidden():
+            self.document_rendered.emit(document_generation)
+            return
+        if self._presentation_generation == document_generation:
+            return
+
+        self._cancel_presentation()
+        self._presentation_generation = document_generation
+        request = self._presentation_request
+        surface = self._native_paint_surface()
+        quick_window = surface.quickWindow() if surface is not None else None
+        if quick_window is None:
+            self._view.update()
+            self._presentation_timer.start(0)
+            return
+
+        # A browser rAF acknowledgement can arrive before its texture reaches Qt.
+        self._frame_connection = quick_window.afterFrameEnd.connect(
+            lambda: self._finish_presentation(request), Qt.ConnectionType.QueuedConnection,
+        )
+        # Keep the editor usable if the graphics backend stops reporting frames.
+        self._presentation_timer.start(250)
+        quick_window.update()
+
+    def _native_paint_surface(self) -> QQuickWidget | None:
+        if self._view is None:
+            return None
+        surface = self._view.findChild(QQuickWidget)
+        if surface is not None:
+            surface.setClearColor(self._page.backgroundColor())
+        return surface
+
+    def _cancel_presentation(self) -> None:
+        self._presentation_request += 1
+        self._presentation_generation = None
+        self._presentation_settling = False
+        self._presentation_timer.stop()
+        if self._frame_connection is not None:
+            QObject.disconnect(self._frame_connection)
+            self._frame_connection = None
+
+    def _finish_presentation(self, request: int) -> None:
+        if request != self._presentation_request or self._presentation_generation is None:
+            return
+        if (
+            QApplication.platformName() == "windows" and not self._presented_once
+            and not self._pre_rendered and not self._presentation_settling
+        ):
+            # A cold Windows surface can still present an empty texture after frame end.
+            self._presentation_settling = True
+            self._presentation_request += 1
+            if self._frame_connection is not None:
+                QObject.disconnect(self._frame_connection)
+                self._frame_connection = None
+            self._presentation_timer.start(220)
+            return
+        document_generation = self._presentation_generation
+        self._cancel_presentation()
+        if not self.isVisible() or document_generation != self._document_generation:
+            return
+        self._presented_once = True
         self._cover.hide()
         self.document_rendered.emit(document_generation)
 
@@ -556,6 +697,8 @@ class NoteEditorHost(QWidget):
     def _on_load_failed(self, *_args) -> None:
         if self._view is None or not self._load_started:
             return
+        self._cancel_presentation()
+        self.finish_pre_render()
         self._load_failed = True
         self._cover.hide()
         if not self._startup_finished:
@@ -573,10 +716,11 @@ class NoteEditorHost(QWidget):
             return
         theme = get_current_theme()
         surface = QColor(theme["surface_solid"])
-        palette = self._cover.palette()
+        palette = self.palette()
         palette.setColor(QPalette.ColorRole.Window, surface)
-        self._cover.setPalette(palette)
+        self.setPalette(palette)
         self._page.setBackgroundColor(surface)
+        self._native_paint_surface()
         self._bridge.set_palette({
             "scheme": "dark" if theme["mode"] == Theme.DARK else "light",
             "surface": theme["surface_solid"],
@@ -644,6 +788,7 @@ class NoteEditorHost(QWidget):
         self._title = title
         self._revision = revision
         self._document_generation += 1
+        self._cancel_presentation()
         self._vault_root.set(resolved_root)
         self._markdown_path = resolved_markdown_path
         asset_base_url = ""
@@ -798,6 +943,8 @@ class NoteEditorHost(QWidget):
         super().closeEvent(event)
 
     def _shutdown(self) -> None:
+        self._cancel_presentation()
+        self.finish_pre_render()
         view, page, profile = self._view, self._page, self._profile
         interceptor = self._interceptor
         server, server_thread = self._server, self._server_thread
