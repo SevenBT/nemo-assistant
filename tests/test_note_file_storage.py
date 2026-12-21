@@ -1,6 +1,8 @@
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from app.storage.db_manager import DatabaseManager
 from app.storage.markdown_vault import MarkdownVault
 from app.storage.note_conversation_store import NoteConversationStore
@@ -247,3 +249,66 @@ def test_restore_uses_a_safe_filename_when_the_original_path_was_reused(tmp_path
     assert restored.content == "From trash"
     assert restored.source_path == "Reused (2).md"
     assert notes.get(replacement.id).content == "Current file"
+
+
+def test_note_move_and_rename_update_unique_wiki_and_relative_links(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    source = notes.create("Idea", "# Idea\n\n[[Idea#Details]]")
+    reference = notes.create(
+        "Reference",
+        "[[Idea#Details|Open]] and [file](Idea.md?mode=read#Details)",
+    )
+    folder = notes.create_folder("Projects")
+
+    plan = notes.preview_note_move(source.id, folder.id)
+    assert not plan.ambiguous_references
+    notes.move_note_to_folder(source.id, folder.id)
+
+    assert notes.get(reference.id).content == (
+        "[[Projects/Idea#Details|Open]] and [file](Projects/Idea.md?mode=read#Details)"
+    )
+    moved = notes.get(source.id)
+    assert moved.content == "# Idea\n\n[[Projects/Idea#Details]]"
+
+    renamed = notes.update(moved.id, "New Idea", moved.content, tags=moved.tags)
+    assert renamed.source_path == "Projects/New Idea.md"
+    assert notes.get(reference.id).content == (
+        "[[Projects/New Idea#Details|Open]] and [file](Projects/New%20Idea.md?mode=read#Details)"
+    )
+    assert notes.get(renamed.id).content == "# Idea\n\n[[Projects/New Idea#Details]]"
+
+
+def test_same_folder_rename_keeps_note_attachments_and_rejects_missing_folder(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    note = notes.create("With image", "![image](image.png)")
+    reference = notes.add_note_attachment(note.id, b"image-bytes", "image.png")
+
+    with pytest.raises(ValueError, match="does not exist"):
+        notes.move_note_to_folder(note.id, 9999)
+
+    renamed = notes.update(note.id, "Renamed", note.content)
+    saved_attachment = notes.vault.resolve_attachment(notes.note_file_path(note.id), reference)
+    assert renamed.source_path == "Renamed.md"
+    assert saved_attachment.is_file()
+    assert saved_attachment.read_bytes() == b"image-bytes"
+
+
+def test_note_move_reports_files_whose_links_could_not_be_updated(tmp_path, monkeypatch):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    source = notes.create("Idea", "# Idea")
+    reference = notes.create("Reference", "[[Idea]]")
+    reference_path = notes.note_file_path(reference.id)
+    folder = notes.create_folder("Projects")
+    write = notes.vault.write
+
+    def fail_reference_write(note_file):
+        if note_file.path == reference_path:
+            raise OSError("Reference file is unavailable")
+        return write(note_file)
+
+    monkeypatch.setattr(notes.vault, "write", fail_reference_write)
+    plan = notes.move_note_to_folder(source.id, folder.id)
+
+    assert plan.failed_references == [reference_path]
+    assert notes.get(source.id).source_path == "Projects/Idea.md"
+    assert notes.get(reference.id).content == "[[Idea]]"

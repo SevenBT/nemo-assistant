@@ -21,6 +21,7 @@ from time import monotonic
 from typing import Optional, Union
 
 from app.models.note import Note, Folder
+from app.content.note_links import LinkUpdatePlan, plan_note_link_updates
 from app.storage.db_manager import DatabaseManager
 from app.storage.markdown_vault import MarkdownVault, VaultConflictError, VaultNote
 from app.storage.sticky_store import StickyStore
@@ -48,6 +49,7 @@ class NoteManager(StickyStore):
         self.vault = MarkdownVault(vault_dir)
         self._vault_syncing = False
         self._last_vault_sync = 0.0
+        self.last_link_update_plan = LinkUpdatePlan()
         self._backup_legacy_note_bodies()
         self.migrate_html_to_markdown()
         self._prepare_legacy_folders()
@@ -235,7 +237,9 @@ class NoteManager(StickyStore):
             return self.vault.root
         with self.db.get_connection() as conn:
             row = conn.execute("SELECT path FROM folders WHERE id=?", (folder_id,)).fetchone()
-        return self.vault.resolve_path(row["path"]) if row and row["path"] else self.vault.root
+        if row is None or not row["path"]:
+            raise ValueError(f"Folder {folder_id} does not exist")
+        return self.vault.resolve_path(row["path"])
 
     def _unique_note_path(self, directory: Path, title: str, current: Path | None = None) -> Path:
         stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", title.strip()).rstrip(" .")
@@ -846,6 +850,7 @@ class NoteManager(StickyStore):
         Returns:
             Optional[Note]: 更新后的笔记对象，不存在则返回 None
         """
+        self.last_link_update_plan = LinkUpdatePlan()
         note_id = self._normalize_id(note_id)
         current_note = self.get(note_id)
         if current_note and self._is_file_note(current_note.note_type):
@@ -868,7 +873,23 @@ class NoteManager(StickyStore):
                 current_path = note_file.path
             note_file = self.vault.read(current_path, note_id=note_id)
             normalized_title = title.strip() or "未命名"
+            destination = current_path
+            link_plan = LinkUpdatePlan()
+            if current_note.title != normalized_title:
+                destination = self._unique_note_path(
+                    self._folder_path(current_note.folder_id), normalized_title, current_path,
+                )
+                if destination != current_path:
+                    link_plan = plan_note_link_updates(
+                        self.vault.root,
+                        self.vault.list_note_paths(),
+                        current_path,
+                        destination,
+                        source_content_override=content,
+                    )
+                    content = link_plan.updates.get(current_path, content)
             normalized_tags = note_file.tags if tags is None else list(dict.fromkeys(tags))
+            self.last_link_update_plan = link_plan
             normalized_priority = priority
             normalized_due_date = due_date
             normalized_recurrence = recurrence
@@ -883,11 +904,8 @@ class NoteManager(StickyStore):
                 return current_note
 
             now = datetime.now().isoformat()
-            destination = current_path
-            if current_note.title != normalized_title:
-                destination = self._unique_note_path(self._folder_path(current_note.folder_id), normalized_title, current_path)
-                if destination != current_path:
-                    note_file = self.vault.move(current_path, destination)
+            if destination != current_path:
+                note_file = self.vault.move(current_path, destination)
             updated_file = self.vault.write(replace(
                 note_file,
                 path=destination,
@@ -914,6 +932,9 @@ class NoteManager(StickyStore):
                 if tags is not None:
                     self._set_note_tags(conn, note_id, normalized_tags)
                 conn.commit()
+            if link_plan.updates:
+                self._apply_note_link_updates(link_plan, current_path, destination)
+            self.last_link_update_plan = link_plan
             return self.get(note_id)
 
         with self.db.get_connection() as conn:
@@ -1677,17 +1698,48 @@ class NoteManager(StickyStore):
             conn.execute(f"DELETE FROM folders WHERE id IN ({placeholders})", list(descendants))
             conn.commit()
 
-    def move_note_to_folder(self, note_id: int | str, folder_id: int | None):
+    def note_move_paths(self, note_id: int | str, folder_id: int | None) -> tuple[Path, Path] | None:
+        """Resolve a note move without scanning the Markdown vault."""
+        note = self.get(note_id)
+        if note is None or not self._is_file_note(note.note_type) or not note.source_path:
+            return None
+        source = self.vault.resolve_path(note.source_path)
+        if not source.is_file():
+            return None
+        destination = self._unique_note_path(self._folder_path(folder_id), note.title, source)
+        return source, destination
+
+    def move_note_to_folder(
+        self,
+        note_id: int | str,
+        folder_id: int | None,
+        *,
+        link_plan: LinkUpdatePlan | None = None,
+    ):
         """将笔记移入文件夹（folder_id=None 表示移出文件夹）。"""
+        self.last_link_update_plan = LinkUpdatePlan()
+        if link_plan is None:
+            self.sync_vault(force=False)
         note_id = self._normalize_id(note_id)
         note = self.get(note_id)
         if note is not None and note.folder_id == folder_id:
-            return
+            return LinkUpdatePlan()
         if note and self._is_file_note(note.note_type) and note.source_path:
             source = self.vault.resolve_path(note.source_path)
             if source.is_file():
                 destination_dir = self._folder_path(folder_id)
                 destination = self._unique_note_path(destination_dir, note.title, source)
+                if destination == source:
+                    return link_plan or LinkUpdatePlan(source_path=source, destination_path=destination)
+                if link_plan is None:
+                    link_plan = plan_note_link_updates(
+                        self.vault.root,
+                        self.vault.list_note_paths(),
+                        source,
+                        destination,
+                    )
+                elif (link_plan.source_path, link_plan.destination_path) != (source, destination):
+                    raise ValueError("The Markdown vault changed while the note was being moved")
                 moved = self.vault.move(source, destination)
                 with self.db.get_connection() as conn:
                     conn.execute(
@@ -1695,12 +1747,100 @@ class NoteManager(StickyStore):
                         (folder_id, self.vault.relative_path(moved.path), note_id),
                     )
                     conn.commit()
-                return
+                if link_plan.updates:
+                    self._apply_note_link_updates(link_plan, source, moved.path)
+                self.last_link_update_plan = link_plan
+                return link_plan
         with self.db.get_connection() as conn:
             conn.execute(
                 "UPDATE notes SET folder_id = ? WHERE id = ?", (folder_id, note_id)
             )
             conn.commit()
+        return LinkUpdatePlan()
+
+    def preview_note_move(self, note_id: int | str, folder_id: int | None) -> LinkUpdatePlan:
+        note = self.get(note_id)
+        if note is None or not self._is_file_note(note.note_type) or not note.source_path:
+            return LinkUpdatePlan()
+        source = self.vault.resolve_path(note.source_path)
+        destination = self._unique_note_path(self._folder_path(folder_id), note.title, source)
+        return self.preview_note_path_change(note.id, destination)
+
+    def preview_note_rename(
+        self,
+        note_id: int | str,
+        title: str,
+        *,
+        source_content_override: str | None = None,
+    ) -> LinkUpdatePlan:
+        note = self.get(note_id)
+        if note is None or not self._is_file_note(note.note_type) or not note.source_path:
+            return LinkUpdatePlan()
+        source = self.vault.resolve_path(note.source_path)
+        normalized_title = title.strip() or "未命名"
+        destination = self._unique_note_path(
+            self._folder_path(note.folder_id), normalized_title, source,
+        )
+        return self.preview_note_path_change(
+            note.id,
+            destination,
+            source_content_override=source_content_override,
+        )
+
+    def preview_note_path_change(
+        self,
+        note_id: int | str,
+        destination: Path | str,
+        *,
+        source_content_override: str | None = None,
+    ) -> LinkUpdatePlan:
+        """Return link rewrites and ambiguous references for a proposed move."""
+        self.sync_vault(force=False)
+        note = self.get(note_id)
+        if note is None or not self._is_file_note(note.note_type) or not note.source_path:
+            return LinkUpdatePlan()
+        source = self.vault.resolve_path(note.source_path)
+        destination_path = Path(destination).expanduser()
+        if destination_path.is_absolute():
+            try:
+                relative_destination = destination_path.resolve().relative_to(self.vault.root)
+            except ValueError as error:
+                raise ValueError("Destination must stay inside the Markdown vault") from error
+        else:
+            relative_destination = destination_path
+        target = self.vault.resolve_path(relative_destination)
+        return plan_note_link_updates(
+            self.vault.root,
+            self.vault.list_note_paths(),
+            source,
+            target,
+            source_content_override=source_content_override,
+        )
+
+    def _apply_note_link_updates(
+        self,
+        plan: LinkUpdatePlan,
+        source: Path,
+        destination: Path,
+    ) -> None:
+        for original_path, content in plan.updates.items():
+            target_path = destination if original_path == source else original_path
+            if not target_path.is_file():
+                plan.failed_references.append(original_path)
+                continue
+            try:
+                note_file = self.vault.read(target_path)
+                if note_file.id is None:
+                    continue
+                updated = self.vault.write(replace(note_file, content=content))
+                with self.db.get_connection() as conn:
+                    existing = conn.execute(
+                        "SELECT * FROM notes WHERE id=? AND is_deleted=0", (note_file.id,),
+                    ).fetchone()
+                self._index_file(updated, note_file.id, existing=existing)
+            except (OSError, ValueError, sqlite3.Error):
+                logger.exception("Could not update links in Markdown note %s", target_path)
+                plan.failed_references.append(original_path)
 
     def reorder_notes(self, ordered_ids: list[int], folder_id: int | None):
         """

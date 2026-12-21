@@ -1392,22 +1392,8 @@ QSplitter::handle:hover {{ background: {accent}; }}
 #notesWorkspaceVault {{
     color: {theme_text_color("text_secondary", theme, background=theme["surface_raised"])};
 }}
-#notesWorkspacePath,
 #notesWorkspaceStatus {{
     color: {theme_text_color("text_secondary", theme)};
-}}
-#notesWorkspaceTitle {{
-    color: {theme_text_color("text", theme)};
-    selection-background-color: {accent_light};
-    selection-color: {theme_text_color("text", theme, background=accent_light)};
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    font-weight: 600;
-    padding: 5px 7px;
-}}
-#notesWorkspaceTitle:focus {{
-    border-color: {accent_ink};
 }}
 #notesWorkspace > QSplitter::handle {{
     background: {theme["border"]};

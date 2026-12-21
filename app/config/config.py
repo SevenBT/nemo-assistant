@@ -283,6 +283,7 @@ class AppConfig(QConfig):
     settingsPage = ConfigItem("Layout", "SettingsPage", 0)
     canvasEditorGeometry = ConfigItem("Layout", "CanvasEditorGeometry", "")
     notesWorkspaceSplitter = ConfigItem("Layout", "NotesWorkspaceSplitter", [260, 800, 340])
+    notesWorkspaceState = ConfigItem("Notes", "WorkspaceState", {})
 
     def save(self):
         """原子写入：先写临时文件再 os.replace，防止写入中断导致配置损坏。"""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import logging
 import re
 from functools import partial
@@ -263,14 +264,15 @@ class _NotePage(QWebEnginePage):
 
 class _NoteBridge(QObject):
     editor_initialized = pyqtSignal()
-    documentLoaded = pyqtSignal(str, str, int, str)
+    documentLoaded = pyqtSignal(str, str, int, str, int)
+    assetBaseChanged = pyqtSignal(str)
     paletteChanged = pyqtSignal("QVariantMap")
     saveFailed = pyqtSignal(str)
     documentSaved = pyqtSignal(int)
     applyContent = pyqtSignal(str, int)
     imageSaved = pyqtSignal(str)
     imageSaveFailed = pyqtSignal(str)
-    contentReceived = pyqtSignal(str, int)
+    contentReceived = pyqtSignal(str, int, int)
     wikiLinkReceived = pyqtSignal(str)
     externalUrlReceived = pyqtSignal(str)
 
@@ -279,6 +281,7 @@ class _NoteBridge(QObject):
         self._content = ""
         self._title = ""
         self._revision = 0
+        self._document_generation = 0
         self._asset_base = ""
         self._editor_ready = False
         self._palette: dict[str, str] = {}
@@ -289,13 +292,23 @@ class _NoteBridge(QObject):
         if self._editor_ready:
             self.paletteChanged.emit(palette)
 
-    def set_document(self, content: str, title: str, revision: int, asset_base: str = "") -> None:
+    def set_document(
+        self,
+        content: str,
+        title: str,
+        revision: int,
+        asset_base: str = "",
+        document_generation: int = 0,
+    ) -> None:
         self._content = content
         self._title = title
         self._revision = revision
         self._asset_base = asset_base
+        self._document_generation = document_generation
         if self._editor_ready:
-            self.documentLoaded.emit(self._content, self._title, self._revision, self._asset_base)
+            self.documentLoaded.emit(
+                self._content, self._title, self._revision, self._asset_base, self._document_generation,
+            )
 
     def reset_editor(self) -> None:
         self._editor_ready = False
@@ -304,7 +317,9 @@ class _NoteBridge(QObject):
     def editorReady(self) -> None:
         self._editor_ready = True
         self.paletteChanged.emit(self._palette)
-        self.documentLoaded.emit(self._content, self._title, self._revision, self._asset_base)
+        self.documentLoaded.emit(
+            self._content, self._title, self._revision, self._asset_base, self._document_generation,
+        )
 
     @pyqtSlot()
     def editorInitialized(self) -> None:
@@ -313,14 +328,29 @@ class _NoteBridge(QObject):
 
     @pyqtSlot(str)
     @pyqtSlot(str, int)
-    def contentChanged(self, content: str, revision: int | None = None) -> None:
+    @pyqtSlot(str, int, int)
+    def contentChanged(
+        self,
+        content: str,
+        revision: int | None = None,
+        document_generation: int | None = None,
+    ) -> None:
+        if document_generation is not None and document_generation != self._document_generation:
+            return
         if revision is None:
             revision = self._revision
         if revision < self._revision:
             return
         self._content = content
         self._revision = revision
-        self.contentReceived.emit(content, revision)
+        self.contentReceived.emit(content, revision, self._document_generation)
+
+    def set_asset_base(self, asset_base: str) -> None:
+        if asset_base == self._asset_base:
+            return
+        self._asset_base = asset_base
+        if self._editor_ready:
+            self.assetBaseChanged.emit(asset_base)
 
     @pyqtSlot(str)
     def openWikiLink(self, target: str) -> None:
@@ -345,7 +375,16 @@ class _NoteBridge(QObject):
         self.documentSaved.emit(revision)
 
     @pyqtSlot(str, str)
-    def savePastedImage(self, base64_data: str, filename: str) -> None:
+    @pyqtSlot(str, str, int)
+    def savePastedImage(
+        self,
+        base64_data: str,
+        filename: str,
+        document_generation: int | None = None,
+    ) -> None:
+        if document_generation is not None and document_generation != self._document_generation:
+            self.imageSaveFailed.emit("The note changed before the image was saved.")
+            return
         if self._image_saver is None:
             message = "Image saving is unavailable without an active Markdown file"
             self.imageSaveFailed.emit(message)
@@ -371,7 +410,7 @@ def _stop_server(server: ThreadingHTTPServer, thread: Thread) -> None:
 class NoteEditorHost(QWidget):
     """QWebEngine-based Markdown editor host with a loopback-only resource boundary."""
 
-    contentChanged = pyqtSignal(str, int)
+    contentChanged = pyqtSignal(str, int, int)
     documentSaved = pyqtSignal(int)
     wikiLinkRequested = pyqtSignal(str)
     externalLinkRequested = pyqtSignal(str)
@@ -394,6 +433,7 @@ class NoteEditorHost(QWidget):
         self._content = ""
         self._title = ""
         self._revision = 0
+        self._document_generation = 0
         self._vault_root = _VaultRoot()
         initial_vault_root = _resolve_vault_root(vault_root)
         self._vault_root.set(initial_vault_root)
@@ -566,6 +606,7 @@ class NoteEditorHost(QWidget):
         self._content = content
         self._title = title
         self._revision = revision
+        self._document_generation += 1
         self._vault_root.set(resolved_root)
         self._markdown_path = resolved_markdown_path
         asset_base_url = ""
@@ -574,7 +615,9 @@ class NoteEditorHost(QWidget):
             encoded_directory = "" if directory == "." else quote(directory, safe="/") + "/"
             asset_base_url = f"http://127.0.0.1:{self._server.server_port}/vault/{encoded_directory}"
         if self._bridge is not None:
-            self._bridge.set_document(content, title, revision, asset_base_url)
+            self._bridge.set_document(
+                content, title, revision, asset_base_url, self._document_generation,
+            )
 
     def set_markdown_path(self, vault_root: Path | str, markdown_path: Path | str) -> None:
         resolved_root = _resolve_vault_root(vault_root)
@@ -583,6 +626,17 @@ class NoteEditorHost(QWidget):
             raise ValueError("A vault root and Markdown file path are required")
         self._vault_root.set(resolved_root)
         self._markdown_path = resolved_markdown_path
+        asset_base_url = ""
+        if self._server is not None:
+            directory = resolved_markdown_path.parent.relative_to(resolved_root).as_posix()
+            encoded_directory = "" if directory == "." else quote(directory, safe="/") + "/"
+            asset_base_url = f"http://127.0.0.1:{self._server.server_port}/vault/{encoded_directory}"
+        if self._bridge is not None:
+            self._bridge.set_asset_base(asset_base_url)
+
+    @property
+    def document_generation(self) -> int:
+        return self._document_generation
 
     def apply_content(self, content: str, new_revision: int) -> None:
         if not isinstance(content, str):
@@ -613,11 +667,24 @@ class NoteEditorHost(QWidget):
 
         def received(snapshot) -> None:
             if isinstance(snapshot, str):
-                self._on_content_changed(snapshot, self._revision)
+                self._on_content_changed(snapshot, self._revision, self._document_generation)
+                snapshot = {
+                    "content": snapshot,
+                    "revision": self._revision,
+                    "generation": self._document_generation,
+                }
             elif isinstance(snapshot, dict) and isinstance(snapshot.get("content"), str):
                 revision = snapshot.get("revision", self._revision)
+                generation = snapshot.get("generation", self._document_generation)
+                if generation != self._document_generation:
+                    callback(None)
+                    return
                 if isinstance(revision, int) and not isinstance(revision, bool):
-                    self._on_content_changed(snapshot["content"], revision)
+                    self._on_content_changed(snapshot["content"], revision, generation)
+                snapshot = {**snapshot, "generation": generation}
+            else:
+                callback(None)
+                return
             callback(snapshot)
 
         self._page.runJavaScript(
@@ -638,12 +705,29 @@ class NoteEditorHost(QWidget):
             document.querySelector('.cm-content, [contenteditable="true"], textarea')?.focus();
         })()""")
 
-    def _on_content_changed(self, content: str, revision: int) -> None:
+    def scroll_to_heading(self, title: str, occurrence: int = 0) -> None:
+        if self._page is None:
+            return
+        self._page.runJavaScript(
+            "window.nemoNotes && typeof window.nemoNotes.scrollToHeading === 'function' "
+            f"&& window.nemoNotes.scrollToHeading({json.dumps(title)}, {int(occurrence)})"
+        )
+
+    def _on_content_changed(
+        self,
+        content: str,
+        revision: int,
+        document_generation: int | None = None,
+    ) -> None:
+        if document_generation is None:
+            document_generation = self._document_generation
+        if document_generation != self._document_generation:
+            return
         if revision < self._revision:
             return
         self._content = content
         self._revision = revision
-        self.contentChanged.emit(content, revision)
+        self.contentChanged.emit(content, revision, document_generation)
 
     def _on_document_saved(self, revision: int) -> None:
         self.documentSaved.emit(revision)

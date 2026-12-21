@@ -109,6 +109,9 @@
     "SettingsPage": 0,
     "SettingsWidth": 1051
   },
+  "Notes": {
+    "WorkspaceState": {}
+  },
   "Tools": {
     "SaveDir": "",
     "SearchProvider": "duckduckgo",

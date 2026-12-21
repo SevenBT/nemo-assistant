@@ -16,7 +16,8 @@ def test_empty_vault_disables_note_input_until_creating_a_note(qtbot, notes):
     workspace.show()
 
     assert workspace._placeholder.isVisible()
-    assert workspace._title.isHidden()
+    assert not hasattr(workspace, "_title")
+    assert not hasattr(workspace, "_path_label")
     assert workspace._editor.isHidden()
     assert workspace._assistant.isVisible()
     assert not workspace._assistant._prompt.isEnabled()
@@ -25,7 +26,7 @@ def test_empty_vault_disables_note_input_until_creating_a_note(qtbot, notes):
 
     assert workspace._placeholder.isHidden()
     assert workspace._editor.isVisible()
-    assert workspace._title.isVisible()
+    assert workspace._note_tabs.count() == 1
     assert workspace._assistant._prompt.isEnabled()
     assert len(notes.get_notes()) == 1
 
@@ -85,8 +86,7 @@ def test_notes_workspace_loads_live_preview_and_saves_the_file_source(qtbot, tmp
         row = conn.execute("SELECT content FROM notes WHERE id=?", (note.id,)).fetchone()
     assert row["content"] == ""
 
-    workspace._title.setText("Workspace renamed")
-    assert workspace._save_current()
+    assert workspace._save_current(title_override="Workspace renamed")
     assert workspace._editor._markdown_path.name == "Workspace renamed.md"
     pasted_reference = workspace._editor._save_pasted_image(
         base64.b64encode(b"image").decode("ascii"),
@@ -190,3 +190,141 @@ def test_external_file_conflict_can_be_reloaded_or_explicitly_overwritten(qtbot,
     assert notes.get(note.id).content == "My chosen version"
     workspace.shutdown()
     workspace.close()
+
+
+def test_workspace_tabs_save_latest_snapshot_and_ignore_old_document_events(qtbot, notes, monkeypatch):
+    first = notes.create("First", "Saved first")
+    second = notes.create("Second", "Saved second")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+
+    workspace._request_open_note(first.id, new_tab=True)
+    first_generation = workspace._editor.document_generation
+    workspace._on_editor_content_changed("Earlier draft", 1, first_generation)
+
+    def request_snapshot(callback):
+        callback({
+            "content": "Latest draft",
+            "revision": 2,
+            "generation": first_generation,
+        })
+
+    monkeypatch.setattr(workspace._editor, "request_snapshot", request_snapshot)
+    workspace._request_open_note(second.id, new_tab=True)
+
+    assert workspace._current_note_id == second.id
+    assert workspace._open_note_ids == [first.id, second.id]
+    assert notes.get(first.id).content == "Latest draft"
+    second_generation = workspace._editor.document_generation
+    workspace._on_editor_content_changed("Stale first-note edit", 3, first_generation)
+    assert workspace._current_note_id == second.id
+    assert workspace._draft_content == "Saved second"
+    assert workspace._editor.document_generation == second_generation
+
+    workspace._close_tab(workspace._tab_index(first.id))
+    assert workspace._open_note_ids == [second.id]
+    workspace.shutdown()
+    workspace.close()
+
+
+def test_workspace_restores_tabs_and_presents_favorites_and_outline(qtbot, notes):
+    first = notes.create("First", "# Overview\n## Details\n\n[[Second]]")
+    second = notes.create("Second", "# Second")
+    notes.update(first.id, first.title, first.content, tags=["work"])
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._loaded_workspace_state = {
+        "open_tabs": [first.id, second.id],
+        "active_note_id": second.id,
+        "favorites": [first.id],
+        "recent": [second.id, first.id],
+        "tag_filter": "",
+    }
+    workspace._open_note_ids = [first.id, second.id]
+    workspace._favorite_note_ids = {first.id}
+    workspace._recent_note_ids = [second.id, first.id]
+
+    workspace._refresh_notes()
+
+    assert workspace._open_note_ids == [first.id, second.id]
+    assert workspace._current_note_id == second.id
+    assert workspace._note_tabs.tabData(workspace._note_tabs.currentIndex()) == second.id
+    assert not workspace._note_tabs.expanding()
+    assert workspace._find_note_item(workspace._favorites_list, first.id) is not None
+
+    workspace._request_open_note(first.id)
+    qtbot.waitUntil(lambda: workspace._current_note_id == first.id)
+    workspace._refresh_outline()
+    assert workspace._outline_list.topLevelItemCount() == 1
+    assert workspace._outline_list.topLevelItem(0).text(0) == "Overview"
+    assert workspace._outline_list.topLevelItem(0).child(0).text(0) == "Details"
+    workspace.shutdown()
+    workspace.close()
+
+
+def test_long_note_titles_do_not_expand_tabs_to_fill_the_editor(qtbot, notes):
+    note = notes.create("A very long note title " * 12, "Body")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace.resize(1100, 700)
+    workspace.show()
+    workspace._refresh_notes()
+
+    index = workspace._tab_index(note.id)
+    assert index >= 0
+    assert not workspace._note_tabs.expanding()
+    assert workspace._note_tabs.tabSizeHint(index).width() <= 280
+    assert workspace._note_tabs.tabToolTip(index) == note.source_path
+    assert not hasattr(workspace, "_title")
+    assert not hasattr(workspace, "_path_label")
+    workspace.shutdown()
+    workspace.close()
+
+
+def test_tag_filter_control_is_removed_without_hiding_tagged_notes(qtbot, notes):
+    tagged = notes.create("Tagged", "Body")
+    untagged = notes.create("Untagged", "Body")
+    notes.update(tagged.id, tagged.title, tagged.content, tags=["work"])
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._refresh_notes()
+
+    assert not hasattr(workspace, "_tag_filter")
+    assert workspace._find_note_item(workspace._note_list, tagged.id) is not None
+    assert workspace._find_note_item(workspace._note_list, untagged.id) is not None
+    workspace.shutdown()
+    workspace.close()
+
+
+def test_workspace_state_restores_tabs_favorites_and_recent_notes(qtbot, tmp_path, monkeypatch):
+    from app.config.config import cfg
+
+    monkeypatch.setattr(cfg, "file", tmp_path / "app_config.json")
+    monkeypatch.setattr(cfg.notesWorkspaceState, "value", {})
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    notes._uses_app_vault = True
+    first = notes.create("First", "Body")
+    second = notes.create("Second", "Body")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+
+    workspace._request_open_note(first.id, new_tab=True)
+    workspace._request_open_note(second.id, new_tab=True)
+    qtbot.waitUntil(lambda: workspace._current_note_id == second.id)
+    assert workspace._open_note_ids == [first.id, second.id]
+    workspace._toggle_favorite(first.id)
+    assert workspace._current_note_id == second.id
+    workspace._save_workspace_state()
+    workspace.shutdown()
+    workspace.close()
+
+    reopened = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(reopened)
+    reopened._refresh_notes()
+
+    assert reopened._open_note_ids == [first.id, second.id]
+    assert reopened._current_note_id == second.id
+    assert reopened._favorite_note_ids == {first.id}
+    assert reopened._recent_note_ids[:2] == [second.id, first.id]
+    reopened.shutdown()
+    reopened.close()
