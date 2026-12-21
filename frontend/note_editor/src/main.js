@@ -380,6 +380,9 @@ function loadDocument(
 
   isLoadingDocument = false;
   setSaveStatus("");
+  if (bridge && typeof bridge.editorDocumentRendered === "function") {
+    bridge.editorDocumentRendered(documentGeneration);
+  }
   if (!editorInitialized) {
     editorInitialized = true;
     bridge.editorInitialized();

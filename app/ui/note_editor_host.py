@@ -264,6 +264,7 @@ class _NotePage(QWebEnginePage):
 
 class _NoteBridge(QObject):
     editor_initialized = pyqtSignal()
+    editor_document_rendered = pyqtSignal(int)
     documentLoaded = pyqtSignal(str, str, int, str, int)
     assetBaseChanged = pyqtSignal(str)
     paletteChanged = pyqtSignal("QVariantMap")
@@ -325,6 +326,13 @@ class _NoteBridge(QObject):
     def editorInitialized(self) -> None:
         if self._editor_ready:
             self.editor_initialized.emit()
+
+    @pyqtSlot(int)
+    def editorDocumentRendered(self, document_generation: int) -> None:
+        if isinstance(document_generation, bool) or not isinstance(document_generation, int):
+            return
+        if document_generation == self._document_generation:
+            self.editor_document_rendered.emit(document_generation)
 
     @pyqtSlot(str)
     @pyqtSlot(str, int)
@@ -418,6 +426,7 @@ class NoteEditorHost(QWidget):
     imageSaveFailed = pyqtSignal(str)
     saveFailed = pyqtSignal(str)
     startup_finished = pyqtSignal(bool)
+    document_rendered = pyqtSignal(int)
 
     def __init__(
         self,
@@ -482,6 +491,7 @@ class NoteEditorHost(QWidget):
         self._bridge.imageSaveFailed.connect(self.imageSaveFailed)
         self._bridge.saveFailed.connect(self.saveFailed)
         self._bridge.editor_initialized.connect(self._on_editor_initialized)
+        self._bridge.editor_document_rendered.connect(self.document_rendered)
         self._channel = QWebChannel(self._page)
         self._channel.registerObject("noteBridge", self._bridge)
         self._page.setWebChannel(self._channel)
