@@ -189,7 +189,8 @@ def test_main_navigation_preserves_the_page_when_opening_stickies(qtbot, notes, 
     assert workspace.width() <= 440
     assert workspace._assistant.isHidden()
     assert workspace._reopen_agent_button.isVisible()
-    assert workspace._current_note_id == first.id
+    # The workspace scans the vault on a worker thread, so wait for the first note to open.
+    qtbot.waitUntil(lambda: workspace._current_note_id == first.id)
     for button in (
         workspace._new_note_button, workspace._new_folder_button,
         workspace._open_vault_button, workspace._change_vault_button,
@@ -206,7 +207,7 @@ def test_main_navigation_preserves_the_page_when_opening_stickies(qtbot, notes, 
     qtbot.keyClick(bar._compact_search, Qt.Key.Key_Return)
     assert bar._search_menu.isHidden()
     workspace.apply_search.assert_called_with("Second")
-    assert workspace._note_list.topLevelItemCount() == 1
+    qtbot.waitUntil(lambda: workspace._note_list.topLevelItemCount() == 1)
     assert workspace._note_list.topLevelItem(0).text(0) == "Second note"
     assert workspace._current_note_id == first.id
     window.resize(640, 700)
