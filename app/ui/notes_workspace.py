@@ -415,7 +415,6 @@ class NotesWorkspace(QWidget):
         self._note_load_request_id = 0
         self._note_load_pending = False
         self._pending_open_requests: list[tuple[int, bool, int | None]] = []
-        self._editor_display_pending = False
         self._load_workspace_state()
         self._build_ui()
         self._agent_edit_requested.connect(self._apply_agent_edit)
@@ -576,7 +575,6 @@ class NotesWorkspace(QWidget):
         editor_layout.addWidget(self._conflict_bar)
         self._editor = NoteEditorHost(editor_pane, vault_root=self._mgr.vault_dir)
         self._editor.startup_finished.connect(self.editor_startup_finished)
-        self._editor.document_rendered.connect(self._on_editor_document_rendered)
         self._editor.contentChanged.connect(self._on_editor_content_changed)
         self._editor.wikiLinkRequested.connect(self._open_wiki_link)
         self._editor.saveFailed.connect(self._on_save_failed)
@@ -1348,17 +1346,9 @@ class NotesWorkspace(QWidget):
 
     def _set_note_available(self, available: bool) -> None:
         self._favorite_button.setVisible(available)
-        self._editor.setVisible(available and not self._editor_display_pending)
+        self._editor.setVisible(available)
         self._placeholder.setVisible(not available)
         self._assistant.set_note_available(available)
-
-    def _on_editor_document_rendered(self, document_generation: int) -> None:
-        if not self._editor_display_pending:
-            return
-        if document_generation != self._editor.document_generation:
-            return
-        self._editor_display_pending = False
-        self._editor.setVisible(True)
 
     def _on_note_selected(self, current: QTreeWidgetItem | None, _previous: QTreeWidgetItem | None) -> None:
         if self._note_list._mouse_press_active:
@@ -1629,8 +1619,6 @@ class NotesWorkspace(QWidget):
         note_path = self._mgr.vault.resolve_path(note.source_path) if note.source_path else None
         if note_path is not None and not note_path.is_file():
             note_path = None
-        self._editor_display_pending = True
-        self._editor.setVisible(False)
         self._editor.set_document(
             note.content,
             note.title,
@@ -1646,7 +1634,6 @@ class NotesWorkspace(QWidget):
         self._set_note_available(True)
 
     def _clear_note(self) -> None:
-        self._editor_display_pending = False
         self._current_note_id = None
         self._loaded_content = ""
         self._loaded_title = ""

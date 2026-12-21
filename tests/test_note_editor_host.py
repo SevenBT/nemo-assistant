@@ -188,6 +188,7 @@ def test_bridge_ignores_unsupported_external_schemes():
 def test_hidden_note_editor_finishes_startup_after_codemirror_is_ready(qtbot):
     host = NoteEditorHost()
     qtbot.addWidget(host)
+    host.resize(640, 480)
     host.set_document("# Draft", "Draft", 7)
     loads = []
     host._view.loadStarted.connect(lambda: loads.append(True))
@@ -211,7 +212,13 @@ def test_hidden_note_editor_finishes_startup_after_codemirror_is_ready(qtbot):
     qtbot.waitUntil(lambda: bool(heading_result), timeout=3_000)
     assert heading_result == [True]
 
-    host.show()
+    with qtbot.waitSignal(host.document_rendered, timeout=5_000) as rendered:
+        host.show()
+        assert host._view.isVisible()
+        assert host.childAt(host.rect().center()) is host._cover
+        assert host._cover.palette().window().color() == host._page.backgroundColor()
+    assert rendered.args == [host.document_generation]
+    assert host._cover.isHidden()
     assert loads == [True]
     host.close()
 

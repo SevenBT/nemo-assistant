@@ -71,6 +71,7 @@ let statusTimer = 0;
 let isLoadingDocument = false;
 let isApplyingAgentContent = false;
 let documentGeneration = 0;
+let documentPaintFrame = 0;
 let imageSaveInFlight = null;
 const pendingImageSaves = [];
 
@@ -380,14 +381,34 @@ function loadDocument(
 
   isLoadingDocument = false;
   setSaveStatus("");
-  if (bridge && typeof bridge.editorDocumentRendered === "function") {
-    bridge.editorDocumentRendered(documentGeneration);
-  }
+  scheduleDocumentRendered();
   if (!editorInitialized) {
     editorInitialized = true;
     bridge.editorInitialized();
   }
 }
+
+function scheduleDocumentRendered() {
+  window.cancelAnimationFrame(documentPaintFrame);
+  if (document.hidden || typeof bridge?.editorDocumentRendered !== "function") {
+    return;
+  }
+  const generation = documentGeneration;
+  // Give the visible editor a rendering opportunity before removing the Qt cover.
+  documentPaintFrame = window.requestAnimationFrame(() => {
+    documentPaintFrame = window.requestAnimationFrame(() => {
+      if (!document.hidden) {
+        bridge.editorDocumentRendered(generation);
+      }
+    });
+  });
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (editor) {
+    scheduleDocumentRendered();
+  }
+});
 
 function connectBridge(noteBridge) {
   bridge = noteBridge;

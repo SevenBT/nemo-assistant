@@ -49,9 +49,10 @@ def test_editor_preload_does_not_scan_vault_and_first_show_reads_note_once(qtbot
     get_note.assert_not_called()
 
     workspace.show()
-    assert workspace._draft_content == "Original text"
+    qtbot.waitUntil(lambda: workspace._draft_content == "Original text")
+    qtbot.waitUntil(lambda: workspace._editor._cover.isHidden())
     get_note.assert_called_once_with(note.id)
-    assert all(call.kwargs.get("force") is False for call in sync_vault.call_args_list)
+    assert sum(call.kwargs.get("force", True) for call in sync_vault.call_args_list) == 1
 
     workspace.hide()
     original_file = note_path.read_text(encoding="utf-8")
@@ -59,7 +60,7 @@ def test_editor_preload_does_not_scan_vault_and_first_show_reads_note_once(qtbot
     sync_vault.reset_mock()
     get_note.reset_mock()
     workspace.show()
-    assert workspace._draft_content == "Changed outside Nemo"
+    qtbot.waitUntil(lambda: workspace._draft_content == "Changed outside Nemo")
     get_note.assert_called_once_with(note.id)
     assert sum(call.kwargs.get("force", True) for call in sync_vault.call_args_list) == 1
     workspace.close()

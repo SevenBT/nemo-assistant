@@ -14,7 +14,7 @@ from threading import Lock, Thread
 from urllib.parse import quote, unquote, urlsplit
 
 from PyQt6.QtCore import QObject, Qt, QUrl, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices
+from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices, QPainter, QPalette
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineCore import (
     QWebEnginePage,
@@ -24,7 +24,7 @@ from PyQt6.QtWebEngineCore import (
     QWebEngineUrlRequestInterceptor,
 )
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QStackedLayout, QWidget
 from qfluentwidgets import Theme
 
 from app.config.runtime_paths import BUNDLE_DIR
@@ -415,6 +415,13 @@ def _stop_server(server: ThreadingHTTPServer, thread: Thread) -> None:
     thread.join(timeout=2)
 
 
+class _EditorCover(QWidget):
+    def paintEvent(self, event) -> None:
+        # autoFillBackground would let Qt skip drawing the view underneath.
+        painter = QPainter(self)
+        painter.fillRect(event.rect(), self.palette().window())
+
+
 class NoteEditorHost(QWidget):
     """QWebEngine-based Markdown editor host with a loopback-only resource boundary."""
 
@@ -457,10 +464,12 @@ class NoteEditorHost(QWidget):
         self._view: QWebEngineView | None = None
         self._editor_url: QUrl | None = None
         self._load_started = False
+        self._load_failed = False
         self._startup_finished = False
         self._retry_on_show = False
 
-        layout = QVBoxLayout(self)
+        layout = QStackedLayout(self)
+        layout.setStackingMode(QStackedLayout.StackingMode.StackAll)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         index_path = self._resource_root / "index.html"
@@ -491,7 +500,7 @@ class NoteEditorHost(QWidget):
         self._bridge.imageSaveFailed.connect(self.imageSaveFailed)
         self._bridge.saveFailed.connect(self.saveFailed)
         self._bridge.editor_initialized.connect(self._on_editor_initialized)
-        self._bridge.editor_document_rendered.connect(self.document_rendered)
+        self._bridge.editor_document_rendered.connect(self._on_document_rendered)
         self._channel = QWebChannel(self._page)
         self._channel.registerObject("noteBridge", self._bridge)
         self._page.setWebChannel(self._channel)
@@ -501,6 +510,11 @@ class NoteEditorHost(QWidget):
         self._view.loadFinished.connect(self._on_load_finished)
         self._page.renderProcessTerminated.connect(self._on_load_failed)
         layout.addWidget(self._view)
+
+        # Keep the view visible so WebEngine can produce a frame beneath the cover.
+        self._cover = _EditorCover(self)
+        layout.addWidget(self._cover)
+        layout.setCurrentWidget(self._cover)
         self._apply_palette()
         QApplication.instance().paletteChanged.connect(self._apply_palette)
 
@@ -524,20 +538,29 @@ class NoteEditorHost(QWidget):
         if self._view is None or self._editor_url is None:
             self._finish_startup(False)
             return
+        self._load_failed = False
+        self._cover.show()
         self._view.load(self._editor_url)
 
     def _on_editor_initialized(self) -> None:
         self._finish_startup(True)
+
+    def _on_document_rendered(self, document_generation: int) -> None:
+        self._cover.hide()
+        self.document_rendered.emit(document_generation)
 
     def _on_load_finished(self, ok: bool) -> None:
         if not ok:
             self._on_load_failed()
 
     def _on_load_failed(self, *_args) -> None:
-        if self._view is None or self._startup_finished or not self._load_started:
+        if self._view is None or not self._load_started:
             return
-        self._retry_on_show = not self.isVisible()
-        self._finish_startup(False)
+        self._load_failed = True
+        self._cover.hide()
+        if not self._startup_finished:
+            self._retry_on_show = not self.isVisible()
+            self._finish_startup(False)
 
     def _finish_startup(self, ok: bool) -> None:
         if not self._startup_finished:
@@ -549,7 +572,11 @@ class NoteEditorHost(QWidget):
         if self._page is None or self._bridge is None:
             return
         theme = get_current_theme()
-        self._page.setBackgroundColor(QColor(theme["surface_solid"]))
+        surface = QColor(theme["surface_solid"])
+        palette = self._cover.palette()
+        palette.setColor(QPalette.ColorRole.Window, surface)
+        self._cover.setPalette(palette)
+        self._page.setBackgroundColor(surface)
         self._bridge.set_palette({
             "scheme": "dark" if theme["mode"] == Theme.DARK else "light",
             "surface": theme["surface_solid"],
@@ -625,6 +652,8 @@ class NoteEditorHost(QWidget):
             encoded_directory = "" if directory == "." else quote(directory, safe="/") + "/"
             asset_base_url = f"http://127.0.0.1:{self._server.server_port}/vault/{encoded_directory}"
         if self._bridge is not None:
+            if not self._load_failed:
+                self._cover.show()
             self._bridge.set_document(
                 content, title, revision, asset_base_url, self._document_generation,
             )
