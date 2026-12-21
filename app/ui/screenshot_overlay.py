@@ -33,6 +33,7 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QScreen,
 )
 from PyQt6.QtWidgets import (
     QAbstractButton,
@@ -66,6 +67,11 @@ from app.ui.screenshot_text_selection import (
 )
 
 OVERLAY_ALPHA = 80
+CAPTURE_WINDOW_FLAGS = (
+    Qt.WindowType.FramelessWindowHint
+    | Qt.WindowType.Tool
+    | Qt.WindowType.WindowStaysOnTopHint
+)
 BORDER_WIDTH = 2
 HANDLE_RADIUS = 6
 SELECTION_ACCENT = QColor("#BDBDBD")
@@ -202,6 +208,63 @@ _SNIP_CHROME = {
 }
 
 
+class _PreviewCanvas(QWidget):
+    """Paint and handle input in the shared, desktop-wide logical coordinates."""
+
+    def __init__(self, owner: "ScreenshotOverlay", window: QWidget, viewport: QRect):
+        super().__init__(window)
+        self._owner = owner
+        self.viewport = viewport
+        self.setGeometry(QRect(-viewport.topLeft(), owner.size()))
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        self._owner._paint_preview(painter, self.viewport)
+
+    def _forward_mouse(self, event: QMouseEvent, handler):
+        # Use the event's screen position even while another screen owns the mouse grab.
+        global_pos = event.globalPosition()
+        local_pos = global_pos - QPointF(self._owner.geometry().topLeft())
+        mapped = QMouseEvent(
+            event.type(), local_pos, global_pos, event.button(),
+            event.buttons(), event.modifiers(), event.pointingDevice(),
+        )
+        handler(mapped)
+        event.setAccepted(mapped.isAccepted())
+
+    def mousePressEvent(self, event: QMouseEvent):
+        self._forward_mouse(event, self._owner.mousePressEvent)
+
+    def mouseMoveEvent(self, event: QMouseEvent):
+        self._forward_mouse(event, self._owner.mouseMoveEvent)
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        self._forward_mouse(event, self._owner.mouseReleaseEvent)
+
+    def keyPressEvent(self, event: QKeyEvent):
+        self._owner.keyPressEvent(event)
+
+
+class _ScreenPreview(QWidget):
+    def __init__(self, owner: "ScreenshotOverlay", screen: QScreen):
+        super().__init__(flags=CAPTURE_WINDOW_FLAGS)
+        self._owner = owner
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setScreen(screen)
+        geometry = screen.geometry()
+        self.setGeometry(geometry)
+        self.canvas = _PreviewCanvas(
+            owner, self, geometry.translated(-owner.geometry().topLeft()),
+        )
+
+    def closeEvent(self, event):
+        self._owner._cancel_capture()
+        super().closeEvent(event)
+
+
 class ScreenshotOverlay(QWidget):
     """Fullscreen region-selection overlay.
 
@@ -220,6 +283,8 @@ class ScreenshotOverlay(QWidget):
         ocr_engine_service: OcrEngineService,
     ):
         super().__init__(parent)
+        self._previews: list[_ScreenPreview] = []
+        self._action_shortcuts = []
         self._ocr_engine_service = ocr_engine_service
         # OCR follows the app theme; capture chrome uses a paired dark palette.
         self._theme = style.get_current_theme()
@@ -281,19 +346,83 @@ class ScreenshotOverlay(QWidget):
         self._setup_window()
         self._capture_frozen()
         self._ocr_done.connect(self._on_ocr_ready)
-        self._install_action_shortcuts()
+        self._install_action_shortcuts(self)
 
-    def _install_action_shortcuts(self):
+    def show_capture(self) -> None:
+        screens = QApplication.screens()
+        if len(screens) <= 1:
+            self.show()
+            return
+        for screen in screens:
+            preview = _ScreenPreview(self, screen)
+            self._previews.append(preview)
+            self._install_action_shortcuts(preview)
+        for preview in self._previews:
+            preview.showFullScreen()
+
+    def activate_capture(self) -> None:
+        if self._capture_is_active():
+            return
+        canvas = self._canvas_at(self._desktop_point(QCursor.pos()))
+        window = canvas.window()
+        if window.isVisible():
+            window.raise_()
+            window.activateWindow()
+            canvas.setFocus()
+
+    def _capture_is_active(self) -> bool:
+        return any(window.isVisible() and window.isActiveWindow() for window in self._previews or [self])
+
+    def hide(self) -> None:
+        for preview in self._previews:
+            preview.hide()
+        super().hide()
+
+    def _desktop_point(self, point: QPoint) -> QPoint:
+        if self._previews:
+            return point - self.geometry().topLeft()
+        return self.mapFromGlobal(point)
+
+    def _canvas_at(self, point: QPoint) -> QWidget:
+        for preview in self._previews:
+            if preview.canvas.viewport.contains(point):
+                return preview.canvas
+        return self._previews[0].canvas if self._previews else self
+
+    def _panel_canvas(self) -> QWidget:
+        return self._canvas_at(self._desktop_point(self._end))
+
+    def _canvas_bounds(self, canvas: QWidget) -> QRect:
+        return canvas.viewport if isinstance(canvas, _PreviewCanvas) else self.rect()
+
+    def _focus_canvas(self) -> None:
+        canvas = self._canvas_at(self._desktop_point(QCursor.pos()))
+        for preview in self._previews:
+            if preview.isActiveWindow():
+                canvas = preview.canvas
+                break
+        canvas.setFocus()
+
+    def _update_previews(self) -> None:
+        for preview in self._previews:
+            preview.canvas.update()
+        self.update()
+
+    def _set_capture_cursor(self, shape: Qt.CursorShape) -> None:
+        for preview in self._previews:
+            preview.canvas.setCursor(shape)
+        self.setCursor(shape)
+
+    def _install_action_shortcuts(self, window: QWidget):
         from PyQt6.QtGui import QShortcut
         bindings = read_hotkeys()
-        self._action_shortcuts = []
         seen = set()
         for action in get_hotkey_actions():
             combo = normalize_combo(bindings.get(action.id, ""))
             if action.scope != "screenshot" or not combo or combo in seen:
                 continue
             seen.add(combo)
-            shortcut = QShortcut(QKeySequence(combo.replace("win+", "Meta+")), self)
+            shortcut = QShortcut(QKeySequence(combo.replace("win+", "Meta+")), window)
             shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
             shortcut.setAutoRepeat(False)
             shortcut.activated.connect(lambda key=action.id: self.trigger_shortcut(key))
@@ -301,7 +430,7 @@ class ScreenshotOverlay(QWidget):
 
     def trigger_shortcut(self, action: str) -> bool:
         """Screenshot operations are local to a visible, selected capture region."""
-        if (not self.isVisible() or not self.isActiveWindow()
+        if (not self._capture_is_active()
                 or self._state != "SELECTED" or not self._has_selection()
                 or self._text_editor is not None or self._draft_annotation is not None):
             return False
@@ -313,11 +442,7 @@ class ScreenshotOverlay(QWidget):
     # ── Window ─────────────────────────────────────────────────────────
 
     def _setup_window(self):
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.Tool
-            | Qt.WindowType.WindowStaysOnTopHint
-        )
+        self.setWindowFlags(CAPTURE_WINDOW_FLAGS)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -339,8 +464,8 @@ class ScreenshotOverlay(QWidget):
 
     def _normalized_rect_local(self) -> QRect:
         r = QRect(
-            self.mapFromGlobal(self._start),
-            self.mapFromGlobal(self._end),
+            self._desktop_point(self._start),
+            self._desktop_point(self._end),
         ).normalized()
         if r.width() < 4 and r.height() < 4:
             return QRect()
@@ -399,7 +524,7 @@ class ScreenshotOverlay(QWidget):
     def _update_hover_cursor(self, pos: QPoint) -> None:
         if self._is_on_panel(pos):
             self._clear_resize_cursor()
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self._set_capture_cursor(Qt.CursorShape.ArrowCursor)
             return
         if self._state == "SELECTED":
             edge = self._edge_at(pos) if self._draft_annotation is None else ""
@@ -408,7 +533,7 @@ class ScreenshotOverlay(QWidget):
                 return
             self._clear_resize_cursor()
             inside = self._normalized_rect_local().contains(pos)
-            self.setCursor(
+            self._set_capture_cursor(
                 Qt.CursorShape.CrossCursor if inside else Qt.CursorShape.ArrowCursor
             )
 
@@ -499,7 +624,7 @@ class ScreenshotOverlay(QWidget):
             return
 
         self._hide_ocr_panel()
-        self._toolbar = QFrame(self)
+        self._toolbar = QFrame(self._panel_canvas())
         self._toolbar.setCursor(Qt.CursorShape.ArrowCursor)
         self._toolbar.setObjectName("snipToolbar")
         self._toolbar.setStyleSheet(self._toolbar_qss)
@@ -617,7 +742,7 @@ class ScreenshotOverlay(QWidget):
             )
             main_row.addWidget(btn)
 
-        self._property_bar = QFrame(self)
+        self._property_bar = QFrame(self._toolbar.parentWidget())
         self._property_bar.setCursor(Qt.CursorShape.ArrowCursor)
         self._property_bar.setObjectName("snipProperties")
         self._property_bar.setStyleSheet(self._toolbar_qss)
@@ -781,8 +906,8 @@ class ScreenshotOverlay(QWidget):
             self._property_bar.show()
         self._update_annotation_property_buttons()
         self._resize_toolbar()
-        self._update_hover_cursor(self.mapFromGlobal(QCursor.pos()))
-        self.update()
+        self._update_hover_cursor(self._desktop_point(QCursor.pos()))
+        self._update_previews()
         QTimer.singleShot(0, self._position_toolbar)
 
     def _deactivate_tool(self) -> None:
@@ -795,8 +920,8 @@ class ScreenshotOverlay(QWidget):
         if self._property_bar is not None:
             self._property_bar.hide()
         self._resize_toolbar()
-        self._update_hover_cursor(self.mapFromGlobal(QCursor.pos()))
-        self.update()
+        self._update_hover_cursor(self._desktop_point(QCursor.pos()))
+        self._update_previews()
         QTimer.singleShot(0, self._position_toolbar)
 
     def _update_shape_buttons(self) -> None:
@@ -851,14 +976,14 @@ class ScreenshotOverlay(QWidget):
             return
         self._redo_annotations.append(self._annotations.pop())
         self._update_history_buttons()
-        self.update()
+        self._update_previews()
 
     def _redo_annotation(self) -> None:
         if not self._redo_annotations:
             return
         self._annotations.append(self._redo_annotations.pop())
         self._update_history_buttons()
-        self.update()
+        self._update_previews()
 
     def _update_history_buttons(self) -> None:
         if self._undo_btn is not None:
@@ -896,7 +1021,7 @@ class ScreenshotOverlay(QWidget):
             self._next_number += 1
             self._redo_annotations.clear()
             self._update_history_buttons()
-            self.update()
+            self._update_previews()
             return
 
         self._draft_annotation = ScreenshotAnnotation(
@@ -923,7 +1048,7 @@ class ScreenshotOverlay(QWidget):
                 draft.points.append(local)
         else:
             draft.points[-1] = local
-        self.update()
+        self._update_previews()
 
     def _finish_annotation_drag(self) -> None:
         draft = self._draft_annotation
@@ -941,11 +1066,13 @@ class ScreenshotOverlay(QWidget):
             self._annotations.append(draft)
             self._redo_annotations.clear()
             self._update_history_buttons()
-        self.update()
+        self._update_previews()
 
     def _begin_text_edit(self, pos: QPoint, local: QPoint) -> None:
         self._finish_text_edit()
-        editor = QLineEdit(self)
+        canvas = self._canvas_at(pos)
+        bounds = self._canvas_bounds(canvas)
+        editor = QLineEdit(canvas)
         editor.setObjectName("annotationTextEditor")
         editor.setPlaceholderText(t("screenshot.tool.textPlaceholder"))
         editor.setStyleSheet(
@@ -953,10 +1080,10 @@ class ScreenshotOverlay(QWidget):
             " border: 1px solid #A0A0A0; border-radius: 4px;"
             " padding: 3px 6px; font-size: 14px; }"
         )
-        width = min(260, max(120, self.width() - pos.x() - 8))
+        width = min(260, max(120, bounds.right() - pos.x() - 7))
         editor.setFixedSize(width, 32)
-        x = min(pos.x(), self.width() - width - 4)
-        y = min(max(0, pos.y()), self.height() - 36)
+        x = min(pos.x(), bounds.right() + 1 - width - 4)
+        y = min(max(bounds.top(), pos.y()), bounds.bottom() + 1 - 36)
         editor.move(x, y)
         self._text_editor = editor
         self._text_editor_pos = local
@@ -987,7 +1114,7 @@ class ScreenshotOverlay(QWidget):
         )
         self._redo_annotations.clear()
         self._update_history_buttons()
-        self.update()
+        self._update_previews()
 
     def _annotated_crop(self, rect: QRect) -> QPixmap:
         """Crop the frozen image and bake annotations into physical pixels."""
@@ -1019,8 +1146,10 @@ class ScreenshotOverlay(QWidget):
             y = toolbar.bottom() + gap
         else:
             y = toolbar.top() - property_height - gap
-        x = max(6, min(toolbar.left(), self.width() - self._property_bar.width() - 6))
-        self._property_bar.move(int(x), int(max(6, y)))
+        bounds = self._canvas_bounds(self._property_bar.parentWidget())
+        right = bounds.right() + 1 - self._property_bar.width() - gap
+        x = max(bounds.left() + gap, min(toolbar.left(), right))
+        self._property_bar.move(x, max(bounds.top() + gap, y))
         self._property_bar.raise_()
 
     def _position_panel(self, panel: QFrame | None):
@@ -1032,16 +1161,17 @@ class ScreenshotOverlay(QWidget):
         th = panel.height()
         margin = 6
 
-        x = r.left()
-        y = r.bottom() + margin
+        bounds = self._canvas_bounds(panel.parentWidget())
+        bottom = min(r.bottom(), bounds.bottom())
+        y = bottom + margin
+        if y + th > bounds.bottom() + 1:
+            y = max(r.top(), bounds.top()) - th - margin
+        if y < bounds.top():
+            y = bottom + margin
 
-        if y + th > self.height():
-            y = r.top() - th - margin
-        if y < 0:
-            y = r.bottom() + margin
-
-        x = max(0, min(max(margin, x), self.width() - tw - margin))
-        y = max(0, min(y, self.height() - th - margin))
+        right = bounds.right() + 1 - tw - margin
+        x = max(bounds.left(), min(max(bounds.left() + margin, r.left()), right))
+        y = max(bounds.top(), min(y, bounds.bottom() + 1 - th - margin))
         panel.move(x, y)
 
     def _hide_toolbar(self):
@@ -1115,13 +1245,13 @@ class ScreenshotOverlay(QWidget):
 
         self._hide_toolbar()
         self._state = "OCR_SELECTING" if select_text else "OCR_EDIT"
-        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self._set_capture_cursor(Qt.CursorShape.ArrowCursor)
         panel_text = t(
             "screenshot.selectText.recognizing"
             if select_text else "screenshot.ocr.recognizing"
         )
         self._show_ocr_panel(panel_text, select_text=select_text)
-        self.update()
+        self._update_previews()
 
         img = pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
         if img.isNull():
@@ -1173,8 +1303,8 @@ class ScreenshotOverlay(QWidget):
             if not self._text_boxes else t("screenshot.selectText.placeholder")
         )
         self._ocr_edit.clear()
-        self.setFocus()
-        self.update()
+        self._focus_canvas()
+        self._update_previews()
 
 
     # ── OCR editor panel ───────────────────────────────────────────────
@@ -1183,7 +1313,7 @@ class ScreenshotOverlay(QWidget):
         if self._ocr_panel:
             return
 
-        self._ocr_panel = QFrame(self)
+        self._ocr_panel = QFrame(self._panel_canvas())
         self._ocr_panel.setCursor(Qt.CursorShape.ArrowCursor)
         self._ocr_panel.setObjectName("ocrPanel")
         self._ocr_panel.setStyleSheet(self._toolbar_qss)
@@ -1311,7 +1441,7 @@ class ScreenshotOverlay(QWidget):
             if text != self._ocr_edit.toPlainText():
                 self._ocr_edit.setPlainText(text)
             self._ocr_edit.setReadOnly(not text)
-        self.update()
+        self._update_previews()
 
     def _draw_text_selection(self, painter: QPainter, clip_rect: QRect) -> None:
         painter.save()
@@ -1338,34 +1468,37 @@ class ScreenshotOverlay(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
+        self._paint_preview(p, self.rect())
+
+    def _paint_preview(self, p: QPainter, viewport: QRect):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         # Draw the frozen desktop snapshot as the base layer; the dim overlay
         # and selection chrome paint on top. This is what makes the screen look
         # "locked" — selection happens against a still image, not the live screen.
         if not self._frozen.isNull():
-            p.drawPixmap(self.rect(), self._frozen)
+            p.drawPixmap(QPoint(), self._frozen)
 
         r_local = self._normalized_rect_local()
 
         if self._state in ("IDLE", "OCR_EDIT", "OCR_SELECTING"):
             if self._state in ("OCR_EDIT", "OCR_SELECTING"):
                 # Show a lighter overlay during OCR editing
-                p.fillRect(self.rect(), QColor(0, 0, 0, OVERLAY_ALPHA))
+                p.fillRect(viewport, QColor(0, 0, 0, OVERLAY_ALPHA))
                 if r_local.isValid():
                     full = QPainterPath()
-                    full.addRect(self.rect().toRectF())
+                    full.addRect(viewport.toRectF())
                     cutout = QPainterPath()
                     cutout.addRect(r_local.toRectF())
                     p.fillPath(full.subtracted(cutout), QColor(0, 0, 0, OVERLAY_ALPHA))
             else:
-                p.fillRect(self.rect(), QColor(0, 0, 0, OVERLAY_ALPHA))
+                p.fillRect(viewport, QColor(0, 0, 0, OVERLAY_ALPHA))
                 p.setPen(QColor(255, 255, 255, 160))
                 font = QFont()
                 font.setPointSize(14)
                 p.setFont(font)
                 p.drawText(
-                    self.rect(),
+                    viewport,
                     Qt.AlignmentFlag.AlignCenter,
                     t("screenshot.selectHint"),
                 )
@@ -1375,7 +1508,7 @@ class ScreenshotOverlay(QWidget):
         if r_local.isValid():
             # Mask outside selection
             full = QPainterPath()
-            full.addRect(self.rect().toRectF())
+            full.addRect(viewport.toRectF())
             cutout = QPainterPath()
             cutout.addRect(r_local.toRectF())
             p.fillPath(full.subtracted(cutout), overlay)
@@ -1413,13 +1546,13 @@ class ScreenshotOverlay(QWidget):
             self._draw_handles(p, r_local)
 
             # ── Size label ──
-            self._draw_size_label(p, r_local)
+            self._draw_size_label(p, r_local, viewport)
         else:
-            p.fillRect(self.rect(), overlay)
+            p.fillRect(viewport, overlay)
 
     def _set_guide_opacity(self, value: float) -> None:
         self._guide_opacity = float(value)
-        self.update()
+        self._update_previews()
 
     def _show_center_guides(self) -> None:
         self._guide_fade.stop()
@@ -1462,9 +1595,11 @@ class ScreenshotOverlay(QWidget):
         for point in points:
             p.drawEllipse(QPointF(point), HANDLE_RADIUS, HANDLE_RADIUS)
 
-    def _draw_size_label(self, p: QPainter, r: QRect):
+    def _draw_size_label(self, p: QPainter, r: QRect, viewport: QRect):
+        if not viewport.contains(r.topLeft()):
+            return
         dpr = max(1.0, self._frozen.devicePixelRatio())
-        origin = self.mapToGlobal(r.topLeft())
+        origin = self._normalized_rect().topLeft()
         label = self._format_pixel_label(origin, r, dpr)
         font = QFont()
         font.setPointSize(10)
@@ -1476,10 +1611,10 @@ class ScreenshotOverlay(QWidget):
 
         label_x = r.left()
         label_y = r.top() - text_h
-        if label_y < 0:
+        if label_y < viewport.top():
             label_y = r.top() + 4
-        if label_x + text_w > self.width():
-            label_x = self.width() - text_w - 4
+        if label_x + text_w > viewport.right() + 1:
+            label_x = viewport.right() + 1 - text_w - 4
 
         label_rect = QRect(int(label_x), int(label_y), text_w, text_h)
         p.setPen(Qt.PenStyle.NoPen)
@@ -1517,7 +1652,7 @@ class ScreenshotOverlay(QWidget):
             self._ocr_panel,
         ):
             self._clear_resize_cursor()
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self._set_capture_cursor(Qt.CursorShape.ArrowCursor)
         return super().eventFilter(obj, event)
 
     def _is_on_panel(self, pos) -> bool:
@@ -1547,7 +1682,7 @@ class ScreenshotOverlay(QWidget):
             if self._state == "OCR_SELECTING":
                 return
             if self._state == "OCR_SELECT":
-                self.setFocus()
+                self._focus_canvas()
                 if self._is_near_text_box(pos):
                     self._text_drag_anchor = event.position()
                     self._update_text_selection(event.position())
@@ -1594,9 +1729,9 @@ class ScreenshotOverlay(QWidget):
             self._start = event.globalPosition().toPoint()
             self._end = self._start
             self._state = "DRAGGING"
-            self.setCursor(Qt.CursorShape.CrossCursor)
+            self._set_capture_cursor(Qt.CursorShape.CrossCursor)
             self._show_center_guides()
-            self.update()
+            self._update_previews()
 
         elif event.button() == Qt.MouseButton.RightButton:
             if self._is_on_panel(pos):
@@ -1614,8 +1749,9 @@ class ScreenshotOverlay(QWidget):
         if self._dragging_panel and self._ocr_panel:
             new_pos = event.position().toPoint() - self._panel_drag_offset
             pw, ph = self._ocr_panel.width(), self._ocr_panel.height()
-            x = max(0, min(new_pos.x(), self.width() - pw))
-            y = max(0, min(new_pos.y(), self.height() - ph))
+            bounds = self._canvas_bounds(self._ocr_panel.parentWidget())
+            x = max(bounds.left(), min(new_pos.x(), bounds.right() + 1 - pw))
+            y = max(bounds.top(), min(new_pos.y(), bounds.bottom() + 1 - ph))
             self._ocr_panel.move(x, y)
             return
 
@@ -1627,7 +1763,7 @@ class ScreenshotOverlay(QWidget):
                 if self._is_near_text_box(event.position().toPoint())
                 else Qt.CursorShape.ArrowCursor
             )
-            self.setCursor(cursor)
+            self._set_capture_cursor(cursor)
             return
 
         if self._state == "RESIZING":
@@ -1636,7 +1772,7 @@ class ScreenshotOverlay(QWidget):
 
         if self._state == "DRAGGING":
             self._end = event.globalPosition().toPoint()
-            self.update()
+            self._update_previews()
             return
 
         # Use an arrow outside the selection and on panels, while retaining
@@ -1673,7 +1809,7 @@ class ScreenshotOverlay(QWidget):
                 QPoint(point.x() + dx, point.y() + dy)
                 for point in original_points
             ]
-        self.update()
+        self._update_previews()
         # Reposition toolbar without recreating it
         QTimer.singleShot(0, self._position_toolbar)
 
@@ -1696,7 +1832,7 @@ class ScreenshotOverlay(QWidget):
                 self._resize_annotation_snapshot = []
                 self._fade_center_guides()
                 self._update_hover_cursor(event.position().toPoint())
-                self.update()
+                self._update_previews()
                 # Reposition toolbar after resize
                 QTimer.singleShot(0, self._position_toolbar)
                 return
@@ -1705,7 +1841,7 @@ class ScreenshotOverlay(QWidget):
                 if self._has_selection():
                     self._state = "SELECTED"
                     self._fade_center_guides()
-                    self.update()
+                    self._update_previews()
                     self._show_toolbar()
                     self._update_hover_cursor(event.position().toPoint())
                 else:
@@ -1790,8 +1926,12 @@ class ScreenshotOverlay(QWidget):
         super().keyPressEvent(event)
 
     def closeEvent(self, event):
+        self.hide()
         self._guide_fade.stop()
         self._clear_resize_cursor()
         self._hide_ocr_panel()
+        for preview in self._previews:
+            preview.deleteLater()
+        self._previews.clear()
         self.closed.emit()
         super().closeEvent(event)

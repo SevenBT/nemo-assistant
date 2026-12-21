@@ -370,23 +370,11 @@ def test_capture_entrance_is_single_and_native_close_restores_global_hooks(short
             self.activation_requests = 0
             overlays.append(self)
 
-        def show(self):
+        def show_capture(self):
             pass
 
-        def activateWindow(self):
+        def activate_capture(self):
             self.activation_requests += 1
-
-        def isVisible(self):
-            return True
-
-        def isActiveWindow(self):
-            return self.activation_requests >= 2
-
-        def raise_(self):
-            pass
-
-        def setFocus(self):
-            pass
 
     monkeypatch.setattr(capture_module, "ScreenshotOverlay", Overlay)
     window = QWidget()

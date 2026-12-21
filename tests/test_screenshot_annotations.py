@@ -77,7 +77,7 @@ def test_undo_and_redo_move_annotations_between_stacks():
         _annotations=[annotation],
         _redo_annotations=[],
         _update_history_buttons=lambda: None,
-        update=lambda: None,
+        _update_previews=lambda: None,
     )
 
     ScreenshotOverlay._undo_annotation(owner)
