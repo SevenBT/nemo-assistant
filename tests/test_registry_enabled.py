@@ -1,5 +1,10 @@
+import json
+from pathlib import Path
+
+import pytest
+
 from app.tools.base import BuiltinTool
-from app.tools.registry import ToolErrorType, ToolRegistry
+from app.tools.registry import HIGH_RISK_TOOLS, ToolErrorType, ToolRegistry
 
 
 class _RecordingTool(BuiltinTool):
@@ -74,6 +79,15 @@ def test_registry_exposes_and_applies_enabled_tool_states():
     assert registry.get_openai_functions() == [enabled_tool.to_openai_function()]
     assert registry.tool_names == [enabled_tool.name, disabled_tool.name]
     assert seeded_states == {disabled_tool.name: False, enabled_tool.name: False}
+
+
+@pytest.mark.parametrize("tool", sorted(HIGH_RISK_TOOLS))
+def test_example_config_explicitly_disables_high_risk_tools(tool):
+    path = Path(__file__).resolve().parents[1] / "config/app_config.example.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    assert config["Tools"]["ToolStates"].get(tool) is False, (
+        f"Set Tools.ToolStates.{tool} to false in {path.name}"
+    )
 
 
 def test_registry_returns_not_found_error_for_unknown_tool():
