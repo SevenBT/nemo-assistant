@@ -146,30 +146,10 @@ UI 仍负责构建本轮输入和展示，`AgentThread` 接收已组装的依赖
 不改变现有会话、Trace、checkpoint 磁盘格式，尽量让回退只涉及代码。
 本次已完成 P1–P4，继续保留单一 Agent 循环；尚未拆成独立安装包。
 
-## 7. 验证与完成标准
+## 7. 验证
 
-优先扩展现有测试，新增测试围绕边界行为和兼容风险：
-
-1. 导入检查同时扫描顶层、类型检查及函数内导入；用独立进程禁止加载桌面配置、keyring、业务存储后导入核心并完成脚本模型运行。
-2. 工具适配与原注册器对照：禁用工具不执行、类型转换及校验一致、只重试 retry-safe 工具、结果格式及未知错误映射一致。
-3. 运行回归：只读并发/写操作串行、工具结果保持调用顺序、软拒绝、致命错误、失败计数、max-turns 收尾与取消资源关闭。
-4. 消息回归：多轮、压缩、工具反馈和返回历史保留服务商元数据与多模态内容；原参数不受 `_session_id` 注入或 Hook 嵌套修改污染。
-5. 存储回归：空后端零业务落盘，文件后端读取旧 checkpoint，隔离后端不访问默认目录；checkpoint 失败与 Trace 失败分别符合既有语义。
-6. 桌面/评估回归：Qt 回调桥接、取消与结束清理、关闭观测后的门禁，以及生产 Agent 离线评估场景均通过。
-
-文档变更运行仓库检查；实现阶段完成相关测试后运行：
-
-```powershell
-uv run --extra desktop --extra dev --frozen python scripts/check_repo.py
-uv run --extra desktop --extra dev --frozen pytest -q
-uv run --project evals --extra dev --frozen pytest evals/tests -q
-```
-
-需要时使用 `QT_QPA_PLATFORM=offscreen`。自动化通过仅证明离线行为与接口兼容；
-不代表真实模型质量或服务商联通已验证。结构迁移不默认触发有费用的模型评估。
-
-完成标准：核心只向内依赖；桌面显式组装且原有功能保持；评估隔离可验证；
-任一模型、工具或存储可用最小替身替换，无需修改状态机。
+回归检查见 [核心依赖边界](../../tests/test_agent_boundaries.py) 和 [Agent 适配器](../../tests/test_agent_adapters.py)。
+独立评估的使用范围见 [评估器文档](../../evals/README.md)。
 
 ## 8. 主要风险与范围限制
 

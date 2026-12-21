@@ -35,15 +35,9 @@ Nemo 已停止支持用户自定义脚本工具和 AI 生成工具。相关加�
 - 定时任务与提醒。
 - 笔记与记忆的变更。
 
-高风险工具在示例配置中应默认关闭；用户可在 **设置 → 工具** 中按需启用。
+用户可在 **设置 → 工具** 中按需启用工具。
 
 ## 当前默认值
-
-`config/app_config.example.json` 默认关闭风险最高的工具状态：
-
-- `exec`
-- `run_python`
-- `save_file`
 
 需要 API Key 的搜索服务商会把 Key 存入 keyring；若配置的 Key 缺失，网页搜索会回退到 DuckDuckGo。当选择 Keenable 时，查询会发送给 Keenable，并按其默认数据政策记录（无论是否使用密钥）；仅企业零数据保留协议例外（https://docs.keenable.ai/data-privacy）。
 
@@ -60,10 +54,4 @@ Nemo 已停止支持用户自定义脚本工具和 AI 生成工具。相关加�
 
 ## 发布检查清单
 
-发布二进制之前：
-
-- 运行测试套件。
-- 运行 `python scripts/check_repo.py`。
-- 从干净的 `dist/` 目录执行一次 PyInstaller 打包。
-- 审查打包的依赖许可证。
-- 检查打包产物不包含本地 `config/`、`data/`、日志、缓存或 API Key。
+发布二进制前，按 [发布检查清单](release-checklist.md) 验证产物。

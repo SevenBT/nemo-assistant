@@ -11,55 +11,31 @@ the development environment, run tests, and submit changes.
 
 ## Development Environment
 
-Requires **Python 3.10+**.
+Install a Python version supported by [pyproject.toml](pyproject.toml) and
+synchronize the locked desktop dependencies from the repository root.
 
-```bash
-git clone https://github.com/SevenBT/nemo-assistant.git
-cd nemo-assistant
-
-# A virtual environment is recommended
-python -m venv .venv
-.venv\Scripts\activate        # Windows
-# source .venv/bin/activate   # macOS / Linux
-
-# Install runtime + dev dependencies (editable install + dev group)
-pip install -e ".[dev]"
-
-# Launch the app
-python main.py
-```
-
-Using `uv` for reproducible, locked dependencies is recommended:
-
-```bash
-uv sync --extra dev
-uv run python main.py
+```powershell
+uv sync --extra desktop --extra dev --frozen
+uv run --no-sync python main.py
 ```
 
 After the first launch, open **Settings → API** to add a model and set it as the
 default. API keys are stored securely through the system keyring and are never
-written to plaintext config. Personal config is saved in
-`config/app_config.json` (ignored by `.gitignore`; do not commit it).
+written to plaintext config.
 
 ## Running Tests
 
-Tests use **pytest**. Because PyQt components are involved, a headless
-environment (including CI) needs the offscreen platform plugin set. Model
-protocol tests use offline responses and loopback sockets; they do not call
-paid services. No model SDK or pricing-table environment variable is required.
+Run the repository checks for documentation changes. For code changes, run the
+checks and tests relevant to the affected behavior. Use the offscreen Qt
+platform on headless runners.
 
-```bash
-# Windows (PowerShell)
+```powershell
 $env:QT_QPA_PLATFORM = "offscreen"
-pytest -q
-
-# Or with uv
-uv run pytest -q
-
-# macOS / Linux (bash)
-export QT_QPA_PLATFORM=offscreen
-pytest -q
+uv run --extra desktop --extra dev --frozen python scripts/check_repo.py
+uv run --extra desktop --extra dev --frozen pytest -q
 ```
+
+For the independent evaluator, see its [development workflow](evals/README.md#evaluator-development-and-compatibility).
 
 Check coverage:
 
@@ -89,9 +65,13 @@ bug, please add corresponding tests.
 - Commit messages are in **English** and follow the
   [Conventional Commits](https://www.conventionalcommits.org/) format:
   `feat: ...` / `fix: ...` / `refactor: ...` / `docs: ...` / `test: ...` / `chore: ...`
-- Keep each PR focused on one thing; describe what changed, why, and how you
-  verified it.
-- Branch off `main` for feature work; do not push directly to `main`.
+- Keep each commit and PR focused on one change. In the PR, describe what changed,
+  why, and how you verified it.
+- Stay on the current working branch unless the task calls for a different
+  branch. When starting on `main` or `master`, create a working branch from the
+  latest available `main` before editing. Make and commit task changes on the
+  working branch and submit them through a pull request. See [AGENTS.md](AGENTS.md)
+  for agent branch naming and recovery steps.
 
 ## Reporting Issues
 
