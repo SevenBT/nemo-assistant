@@ -14,8 +14,11 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
+from contextlib import contextmanager
 from datetime import datetime
 from dataclasses import replace
+from functools import wraps
 from pathlib import Path, PurePosixPath
 from time import monotonic
 from typing import Optional, Union
@@ -31,6 +34,15 @@ logger = logging.getLogger(__name__)
 _FILE_NOTE_TYPES = {"note", "todo", "daily"}
 
 
+def _serialized_vault_operation(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._vault_operation_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapped
+
+
 class NoteManager(StickyStore):
     """笔记管理器，负责笔记的增删改查和回收站管理。"""
 
@@ -42,6 +54,7 @@ class NoteManager(StickyStore):
             db_manager: 数据库管理器实例，默认创建新实例
         """
         self.db = db_manager or DatabaseManager()
+        self._vault_operation_lock = threading.RLock()
         self._uses_app_vault = Path(self.db.db_path).resolve() == (DATA_DIR / "notes.db").resolve()
         if vault_dir is None:
             configured = cfg.get(cfg.noteVaultPath) if self._uses_app_vault else None
@@ -60,6 +73,13 @@ class NoteManager(StickyStore):
     def vault_dir(self) -> Path:
         return self.vault.root
 
+    @contextmanager
+    def serialized_vault_access(self):
+        """Keep a workspace snapshot consistent with vault reconciliation and writes."""
+        with self._vault_operation_lock:
+            yield
+
+    @_serialized_vault_operation
     def note_file_path(self, note_id: int | str) -> Path | None:
         note = self.get(note_id)
         if note is None or not self._is_file_note(note.note_type) or not note.source_path:
@@ -67,16 +87,19 @@ class NoteManager(StickyStore):
         path = self.vault.resolve_path(note.source_path)
         return path if path.is_file() else None
 
+    @_serialized_vault_operation
     def note_asset_directory(self, note_id: int | str) -> Path | None:
         path = self.note_file_path(note_id)
         return self.vault.attachment_directory(path) if path is not None else None
 
+    @_serialized_vault_operation
     def add_note_attachment(self, note_id: int | str, data: bytes, filename: str | None = None) -> str:
         path = self.note_file_path(note_id)
         if path is None:
             raise FileNotFoundError(f"Markdown note {note_id} is unavailable")
         return self.vault.add_attachment(path, data, filename=filename)
 
+    @_serialized_vault_operation
     def get_by_path(self, path: Path | str) -> Note | None:
         resolved = self.vault._safe_note_path(path, allow_trash=False)
         relative = self.vault.relative_path(resolved)
@@ -106,6 +129,7 @@ class NoteManager(StickyStore):
             note.tags = self._get_note_tags(conn, note.id)
         return self._hydrate_file_note(note)
 
+    @_serialized_vault_operation
     def duplicate(self, note_id: int | str, title: str | None = None) -> Note | None:
         note = self.get(note_id)
         if note is None:
@@ -128,6 +152,7 @@ class NoteManager(StickyStore):
         self._index_file(copied, note_id_new)
         return self.get(note_id_new)
 
+    @_serialized_vault_operation
     def set_vault_dir(self, path: Path | str) -> None:
         """Switch to a Markdown vault and rebuild the local note index from it."""
         target = Path(path).expanduser().resolve()
@@ -528,6 +553,7 @@ class NoteManager(StickyStore):
                 new_assets.rename(old_assets)
             raise
 
+    @_serialized_vault_operation
     def sync_vault(self, *, force: bool = True) -> None:
         """Reconcile Markdown files into the rebuildable SQLite note index."""
         if self._vault_syncing:
@@ -692,6 +718,7 @@ class NoteManager(StickyStore):
             raise ValueError(f"Invalid note_id: {note_id}") from e
 
     # ------------------------------------------------------------------ notes CRUD
+    @_serialized_vault_operation
     def get_notes(self) -> list[Note]:
         """获取所有未删除的笔记，按 sort_order 排列。"""
         self.sync_vault(force=False)
@@ -707,6 +734,7 @@ class NoteManager(StickyStore):
             self._attach_tags(conn, notes)
             return notes
 
+    @_serialized_vault_operation
     def get_note_summaries(self, note_types: list[str] | None = None) -> list[Note]:
         """List Markdown note metadata without loading document bodies."""
         self.sync_vault(force=False)
@@ -724,26 +752,9 @@ class NoteManager(StickyStore):
                 ).fetchall()
             summaries = [Note.from_row(row) for row in rows]
             self._attach_tags(conn, summaries, hydrate_files=False)
-        for note in summaries:
-            if not self._is_file_note(note.note_type) or not note.source_path:
-                continue
-            try:
-                path = self.vault.resolve_path(note.source_path)
-                if not path.is_file():
-                    continue
-                header = self.vault.read_header(path, note_id=note.id)
-            except (OSError, ValueError):
-                logger.warning("Could not read Markdown metadata for note %s", note.id, exc_info=True)
-                continue
-            note.title = path.stem
-            note.tags = header.tags
-            note.note_type = header.note_type if self._is_file_note(header.note_type) else "note"
-            note.priority = header.priority
-            note.due_date = header.due_date
-            note.recurrence = header.recurrence
-            note.is_completed = header.is_completed
         return summaries
 
+    @_serialized_vault_operation
     def get(self, note_id: Union[str, int]) -> Optional[Note]:
         """
         根据 ID 获取单个笔记。
@@ -767,6 +778,7 @@ class NoteManager(StickyStore):
             note.tags = self._get_note_tags(conn, note.id)
         return self._hydrate_file_note(note)
 
+    @_serialized_vault_operation
     def create(self, title: str = "新笔记", content: str = "", note_type: str = "note", folder_id: int | None = None) -> Note:
         """
         创建新笔记。
@@ -825,6 +837,7 @@ class NoteManager(StickyStore):
             conn.commit()
         return note
 
+    @_serialized_vault_operation
     def update(
         self,
         note_id: Union[str, int],
@@ -968,6 +981,7 @@ class NoteManager(StickyStore):
             conn.commit()
         return self.get(note_id)
 
+    @_serialized_vault_operation
     def delete(self, note_id: Union[str, int]):
         """
         将笔记移入回收站（软删除）。
@@ -1035,6 +1049,7 @@ class NoteManager(StickyStore):
             cursor = conn.execute("SELECT COUNT(*) FROM notes WHERE is_deleted = 1")
             return cursor.fetchone()[0]
 
+    @_serialized_vault_operation
     def restore(self, note_id: Union[str, int]) -> bool:
         """
         从回收站恢复笔记。
@@ -1078,6 +1093,7 @@ class NoteManager(StickyStore):
             conn.commit()
             return cursor.rowcount > 0
 
+    @_serialized_vault_operation
     def purge(self, note_id: Union[str, int]):
         """
         永久删除回收站中的笔记。
@@ -1104,6 +1120,7 @@ class NoteManager(StickyStore):
             from app.storage.note_conversation_store import NoteConversationStore
             NoteConversationStore(self.vault.root).clear(note_id)
 
+    @_serialized_vault_operation
     def purge_all(self):
         """清空整个回收站。"""
         trashed_notes = self.get_trash()
@@ -1433,6 +1450,7 @@ class NoteManager(StickyStore):
             self._attach_tags(conn, notes)
             return notes
 
+    @_serialized_vault_operation
     def toggle_todo_completed(self, note_id: Union[str, int]) -> bool:
         """
         切换待办的完成状态。
@@ -1513,6 +1531,7 @@ class NoteManager(StickyStore):
                     )
             conn.commit()
 
+    @_serialized_vault_operation
     def search_notes(
         self,
         keyword: str,
@@ -1561,6 +1580,7 @@ class NoteManager(StickyStore):
         return filtered
 
     # ------------------------------------------------------------------ folder CRUD
+    @_serialized_vault_operation
     def get_folders(self) -> list[Folder]:
         """获取所有文件夹，按 sort_order 排序。"""
         self.sync_vault(force=False)
@@ -1568,6 +1588,7 @@ class NoteManager(StickyStore):
             cursor = conn.execute("SELECT * FROM folders ORDER BY sort_order, name")
             return [Folder.from_row(row) for row in cursor.fetchall()]
 
+    @_serialized_vault_operation
     def create_folder(self, name: str, parent_id: int | None = None) -> Folder:
         """创建文件夹。"""
         normalized_name = self._safe_folder_name(name)
@@ -1587,6 +1608,7 @@ class NoteManager(StickyStore):
             conn.commit()
         return folder
 
+    @_serialized_vault_operation
     def rename_folder(self, folder_id: int, name: str) -> bool:
         """重命名文件夹。"""
         row = self._folder_row(folder_id)
@@ -1635,6 +1657,7 @@ class NoteManager(StickyStore):
         with self.db.get_connection() as conn:
             return conn.execute("SELECT * FROM folders WHERE id=?", (folder_id,)).fetchone()
 
+    @_serialized_vault_operation
     def delete_folder(self, folder_id: int, move_notes_to: int | None = None):
         """删除文件夹。笔记移到 move_notes_to 文件夹，或置为无文件夹（None）。"""
         folder = self._folder_row(folder_id)
@@ -1698,6 +1721,7 @@ class NoteManager(StickyStore):
             conn.execute(f"DELETE FROM folders WHERE id IN ({placeholders})", list(descendants))
             conn.commit()
 
+    @_serialized_vault_operation
     def note_move_paths(self, note_id: int | str, folder_id: int | None) -> tuple[Path, Path] | None:
         """Resolve a note move without scanning the Markdown vault."""
         note = self.get(note_id)
@@ -1709,6 +1733,7 @@ class NoteManager(StickyStore):
         destination = self._unique_note_path(self._folder_path(folder_id), note.title, source)
         return source, destination
 
+    @_serialized_vault_operation
     def move_note_to_folder(
         self,
         note_id: int | str,
@@ -1758,6 +1783,7 @@ class NoteManager(StickyStore):
             conn.commit()
         return LinkUpdatePlan()
 
+    @_serialized_vault_operation
     def preview_note_move(self, note_id: int | str, folder_id: int | None) -> LinkUpdatePlan:
         note = self.get(note_id)
         if note is None or not self._is_file_note(note.note_type) or not note.source_path:
@@ -1766,6 +1792,7 @@ class NoteManager(StickyStore):
         destination = self._unique_note_path(self._folder_path(folder_id), note.title, source)
         return self.preview_note_path_change(note.id, destination)
 
+    @_serialized_vault_operation
     def preview_note_rename(
         self,
         note_id: int | str,
@@ -1787,6 +1814,7 @@ class NoteManager(StickyStore):
             source_content_override=source_content_override,
         )
 
+    @_serialized_vault_operation
     def preview_note_path_change(
         self,
         note_id: int | str,
@@ -1842,6 +1870,7 @@ class NoteManager(StickyStore):
                 logger.exception("Could not update links in Markdown note %s", target_path)
                 plan.failed_references.append(original_path)
 
+    @_serialized_vault_operation
     def reorder_notes(self, ordered_ids: list[int], folder_id: int | None):
         """
         按给定顺序更新同一 folder_id 下笔记的 sort_order，
