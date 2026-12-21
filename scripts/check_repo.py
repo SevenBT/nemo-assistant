@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -67,6 +68,28 @@ def check_metadata() -> list[str]:
     except Exception as exc:  # pragma: no cover - only fails on broken metadata
         errors.append(f"config/app_config.example.json does not parse: {exc}")
     return errors
+
+
+def check_tracked_ignored_files() -> list[str]:
+    if not (ROOT / ".git").exists():
+        return []
+
+    try:
+        tracked = subprocess.run(
+            ["git", "ls-files", "--cached", "--ignored", "--exclude-per-directory=.gitignore", "-z"],
+            cwd=ROOT,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return [f"Could not check tracked files against .gitignore: {exc}"]
+    return [
+        f"{path!r} is tracked despite .gitignore; untrack local files or exempt shared files in .gitignore"
+        for path in tracked.stdout.split("\0")
+        if path
+    ]
 
 
 def check_markdown_links() -> list[str]:
@@ -141,6 +164,7 @@ def check_hiddenimports() -> list[str]:
 def main() -> int:
     errors = []
     errors.extend(check_metadata())
+    errors.extend(check_tracked_ignored_files())
     errors.extend(check_markdown_links())
     errors.extend(check_stale_strings())
     errors.extend(check_hiddenimports())
