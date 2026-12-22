@@ -34,6 +34,29 @@ logger = logging.getLogger(__name__)
 _FILE_NOTE_TYPES = {"note", "todo", "daily"}
 
 
+def _is_legacy_rich_text_note(content: str) -> bool:
+    """Return whether content is a complete HTML document from the legacy editor."""
+    normalized = content.lstrip("\ufeff \t\r\n").lower()
+    if not normalized.startswith(("<!doctype html", "<html")):
+        return False
+    return "</html>" in normalized or "<body" in normalized
+
+
+def _legacy_rich_text_to_markdown(content: str) -> str:
+    """Convert a complete legacy editor HTML document while leaving Markdown intact."""
+    if not _is_legacy_rich_text_note(content):
+        return content
+    try:
+        import html2text
+    except ImportError:
+        return content
+    converter = html2text.HTML2Text()
+    converter.ignore_links = False
+    converter.ignore_images = False
+    converter.body_width = 0
+    return converter.handle(content).strip()
+
+
 def _serialized_vault_operation(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
@@ -867,17 +890,8 @@ class NoteManager(StickyStore):
         note_id = self._normalize_id(note_id)
         current_note = self.get(note_id)
         if current_note and self._is_file_note(current_note.note_type):
-            if current_note.note_type == "note" and content and ("</" in content or "<br" in content.lower()):
-                try:
-                    import html2text
-                except ImportError:
-                    pass
-                else:
-                    converter = html2text.HTML2Text()
-                    converter.ignore_links = False
-                    converter.ignore_images = False
-                    converter.body_width = 0
-                    content = converter.handle(content).strip()
+            if current_note.note_type == "note" and content:
+                content = _legacy_rich_text_to_markdown(content)
             current_path = self.vault.resolve_path(current_note.source_path or "")
             if not current_path.is_file():
                 note_file = self.vault.find_by_id(note_id)
@@ -1505,16 +1519,6 @@ class NoteManager(StickyStore):
     # ------------------------------------------------------------------ migration
     def migrate_html_to_markdown(self):
         """一次性将旧 HTML 格式的 note 类型笔记内容迁移为 Markdown。"""
-        try:
-            import html2text
-        except ImportError:
-            return
-
-        converter = html2text.HTML2Text()
-        converter.ignore_links = False
-        converter.ignore_images = False
-        converter.body_width = 0  # no line wrapping
-
         with self.db.get_connection() as conn:
             cursor = conn.execute(
                 "SELECT id, content FROM notes WHERE note_type = 'note' AND is_deleted = 0"
@@ -1522,13 +1526,13 @@ class NoteManager(StickyStore):
             rows = cursor.fetchall()
             for row in rows:
                 content = row["content"]
-                # Detect HTML: contains tags like <p>, <div>, <br>, <b>, etc.
-                if content and ("</" in content or "<br" in content):
-                    md = converter.handle(content).strip()
-                    conn.execute(
-                        "UPDATE notes SET content = ? WHERE id = ?",
-                        (md, row["id"]),
-                    )
+                if not content:
+                    continue
+                # Markdown notes may legitimately contain inline or block HTML.
+                # Only migrate complete HTML documents produced by the old editor.
+                md = _legacy_rich_text_to_markdown(content)
+                if md != content:
+                    conn.execute("UPDATE notes SET content = ? WHERE id = ?", (md, row["id"]))
             conn.commit()
 
     @_serialized_vault_operation

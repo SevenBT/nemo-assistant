@@ -141,6 +141,72 @@ def test_file_updates_search_and_trash_do_not_copy_body_to_sqlite(tmp_path):
     assert conversations.load(note.id) == []
 
 
+def test_updating_markdown_note_preserves_embedded_html_and_newlines(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    note = notes.create("Markdown syntax test", "")
+    content = (
+        "---\n"
+        "title: Markdown syntax test\n"
+        "---\n\n"
+        "# Heading\n\n"
+        "- [ ] task item\n\n"
+        "<div align=\"center\">\n"
+        "  <strong>Centered</strong><br>\n"
+        "</div>\n\n"
+        "<details>\n"
+        "<summary>Expand</summary>\n\n"
+        "Body\n\n"
+        "</details>"
+    )
+
+    updated = notes.update(note.id, note.title, content)
+
+    assert updated is not None
+    assert updated.content == content
+    assert notes.vault.read(notes.note_file_path(note.id)).content == content
+
+
+def test_legacy_markdown_with_html_is_not_converted_during_migration(tmp_path):
+    db = DatabaseManager(tmp_path / "notes.db")
+    content = "# Heading\n\n<div>\n  Text<br>\n</div>\n\n- [ ] task"
+    with db.get_connection() as conn:
+        conn.execute(
+            """INSERT INTO notes(title,content,note_type,created_at,updated_at)
+               VALUES(?,?,?,?,?)""",
+            ("Markdown with HTML", content, "note", "2025-01-01", "2025-01-02"),
+        )
+        note_id = conn.execute("SELECT id FROM notes WHERE title='Markdown with HTML'").fetchone()[0]
+
+    notes = NoteManager(db)
+
+    migrated = notes.get(note_id)
+    assert migrated is not None
+    assert migrated.content == content
+
+
+def test_complete_legacy_html_note_still_migrates_to_markdown(tmp_path):
+    db = DatabaseManager(tmp_path / "notes.db")
+    content = (
+        '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0//EN" '
+        '"http://www.w3.org/TR/REC-html40/strict.dtd">\n'
+        '<html><head><meta name="qrichtext" content="1" /></head><body>\n'
+        "<h1>Legacy heading</h1><p>Legacy <strong>body</strong></p></body></html>"
+    )
+    with db.get_connection() as conn:
+        conn.execute(
+            """INSERT INTO notes(title,content,note_type,created_at,updated_at)
+               VALUES(?,?,?,?,?)""",
+            ("Legacy rich text", content, "note", "2025-01-01", "2025-01-02"),
+        )
+        note_id = conn.execute("SELECT id FROM notes WHERE title='Legacy rich text'").fetchone()[0]
+
+    notes = NoteManager(db)
+
+    migrated = notes.get(note_id)
+    assert migrated is not None
+    assert migrated.content == "# Legacy heading\n\nLegacy **body**"
+
+
 def test_regular_file_move_updates_folder_and_attachment_paths(tmp_path):
     notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
     note = notes.create("Image note", "![image](old)")
