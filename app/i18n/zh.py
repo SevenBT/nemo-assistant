@@ -96,7 +96,7 @@ ZH: dict[str, str] = {
     "titlebar.searchNotes": "搜索笔记...",
     "titlebar.screenshot": "截图",
     # 导航标签
-    "nav.chat": "聊天",
+    "nav.chat": "对话",
     "nav.notes": "笔记",
     "nav.canvas": "画布",
     # ── 画布模块 ──
@@ -669,7 +669,7 @@ ZH: dict[str, str] = {
     "hotkeys.group.selection": "划词",
     "hotkeys.group.screenshot": "截图",
     "hotkeys.group.notes": "笔记",
-    "hotkeys.group.chat": "聊天",
+    "hotkeys.group.chat": "对话",
     "hotkeys.group.system": "系统",
     "hotkeys.action.ocr": "识别截图文字 OCR",
     "hotkeys.action.pinShot": "固定截图为贴图",
@@ -679,7 +679,7 @@ ZH: dict[str, str] = {
     "hotkeys.action.newMarkdown": "新建普通笔记",
     "hotkeys.action.openNotes": "打开笔记库",
     "hotkeys.action.toggleNotes": "显示 / 隐藏全部便签",
-    "hotkeys.action.newChat": "新建聊天",
+    "hotkeys.action.newChat": "新建对话",
     "hotkeys.action.copyReply": "复制当前会话最近的回复",
     "hotkeys.action.settings": "打开设置",
     "hotkeys.action.top": "切换主窗口置顶",
