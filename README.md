@@ -121,6 +121,8 @@ After the first launch, open **Settings → API**, add a model, and set it as th
 
 Web search tools can use DuckDuckGo without an API key. Bing, Tavily, Brave, and Bocha search can be enabled from **Settings → Tools** by selecting a provider and saving its API key in the system keyring.
 
+[TinySearch](https://docs.tinyfish.ai/tinysearch/api/search), TinyFish's web search API for agents, is available as an opt-in engine (**TinyFish**) in **Settings → Tools** with a TinyFish API key. Results default to US/English.
+
 [Firecrawl](https://firecrawl.dev) is also available as an opt-in search engine in **Settings → Tools**. It returns search results with page content as Markdown, and the same Firecrawl API key reaches data providers through [Firecrawl Alexandria](https://alexandria.firecrawl.dev).
 
 <p align="center">
