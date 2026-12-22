@@ -792,7 +792,7 @@ function bindMermaidPreview(view, wrapper, options) {
   };
   bindSourceEditor(view, wrapper, options.sourceLabels, () => ({
     range: state.range, options: { onClose: showPreview },
-  }));
+  }), true, "md-mermaid-source-trigger");
   mermaidPreviews.set(wrapper, (range, source) => {
     state.range = range;
     if (state.source === source) {

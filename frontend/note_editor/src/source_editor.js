@@ -88,7 +88,7 @@ function openSourceEditor(view, surface, range, labels, options = {}) {
   field.setSelectionRange(0, 0);
 }
 
-export function bindSourceEditor(view, surface, labels, getEdit, buttonOnly = false) {
+export function bindSourceEditor(view, surface, labels, getEdit, buttonOnly = false, buttonClass = "") {
   const open = () => {
     if (surface.querySelector(":scope > .md-source-field")) {
       return;
@@ -118,6 +118,9 @@ export function bindSourceEditor(view, surface, labels, getEdit, buttonOnly = fa
     const button = document.createElement("button");
     button.type = "button";
     button.className = "md-source-trigger";
+    if (buttonClass) {
+      button.classList.add(buttonClass);
+    }
     button.setAttribute("aria-label", labels.edit);
     button.title = labels.edit;
     button.addEventListener("mousedown", (event) => {

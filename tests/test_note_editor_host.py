@@ -965,12 +965,15 @@ def test_live_preview_renders_mermaid_and_edits_its_source_in_place(qtbot):
     rendered = pytest.approx(layout(), rel=0, abs=0.0001)
     assert evaluate("document.querySelector('.md-mermaid-diagram').getBoundingClientRect().width") > 40
     evaluate("document.querySelector('.md-mermaid-diagram').click()")
+    assert evaluate("!document.querySelector('.md-rendered-mermaid .md-source-field')")
+    assert evaluate("Boolean(document.querySelector('.md-rendered-mermaid .md-mermaid-diagram'))")
+    evaluate("document.querySelector('.md-mermaid-source-trigger').click()")
     assert evaluate("document.querySelector('.md-rendered-mermaid .md-source-field').value") == flowchart
     assert layout() == rendered
     evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
     assert layout() == rendered
 
-    evaluate("""document.querySelector('.md-mermaid-diagram').click();
+    evaluate("""document.querySelector('.md-mermaid-source-trigger').click();
         document.activeElement.value = document.activeElement.value.replace('Done', 'Edited');
         document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true}));""")
     assert evaluate("Boolean(document.querySelector('.md-rendered-mermaid .md-mermaid-diagram'))")

@@ -425,6 +425,12 @@ body,
   content: "✎";
 }
 
+.md-mermaid-source-trigger::before {
+  content: "</>";
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 0.75em;
+}
+
 .md-source-surface:hover > .md-source-trigger,
 .md-source-trigger:focus-visible {
   opacity: 1;
