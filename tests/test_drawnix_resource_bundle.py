@@ -4,12 +4,14 @@ from uuid import uuid4
 
 import pytest
 from PyQt6.QtCore import Qt
-from PyQt6.QtWebEngineCore import QWebEngineScript
+from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEngineScript
+from PyQt6.QtWidgets import QFileDialog, QToolButton
 
 from app import i18n
 from app.canvas.agent_tools import summarize_element
 from app.canvas.tool_contract import CANVAS_CONTRACT_VERSION
 from app.config.runtime_paths import BUNDLE_DIR
+from app.i18n import t
 from app.storage.canvas_store import CanvasDocumentStore
 from app.ui.canvas_window import CanvasWindow
 
@@ -486,6 +488,7 @@ def test_drawnix_menu_follows_nemo_language(qtbot, monkeypatch, language, menu_l
     monkeypatch.setattr(i18n, "_current_lang", i18n.current_language())
     i18n.init_language(language)
     window = CanvasWindow(dist_dir=BUNDLE_DIR / "drawnix")
+    window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
     qtbot.addWidget(window)
     try:
         other_language = "zh" if language == "en" else "en"
@@ -527,6 +530,108 @@ def test_drawnix_menu_follows_nemo_language(qtbot, monkeypatch, language, menu_l
         )
         qtbot.waitUntil(lambda: len(run_javascript(menu_items)) > 0, timeout=5000)
         assert run_javascript(menu_items) == item_labels
+    finally:
+        window.close()
+
+
+def test_embedded_canvas_library_and_history_follow_the_toolbar_layout(qtbot, tmp_path, monkeypatch):
+    store = CanvasDocumentStore(tmp_path / "canvas")
+    window = CanvasWindow(store.create("Toolbar"), store, BUNDLE_DIR / "drawnix", embedded=True)
+    window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(window)
+    window.resize(1400, 780)
+    window.show()
+    export, clear, undo, redo = window._editor_actions
+    qtbot.waitUntil(export.isEnabled, timeout=15000)
+
+    def run_javascript(script):
+        results = []
+        window._page.runJavaScript(script, results.append)
+        qtbot.waitUntil(lambda: bool(results), timeout=5000)
+        return results[0]
+
+    try:
+        assert [action.text() for action in window._editor_actions] == [
+            t(f"canvas.action.{name}") for name in ("exportImage", "clear", "undo", "redo")
+        ]
+        left_labels = [action.text() for action in window._title_bar.file_actions]
+        assert t("canvas.action.open") in left_labels
+        assert t("canvas.action.saveAs") in left_labels
+        assert t("canvas.action.exportPng") not in left_labels
+        assert run_javascript("""(() => {
+            const library = document.querySelector('.nemo-library-trigger');
+            const { x, y } = library.getBoundingClientRect();
+            return [x, y, getComputedStyle(library).fontSize, library.querySelector('svg').getAttribute('width')];
+        })()""") == [36, 36, "14px", "16"]
+        assert not run_javascript("document.querySelector('.app-toolbar--native button') !== null")
+        redo_button = next(widget for widget in redo.associatedObjects() if isinstance(widget, QToolButton))
+        bar = window._title_bar
+        assert abs(redo_button.mapTo(bar, redo_button.rect().topRight()).x() - (window._view.width() - 36)) <= 2
+        assert not clear.isEnabled() and not undo.isEnabled() and not redo.isEnabled()
+
+        run_javascript("document.querySelector('.nemo-library-trigger').click()")
+        qtbot.waitUntil(lambda: run_javascript("!!document.querySelector('.nemo-library-symbol button')"), timeout=5000)
+        run_javascript("document.querySelector('.nemo-library-symbol button').click()")
+        qtbot.waitUntil(undo.isEnabled, timeout=5000)
+        elements = window._bridge.currentSnapshot()["elements"]
+        assert len(elements) == 1
+
+        undo.trigger()
+        qtbot.waitUntil(redo.isEnabled, timeout=5000)
+        assert not undo.isEnabled()
+        assert window._bridge.currentSnapshot()["elements"] == []
+        redo.trigger()
+        qtbot.waitUntil(undo.isEnabled, timeout=5000)
+        assert not redo.isEnabled()
+        assert window._bridge.currentSnapshot()["elements"] == elements
+
+        approvals = iter((False, True))
+        monkeypatch.setattr("app.ui.canvas_window.ask_confirmation", lambda *_args, **_kwargs: next(approvals))
+        assert clear.isEnabled()
+        with qtbot.assertNotEmitted(window._bridge.toolbarActionRequested):
+            clear.trigger()
+        assert window._bridge.currentSnapshot()["elements"] == elements
+        clear.trigger()
+        qtbot.waitUntil(lambda: window._bridge.currentSnapshot()["elements"] == [], timeout=5000)
+        assert not clear.isEnabled()
+        undo.trigger()
+        qtbot.waitUntil(lambda: window._bridge.currentSnapshot()["elements"] == elements, timeout=5000)
+    finally:
+        window.close()
+
+
+def test_embedded_image_export_opens_to_the_left_and_saves_both_formats(qtbot, tmp_path, monkeypatch):
+    elements = [{"id": "box", "type": "geometry", "shape": "rectangle", "points": [[40, 40], [140, 100]]}]
+    store = CanvasDocumentStore(tmp_path / "canvas")
+    window = CanvasWindow(store.create("Export", elements=elements), store, BUNDLE_DIR / "drawnix", embedded=True)
+    window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(window)
+    window.resize(1400, 780)
+    window.show()
+    image_export = window._editor_actions[0]
+    qtbot.waitUntil(image_export.isEnabled, timeout=15000)
+    button = next(widget for widget in image_export.associatedObjects() if isinstance(widget, QToolButton))
+    menu = window._image_export_menu
+
+    try:
+        for index, extension in enumerate(("png", "svg")):
+            path = tmp_path / f"canvas.{extension}"
+            monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: (str(path), ""))
+            qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+            assert menu.isVisible()
+            assert menu.geometry().right() < button.mapToGlobal(button.rect().topLeft()).x()
+            assert window._transparent_export.isCheckable()
+            window._transparent_export.setChecked(extension == "svg")
+            with qtbot.waitSignal(window._profile.downloadRequested, timeout=10000) as requested:
+                qtbot.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.actions()[index]).center())
+            download = requested.args[0]
+            qtbot.waitUntil(download.isFinished, timeout=10000)
+            assert download.state() == QWebEngineDownloadRequest.DownloadState.DownloadCompleted
+            content = path.read_bytes()
+            if extension == "png":
+                assert content.startswith(b"\x89PNG\r\n\x1a\n")
+            else:
+                assert b"<svg" in content
     finally:
         window.close()
 

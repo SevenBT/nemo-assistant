@@ -16,7 +16,7 @@ from time import monotonic
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
-from PyQt6.QtCore import QByteArray, QEventLoop, QObject, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QByteArray, QEventLoop, QObject, QPoint, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineCore import (
@@ -24,7 +24,7 @@ from PyQt6.QtWebEngineCore import (
     QWebEngineUrlRequestInfo, QWebEngineUrlRequestInterceptor,
 )
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QApplication, QFileDialog, QLabel, QMainWindow, QMessageBox
+from PyQt6.QtWidgets import QApplication, QFileDialog, QLabel, QMainWindow, QMenu, QMessageBox, QToolButton
 from qfluentwidgets import FluentIcon
 
 from app.agent.agent_context import AgentContext
@@ -48,8 +48,9 @@ from app.storage.canvas_store import (
     normalize_mind_topics,
 )
 from app.ui.canvas_ai_panel import CanvasEditorSurface
-from app.ui.message_boxes import show_message
+from app.ui.message_boxes import ask_confirmation, show_message
 from app.ui.canvas_title_bar import CanvasTitleBar, enable_windows_frame, handle_windows_frame_event
+from app.ui.style import get_current_theme, menu_stylesheet
 
 DRAWNIX_DIST_ENV = "NEMO_DRAWNIX_DIST"
 DRAWNIX_FILE_TYPE = "drawnix"
@@ -243,12 +244,15 @@ class _CanvasDocumentBridge(QObject):
     editorWindowResized = pyqtSignal()
     documentSaved = pyqtSignal()
     exportPngRequested = pyqtSignal()
+    imageExportRequested = pyqtSignal(str, bool)
     templateDocumentCreated = pyqtSignal(str)
     thumbnailRequested = pyqtSignal(str, int)
     thumbnailCompleted = pyqtSignal(str, int, str)
     errorRaised = pyqtSignal(str)
     selectionUpdated = pyqtSignal(list)
     rendererChanged = pyqtSignal()
+    toolbarActionRequested = pyqtSignal(str)
+    toolbarHistoryChanged = pyqtSignal(bool, bool)
     aiOperationsRequested = pyqtSignal(str)
     cancelAiOperationsRequested = pyqtSignal(str)
     aiEditFinished = pyqtSignal(str)
@@ -326,6 +330,10 @@ class _CanvasDocumentBridge(QObject):
             logger.warning("Rejected invalid Drawnix selection: %s", exc)
             return
         self.selectionUpdated.emit(elements)
+
+    @pyqtSlot(bool, bool)
+    def toolbarHistoryAvailable(self, undo: bool, redo: bool) -> None:
+        self.toolbarHistoryChanged.emit(undo, redo)
 
     @pyqtSlot(str, int, str)
     def thumbnailRendered(self, request_id: str, revision: int, png: str) -> None:
@@ -612,20 +620,33 @@ class CanvasWindow(QMainWindow):
             )
             self._back_action.setEnabled(True)
         self._import_action = self._title_bar.add_file_action(
-            t("canvas.action.import"), self._import_drawnix, icon=FluentIcon.FOLDER
+            t("canvas.action.open" if embedded else "canvas.action.import"), self._import_drawnix, icon=FluentIcon.FOLDER
         )
         self._export_action = self._title_bar.add_file_action(
-            t("canvas.action.export"), self._export_drawnix, icon=FluentIcon.SAVE_AS
+            t("canvas.action.saveAs" if embedded else "canvas.action.export"), self._export_drawnix, icon=FluentIcon.SAVE_AS
         )
         self._nemo_export_action = self._title_bar.add_file_action(
             t("canvas.action.exportNemo"), self._export_nemo_drawnix, icon=FluentIcon.SAVE_AS
         )
-        self._png_export_action = self._title_bar.add_file_action(
-            t("canvas.action.exportPng"), self._request_png_export, icon=FluentIcon.IMAGE_EXPORT
-        )
+        if not embedded:
+            self._png_export_action = self._title_bar.add_file_action(
+                t("canvas.action.exportPng"), self._request_png_export, icon=FluentIcon.IMAGE_EXPORT
+            )
         self._layout_action = self._title_bar.add_file_action(
             t("canvas.ai.layoutAction"), self._request_layout, icon=FluentIcon.LAYOUT
         )
+        self._editor_actions = ()
+        if embedded:
+            self._editor_actions = self._title_bar.add_editor_actions(
+                self._show_image_export_menu, self._confirm_clear_canvas, self._request_toolbar_action,
+            )
+            self._image_export_menu = QMenu(self)
+            self._image_export_menu.addAction(t("canvas.action.exportPng"), partial(self._request_image_export, "png"))
+            self._image_export_menu.addAction(t("canvas.action.exportSvg"), partial(self._request_image_export, "svg"))
+            self._image_export_menu.addSeparator()
+            self._transparent_export = self._image_export_menu.addAction(t("canvas.action.exportTransparent"))
+            self._transparent_export.setCheckable(True)
+        self._editor_history: tuple[bool, bool] | None = None
 
         if document is not None:
             try:
@@ -735,10 +756,14 @@ class CanvasWindow(QMainWindow):
         self._bridge.selectionUpdated.connect(self._selection_updated)
         self._bridge.aiApplicationCompleted.connect(self._ai_application_completed)
         self._bridge.rendererChanged.connect(self._update_tool_actions)
+        if self._embedded:
+            self._title_bar.align_editor_actions(self._view)
+            self._bridge.toolbarHistoryChanged.connect(self._editor_history_changed)
         for action in self._title_bar.file_actions:
             action.setEnabled(True)
         self._update_tool_actions()
-        self._view.load(QUrl(f"{origin}/index.html?lang={current_language()}"))
+        toolbar = "&nativeToolbar=1" if self._embedded else ""
+        self._view.load(QUrl(f"{origin}/index.html?lang={current_language()}{toolbar}"))
         if self._document is not None:
             for message in self._document.conversation:
                 role = message.get("role")
@@ -858,6 +883,26 @@ class CanvasWindow(QMainWindow):
         if self._bridge is not None:
             self._bridge.exportPngRequested.emit()
 
+    def _show_image_export_menu(self) -> None:
+        action = self._editor_actions[0]
+        button = next(widget for widget in action.associatedObjects() if isinstance(widget, QToolButton))
+        menu = self._image_export_menu
+        menu.setStyleSheet(menu_stylesheet(get_current_theme()))
+        position = button.mapToGlobal(QPoint(-menu.sizeHint().width() - 6, 0))
+        menu.popup(position)
+
+    def _request_image_export(self, image_format: str) -> None:
+        if self._editor_actions[0].isEnabled() and self._renderer_ready:
+            self._bridge.imageExportRequested.emit(image_format, self._transparent_export.isChecked())
+
+    def _confirm_clear_canvas(self) -> None:
+        clear = self._editor_actions[1]
+        if clear.isEnabled() and ask_confirmation(
+            self, t("canvas.action.clear"), t("canvas.dialog.clearMessage"),
+            confirm_text=t("canvas.action.clear"), destructive=True,
+        ) and clear.isEnabled():
+            self._request_toolbar_action("clear")
+
     @property
     def _applying_ai_operations(self) -> bool:
         return self._pending_ai_application is not None
@@ -868,20 +913,39 @@ class CanvasWindow(QMainWindow):
 
     def _update_tool_actions(self) -> None:
         importing = self._bridge is not None and self._bridge.import_pending
-        self._import_action.setEnabled(
-            not importing and not self._applying_ai_operations and not self._manual_canvas_edit_locked
-        )
-        for action in (self._export_action, self._nemo_export_action, self._png_export_action):
+        can_edit = not importing and not self._applying_ai_operations and not self._manual_canvas_edit_locked
+        self._import_action.setEnabled(can_edit)
+        for action in (self._export_action, self._nemo_export_action):
             action.setEnabled(not self._applying_ai_operations)
+        if not self._embedded:
+            self._png_export_action.setEnabled(not self._applying_ai_operations)
+        has_elements = self._renderer_ready and bool(self._bridge.currentSnapshot()["elements"])
         self._layout_action.setEnabled(
-            self._renderer_ready and not importing and not self._applying_ai_operations and self._ai_worker is None
-            and bool(self._bridge.currentSnapshot()["elements"])
+            has_elements and not importing and not self._applying_ai_operations and self._ai_worker is None
         )
+        if self._editor_actions:
+            export, clear, undo, redo = self._editor_actions
+            ready = self._renderer_ready and self._editor_history is not None
+            self._title_bar.set_editor_actions_visible(ready)
+            can_undo, can_redo = self._editor_history or (False, False)
+            export.setEnabled(ready and not self._applying_ai_operations)
+            clear.setEnabled(ready and can_edit and has_elements)
+            undo.setEnabled(ready and can_edit and can_undo)
+            redo.setEnabled(ready and can_edit and can_redo)
+
+    def _editor_history_changed(self, can_undo: bool, can_redo: bool) -> None:
+        self._editor_history = (can_undo, can_redo)
+        self._update_tool_actions()
+
+    def _request_toolbar_action(self, action: str) -> None:
+        if self._renderer_ready:
+            self._bridge.toolbarActionRequested.emit(action)
 
     def _reset_ai_selection(self) -> None:
         self._selected_elements = []
 
     def _canvas_loading(self) -> None:
+        self._editor_history = None
         if self._bridge is not None:
             self._bridge.invalidate_renderer()
         self._reset_ai_selection()
@@ -1206,21 +1270,17 @@ class CanvasWindow(QMainWindow):
     def _handle_download(self, download: QWebEngineDownloadRequest) -> None:
         suggested_name = Path(download.suggestedFileName()).name
         extension = Path(suggested_name).suffix.lower()
-        if extension not in {".png", ".drawnix", NEMO_CANVAS_EXTENSION}:
+        options = {
+            ".png": ("canvas.dialog.pngTitle", "canvas.filter.png"),
+            ".svg": ("canvas.dialog.svgTitle", "canvas.filter.svg"),
+            ".drawnix": ("canvas.dialog.exportTitle", "canvas.filter.drawnix"),
+            NEMO_CANVAS_EXTENSION: ("canvas.dialog.exportNemoTitle", "canvas.filter.nemoCanvas"),
+        }
+        if extension not in options:
             download.cancel()
             return
-        description = t("canvas.filter.png") if extension == ".png" else (
-            t("canvas.filter.nemoCanvas") if extension == NEMO_CANVAS_EXTENSION else t("canvas.filter.drawnix")
-        )
-        filename, _ = QFileDialog.getSaveFileName(
-            self,
-            t("canvas.dialog.pngTitle") if extension == ".png" else (
-                t("canvas.dialog.exportNemoTitle") if extension == NEMO_CANVAS_EXTENSION
-                else t("canvas.dialog.exportTitle")
-            ),
-            suggested_name,
-            description,
-        )
+        title, description = options[extension]
+        filename, _ = QFileDialog.getSaveFileName(self, t(title), suggested_name, t(description))
         if not filename:
             download.cancel()
             return

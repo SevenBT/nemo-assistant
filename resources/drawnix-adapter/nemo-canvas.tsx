@@ -1,6 +1,6 @@
 import { Component, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { boardToImage, Drawnix, getBackgroundColor, saveAsPng } from '@drawnix/drawnix';
+import { boardToImage, Drawnix, getBackgroundColor, saveAsPng, saveAsSvg } from '@drawnix/drawnix';
 import {
   Alignment,
   buildText,
@@ -126,6 +126,7 @@ type CanvasLanguage = 'en' | 'zh';
 
 const initialLanguage: CanvasLanguage =
   new URLSearchParams(window.location.search).get('lang') === 'en' ? 'en' : 'zh';
+const nativeToolbar = new URLSearchParams(window.location.search).get('nativeToolbar') === '1';
 
 type NativeCanvasBridge = {
   loadDocument(callback: (snapshot: string) => void): void;
@@ -133,6 +134,8 @@ type NativeCanvasBridge = {
   createTemplateDocument(title: string, elements: string, callback: (created: boolean) => void): void;
   documentImportFinished(requestId: string, ok: boolean): void;
   documentChanged(snapshot: string): void;
+  toolbarHistoryAvailable(undo: boolean, redo: boolean): void;
+  toolbarActionRequested: { connect(callback: (action: string) => void): void };
   selectionChanged(elements: string): void;
   editorWindowResized: { connect(callback: () => void): void };
   aiOperationsApplied(result: string): void;
@@ -141,6 +144,9 @@ type NativeCanvasBridge = {
   };
   exportPngRequested: {
     connect(callback: () => void): void;
+  };
+  imageExportRequested: {
+    connect(callback: (format: 'png' | 'svg', transparent: boolean) => void): void;
   };
   thumbnailRequested: {
     connect(callback: (requestId: string, revision: number) => void): void;
@@ -1277,6 +1283,7 @@ function NemoCanvas() {
   const serializedElementsRef = useRef<string | null>(null);
   const boardRef = useRef<PlaitBoard | null>(null);
   const bridgeRef = useRef<NativeCanvasBridge | null>(null);
+  const reportedHistory = useRef<{ undo: boolean; redo: boolean } | null>(null);
   const viewportRef = useRef<ReturnType<typeof observeEditorViewport> | null>(null);
   const editLock = useRef<ReturnType<typeof observeManualEditing> | null>(null);
   const activeOperations = useRef(new Map<string, AbortController>());
@@ -1297,6 +1304,14 @@ function NemoCanvas() {
       elementRevision: elementRevisionRef.current,
     };
     bridgeRef.current?.documentChanged(JSON.stringify(nextSnapshot));
+    if (nativeToolbar && bridgeRef.current) {
+      const undo = board.history.undos.length > 0;
+      const redo = board.history.redos.length > 0;
+      if (undo !== reportedHistory.current?.undo || redo !== reportedHistory.current?.redo) {
+        bridgeRef.current.toolbarHistoryAvailable(undo, redo);
+        reportedHistory.current = { undo, redo };
+      }
+    }
     return nextSnapshot;
   }
 
@@ -1399,6 +1414,21 @@ function NemoCanvas() {
     new window.QWebChannel(window.qt.webChannelTransport, (channel) => {
       const bridge = channel.objects.nativeCanvas;
       bridgeRef.current = bridge;
+      if (nativeToolbar) {
+        bridge.toolbarActionRequested.connect((action) => {
+          const board = boardRef.current;
+          if (!board || editLock.current?.locked) return;
+          if (action === 'clear') board.deleteFragment(board.children);
+          if (action === 'undo' && board.history.undos.length) board.undo();
+          if (action === 'redo' && board.history.redos.length) board.redo();
+        });
+        bridge.imageExportRequested.connect((format, transparent) => {
+          const board = boardRef.current;
+          if (!board) return;
+          if (format === 'png') saveAsPng(board, transparent);
+          if (format === 'svg') saveAsSvg(board, transparent);
+        });
+      }
       bridge.editorWindowResized.connect(() => viewportRef.current?.nativeResize());
       bridge.documentImported.connect((serialized, requestId) => {
         const board = boardRef.current;
@@ -1484,6 +1514,7 @@ function NemoCanvas() {
 
   return (
     <div
+      className={nativeToolbar ? 'nemo-embedded-canvas' : undefined}
       style={{ height: '100%', position: 'relative' }}
       onDragOverCapture={(event) => {
         if (event.dataTransfer.types.includes(LIBRARY_DRAG_TYPE)) event.preventDefault();
@@ -1495,6 +1526,7 @@ function NemoCanvas() {
       viewport={snapshot.viewport?.nemoViewMode === 'manual' ? snapshot.viewport : undefined}
       theme={snapshot.theme}
       initialLanguage={initialLanguage}
+      nativeToolbar={nativeToolbar}
       extraPlugins={editorPlugins}
       creationToolbarContent={
         <>
