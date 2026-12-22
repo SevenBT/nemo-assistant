@@ -95,7 +95,7 @@ def test_firecrawl_is_listed_and_the_default_provider_is_unchanged():
     from pathlib import Path
 
     text = Path("app/config/config.py").read_text(encoding="utf-8")
-    assert '"keenable", "firecrawl"])' in text
+    assert '"keenable", "firecrawl", "searchapi"])' in text
     assert 'SearchProvider", "bocha"' in text
 
     from app.i18n.en import EN
