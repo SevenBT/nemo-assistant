@@ -14,7 +14,7 @@ from threading import Lock, Thread
 from urllib.parse import quote, unquote, urlsplit
 
 from PyQt6.QtCore import QMetaObject, QObject, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices, QPainter, QPalette
+from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices, QPainter, QPalette, QPixmap
 from PyQt6.QtQuickWidgets import QQuickWidget
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineCore import (
@@ -417,10 +417,20 @@ def _stop_server(server: ThreadingHTTPServer, thread: Thread) -> None:
 
 
 class _EditorCover(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._snapshot = QPixmap()
+
+    def set_snapshot(self, snapshot: QPixmap) -> None:
+        self._snapshot = snapshot if not snapshot.isNull() else QPixmap()
+        self.update()
+
     def paintEvent(self, event) -> None:
         # autoFillBackground would let Qt skip drawing the view underneath.
         painter = QPainter(self)
         painter.fillRect(event.rect(), self.palette().window())
+        if not self._snapshot.isNull():
+            painter.drawPixmap(self.rect(), self._snapshot)
 
 
 class NoteEditorHost(QWidget):
@@ -476,6 +486,7 @@ class NoteEditorHost(QWidget):
         self._pre_render_frames = 0
         self._pre_rendered = False
         self._presented_once = False
+        self._resume_presentation_pending = False
         self._presentation_request = 0
         self._presentation_generation: int | None = None
         self._presentation_settling = False
@@ -545,6 +556,9 @@ class NoteEditorHost(QWidget):
         super().showEvent(event)
         self.finish_pre_render()
         self._native_paint_surface()
+        if self._resume_presentation_pending:
+            self._cover.show()
+            self._cover.raise_()
         if self._retry_on_show:
             self._retry_on_show = False
             self._load_started = False
@@ -552,6 +566,11 @@ class NoteEditorHost(QWidget):
         self.start_loading()
 
     def hideEvent(self, event) -> None:
+        if self._presented_once and self._view is not None and self._cover.isHidden():
+            snapshot = self._view.grab()
+            if not snapshot.isNull():
+                self._cover.set_snapshot(snapshot)
+                self._resume_presentation_pending = True
         self._cancel_presentation()
         super().hideEvent(event)
 
@@ -687,7 +706,9 @@ class NoteEditorHost(QWidget):
         if not self.isVisible() or document_generation != self._document_generation:
             return
         self._presented_once = True
+        self._resume_presentation_pending = False
         self._cover.hide()
+        self._cover.set_snapshot(QPixmap())
         self.document_rendered.emit(document_generation)
 
     def _on_load_finished(self, ok: bool) -> None:

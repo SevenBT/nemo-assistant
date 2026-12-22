@@ -75,7 +75,7 @@ def test_editor_preload_does_not_scan_vault_and_first_show_reads_note_once(qtbot
     workspace.show()
     qtbot.waitUntil(lambda: workspace._draft_content == "Changed outside Nemo")
     get_note.assert_called_once_with(note.id)
-    assert sum(call.kwargs.get("force", True) for call in sync_vault.call_args_list) == 1
+    assert sync_vault.call_args_list[-1].kwargs == {"force": False}
     workspace.close()
 
 

@@ -531,6 +531,7 @@ body,
 
 .md-rendered-code pre,
 .md-rendered-mermaid pre,
+.md-rendered-markdown-quote pre,
 .md-edit-code {
   color: var(--note-text);
   font-family: "Cascadia Code", Consolas, monospace;
@@ -540,7 +541,8 @@ body,
 }
 
 .md-rendered-code pre,
-.md-rendered-mermaid pre {
+.md-rendered-mermaid pre,
+.md-rendered-markdown-quote pre {
   overflow: auto;
   margin: 0;
   padding: var(--code-fence-height) 1em;
@@ -617,6 +619,10 @@ body,
 
 .md-rendered-quote p {
   margin: var(--quote-paragraph-gap) 0;
+}
+
+.md-rendered-markdown-quote pre {
+  padding-block: calc(var(--code-fence-height) - 0.15em);
 }
 
 .md-rendered-frontmatter {

@@ -1174,8 +1174,8 @@ function activateOnMouseRelease(view, dom, pressEvent, resolvePosition) {
     }
     previewDragRanges.delete(view);
     previewDragRangesByDocument.delete(view.state.doc);
-    view.dispatch({ selection: { anchor: position }, scrollIntoView: true });
-    view.focus();
+    view.dispatch({ selection: { anchor: position } });
+    view.contentDOM.focus({ preventScroll: true });
   }, { once: true });
 }
 
@@ -1549,7 +1549,79 @@ export function createLivePreview(options) {
   return [
     previewDecorations,
     EditorView.atomicRanges.of((view) => view.state.field(previewDecorations).sourceRanges),
-    ViewPlugin.define((view) => ({ destroy: () => closeSourceEditor(view) })),
+    ViewPlugin.define((view) => {
+      const window = view.dom.ownerDocument.defaultView;
+      let press = null;
+      let interactionVersion = 0;
+      let wheelVersion = 0;
+      const trackMovement = (event) => {
+        if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4) {
+          press.moved = true;
+        }
+      };
+      const rememberScroll = (event) => {
+        interactionVersion += 1;
+        if (event.button !== 0 || event.target.closest?.("input, textarea, button")) {
+          press = null;
+          return;
+        }
+        const positions = [];
+        for (let element = event.target; element instanceof window.Element; element = element.parentElement) {
+          if (element.scrollHeight > element.clientHeight || element.scrollWidth > element.clientWidth) {
+            positions.push([element, element.scrollTop, element.scrollLeft]);
+          }
+        }
+        press = {
+          x: event.clientX,
+          y: event.clientY,
+          positions,
+          moved: false,
+          wheelVersion,
+          interactionVersion,
+        };
+      };
+      const rememberWheel = () => {
+        wheelVersion += 1;
+        if (press) {
+          press.moved = true;
+        }
+      };
+      const restoreClickScroll = (event) => {
+        if (!press || event.button !== 0) {
+          return;
+        }
+        const current = press;
+        press = null;
+        if (current.moved || current.wheelVersion !== wheelVersion
+          || Math.hypot(event.clientX - current.x, event.clientY - current.y) > 4) {
+          return;
+        }
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+          if (interactionVersion !== current.interactionVersion || wheelVersion !== current.wheelVersion) {
+            return;
+          }
+          for (const [element, top, left] of current.positions) {
+            if (element.isConnected) {
+              element.scrollTop = top;
+              element.scrollLeft = left;
+            }
+          }
+        }));
+      };
+      view.dom.addEventListener("mousedown", rememberScroll, true);
+      window.addEventListener("mousemove", trackMovement, true);
+      window.addEventListener("wheel", rememberWheel, true);
+      window.addEventListener("mouseup", restoreClickScroll, true);
+      return {
+        destroy() {
+          closeSourceEditor(view);
+          view.dom.removeEventListener("mousedown", rememberScroll, true);
+          window.removeEventListener("mousemove", trackMovement, true);
+          window.removeEventListener("wheel", rememberWheel, true);
+          window.removeEventListener("mouseup", restoreClickScroll, true);
+        },
+      };
+    }),
     keymap.of([{
       key: "Escape",
       run(view) {

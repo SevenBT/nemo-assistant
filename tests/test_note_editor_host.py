@@ -225,6 +225,28 @@ def test_hidden_note_editor_finishes_startup_after_codemirror_is_ready(qtbot):
     host.close()
 
 
+def test_note_editor_keeps_last_frame_visible_until_restore_frame_is_ready(qtbot):
+    host = NoteEditorHost()
+    qtbot.addWidget(host)
+    host.resize(640, 480)
+    host.set_document("# Draft\n\nVisible note text", "Draft", 7)
+    host.show()
+    qtbot.waitUntil(lambda: host._presented_once and host._cover.isHidden(), timeout=15_000)
+    generation = host.document_generation
+
+    host.hide()
+
+    assert host._resume_presentation_pending
+    assert not host._cover._snapshot.isNull()
+    with qtbot.waitSignal(host.document_rendered, timeout=5_000) as rendered:
+        host.show()
+        assert host._cover.isVisible()
+    assert rendered.args == [generation]
+    assert host._cover.isHidden()
+    assert host._cover._snapshot.isNull()
+    host.close()
+
+
 def test_note_editor_reports_missing_resources_once(qtbot, tmp_path):
     host = NoteEditorHost(resource_dir=tmp_path)
     qtbot.addWidget(host)
@@ -1198,6 +1220,142 @@ def test_live_preview_waits_for_release_and_keeps_drag_selection_rendered(qtbot)
     assert evaluate("""[...document.querySelectorAll('.cm-selectionBackground')].every(element =>
         getComputedStyle(element).backgroundColor === 'rgba(0, 0, 0, 0)'
     )""")
+    host.close()
+
+
+def test_clicking_rendered_text_does_not_scroll_the_note_viewport(qtbot):
+    paragraphs = [f"Rendered paragraph {index}" for index in range(40)]
+    paragraphs.insert(9, "Name | Value\n--- | ---\n| alpha | beta |")
+    source = "\n\n".join(paragraphs) + "\n"
+    host = NoteEditorHost()
+    qtbot.addWidget(host)
+    host.resize(700, 500)
+    host.set_document(source, "Note", 0)
+    host.show()
+
+    def evaluate(script):
+        with qtbot.waitCallback(timeout=5_000) as result:
+            host._page.runJavaScript(script, result)
+        return result.args[0]
+
+    qtbot.waitUntil(lambda: host._cover.isHidden() and evaluate("window.nemoNotes.requestSnapshot().content") == source)
+    qtbot.waitUntil(lambda: evaluate("document.querySelectorAll('.md-rendered-line').length") > 0)
+    qtbot.waitUntil(lambda: evaluate("document.querySelector('.md-editable-cell') !== null"))
+    for selector in [
+        ".md-rendered-line",
+        ".md-editable-cell",
+    ]:
+        coordinates = evaluate(f"""(() => {{
+            const root = document.querySelector('#editor-root');
+            const current = {json.dumps(selector)} === '.md-rendered-line'
+                ? [...document.querySelectorAll('.md-rendered-line')]
+                    .find(item => item.textContent.includes('Rendered paragraph 8'))
+                : document.querySelector({json.dumps(selector)});
+            let rect = current.getBoundingClientRect();
+            root.scrollTop = Math.max(0, root.scrollTop + rect.top - 100);
+            rect = current.getBoundingClientRect();
+            return [Math.round(rect.left + 12), Math.round(rect.top + rect.height / 2), root.scrollTop];
+        }})()""")
+        assert coordinates[2] > 0
+        qtbot.mouseClick(host._view.focusProxy(), Qt.MouseButton.LeftButton, pos=QPoint(*coordinates[:2]))
+        qtbot.waitUntil(lambda: evaluate(f"document.querySelector('#editor-root').scrollTop === {coordinates[2]}"))
+    host.close()
+
+
+def test_clicking_text_after_entering_code_edit_mode_does_not_scroll(qtbot):
+    fence = chr(96) * 3
+    source = (
+        "Intro\n\n"
+        + "\n\n".join(f"Earlier paragraph {index}" for index in range(8))
+        + f"\n\n{fence}text\ncode line one\ncode line two\n{fence}\n\n"
+        + "\n\n".join(f"Later paragraph {index}" for index in range(12))
+        + "\n\n# Target heading\n"
+    )
+    host = NoteEditorHost()
+    qtbot.addWidget(host)
+    host.resize(700, 500)
+    host.set_document(source, "Note", 0)
+    host.show()
+    host.activateWindow()
+
+    def evaluate(script):
+        with qtbot.waitCallback(timeout=5_000) as result:
+            host._page.runJavaScript(script, result)
+        return result.args[0]
+
+    qtbot.waitUntil(lambda: host._cover.isHidden() and evaluate("Boolean(document.querySelector('.md-rendered-code'))"))
+
+    def place_and_get_position(selector, text):
+        return evaluate(f"""(() => {{
+            const root = document.querySelector('#editor-root');
+            const element = [...document.querySelectorAll({json.dumps(selector)})]
+                .find(candidate => candidate.textContent.includes({json.dumps(text)}));
+            if (!element) return null;
+            const rect = element.getBoundingClientRect();
+            root.scrollTop += rect.top - 90;
+            const placed = element.getBoundingClientRect();
+            return [Math.round(placed.left + 12), Math.round(placed.top + Math.min(placed.height / 2, 12)), root.scrollTop];
+        }})()""")
+
+    code_position = place_and_get_position(".md-rendered-code .md-code-line", "code line one")
+    editor = host._view.focusProxy()
+    qtbot.mouseClick(editor, Qt.MouseButton.LeftButton, pos=QPoint(*code_position[:2]))
+    qtbot.waitUntil(lambda: evaluate("Boolean(document.querySelector('.md-edit-code-start'))"))
+
+    target_position = place_and_get_position(".md-rendered-line", "Later paragraph 0")
+    assert target_position is not None
+    assert target_position[2] > 0
+    scroll_before_click = evaluate("document.querySelector('#editor-root').scrollTop")
+    qtbot.mouseClick(editor, Qt.MouseButton.LeftButton, pos=QPoint(*target_position[:2]))
+    qtbot.waitUntil(lambda: not evaluate("[...document.querySelectorAll('.md-rendered-line')].some(line => line.textContent.includes('Later paragraph 0'))"))
+    qtbot.wait(100)
+    assert evaluate("document.querySelector('#editor-root').scrollTop") == scroll_before_click
+    host.close()
+
+
+def test_quote_with_list_and_fenced_code_keeps_its_height_when_edited(qtbot):
+    fence = chr(96) * 3
+    source = (
+        "Intro\n\n"
+        "> - 引用中的列表项 A\n"
+        "> - 引用中的列表项 B\n"
+        ">\n"
+        f"> {fence}text\n"
+        '> print("引用中的代码块")\n'
+        f"> {fence}\n\n"
+        "After quote\n"
+    )
+    host = NoteEditorHost()
+    qtbot.addWidget(host)
+    host.resize(700, 500)
+    host.set_document(source, "Note", 0)
+    host.show()
+    host.activateWindow()
+
+    def evaluate(script):
+        with qtbot.waitCallback(timeout=5_000) as result:
+            host._page.runJavaScript(script, result)
+        return result.args[0]
+
+    qtbot.waitUntil(lambda: host._cover.isHidden() and evaluate("Boolean(document.querySelector('.md-rendered-markdown-quote pre'))"))
+    before = evaluate("""(() => {
+        const after = [...document.querySelectorAll('.md-rendered-line')]
+            .find(element => element.textContent.includes('After quote'));
+        return [after.getBoundingClientRect().top, document.querySelector('#editor-root').scrollTop];
+    })()""")
+    position = evaluate("""(() => {
+        const rect = document.querySelector('.md-rendered-markdown-quote pre').getBoundingClientRect();
+        return [Math.round(rect.left + 12), Math.round(rect.top + rect.height / 2)];
+    })()""")
+    qtbot.mouseClick(host._view.focusProxy(), Qt.MouseButton.LeftButton, pos=QPoint(*position))
+    qtbot.waitUntil(lambda: not evaluate("Boolean(document.querySelector('.md-rendered-markdown-quote'))"))
+    qtbot.wait(100)
+    after = evaluate("""(() => {
+        const line = [...document.querySelectorAll('.md-rendered-line')]
+            .find(element => element.textContent.includes('After quote'));
+        return [line.getBoundingClientRect().top, document.querySelector('#editor-root').scrollTop];
+    })()""")
+    assert after == pytest.approx(before, rel=0, abs=0.1)
     host.close()
 
 

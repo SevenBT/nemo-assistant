@@ -2127,13 +2127,6 @@ class NotesWorkspace(QWidget):
     def _on_save_failed(self, message: str) -> None:
         self._status.setText(message or t("notes.workspace.saveFailed"))
 
-    def _check_external_changes(self, *, refresh_tree: bool = False) -> None:
-        if self._note_move_pending:
-            return
-        if self._current_note_id is None:
-            self._refresh_select_first = True
-        self._request_workspace_refresh()
-
     def _on_vault_directory_changed(self, _path: str) -> None:
         if self._workspace_closing or not self.isVisible():
             return
@@ -2580,7 +2573,7 @@ class NotesWorkspace(QWidget):
             self._refresh_select_first = True
             self._request_workspace_refresh()
         else:
-            self._check_external_changes(refresh_tree=True)
+            self._request_workspace_refresh(force_sync=False)
         self._refresh_timer.start()
         self._sync_vault_watches()
 
