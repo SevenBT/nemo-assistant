@@ -5,11 +5,12 @@ from unittest.mock import Mock
 from PyQt6.QtCore import QPoint, Qt, QTimer
 from PyQt6.QtGui import QContextMenuEvent
 from PyQt6.QtQuickWidgets import QQuickWidget
-from PyQt6.QtWidgets import QApplication, QMenu, QStackedWidget, QStyle, QWidget
+from PyQt6.QtWidgets import QApplication, QMenu, QStackedWidget, QStyle, QStyleOptionTab, QWidget
 
 from app.storage.db_manager import DatabaseManager
 from app.storage.note_manager import NoteManager
 from app.ui.notes_workspace import NotesWorkspace, _EditRequest
+from app.ui.style import THEMES, _build_custom_qss
 
 
 def test_empty_vault_disables_note_input_until_creating_a_note(qtbot, notes):
@@ -496,19 +497,40 @@ def test_workspace_restores_tabs_and_presents_favorites_and_outline(qtbot, notes
     workspace.close()
 
 
-def test_long_note_titles_do_not_expand_tabs_to_fill_the_editor(qtbot, notes):
-    note = notes.create("A very long note title " * 12, "Body")
+def test_note_tabs_keep_equal_width_and_elide_long_titles(qtbot, notes):
+    long_note = notes.create("A very long note title " * 12, "Body")
+    short_note = notes.create("Short", "Body")
     workspace = NotesWorkspace(None, notes, llm_gateway=None)
     qtbot.addWidget(workspace)
+    workspace.setStyleSheet(_build_custom_qss(THEMES["pure_white"]))
     workspace.resize(1100, 700)
     workspace.show()
     workspace._refresh_notes()
+    workspace._request_open_note(long_note.id, new_tab=True)
+    qtbot.waitUntil(lambda: workspace._current_note_id == long_note.id)
+    workspace._request_open_note(short_note.id, new_tab=True)
+    qtbot.waitUntil(lambda: workspace._current_note_id == short_note.id)
 
-    index = workspace._tab_index(note.id)
-    assert index >= 0
-    assert not workspace._note_tabs.expanding()
-    assert workspace._note_tabs.tabSizeHint(index).width() <= 280
-    assert workspace._note_tabs.tabToolTip(index) == note.source_path
+    tabs = workspace._note_tabs
+    long_index = workspace._tab_index(long_note.id)
+    short_index = workspace._tab_index(short_note.id)
+    assert not tabs.expanding()
+    assert tabs.font().pixelSize() == 14
+    assert tabs.tabRect(long_index).size() == tabs.tabRect(short_index).size()
+    assert tabs.tabRect(long_index).width() == 200
+    assert tabs.tabToolTip(long_index) == long_note.source_path
+
+    for active_note in (long_note, short_note):
+        workspace._request_open_note(active_note.id)
+        qtbot.waitUntil(lambda: workspace._current_note_id == active_note.id)
+        option = QStyleOptionTab()
+        tabs.initStyleOption(option, long_index)
+        assert option.text.endswith("…")
+        assert tabs.tabText(long_index) == long_note.title
+        tabs.initStyleOption(option, short_index)
+        assert option.text == short_note.title
+        assert tabs.tabRect(long_index).width() == tabs.tabRect(short_index).width() == 200
+
     assert not hasattr(workspace, "_title")
     assert not hasattr(workspace, "_path_label")
     workspace.shutdown()

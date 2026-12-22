@@ -26,7 +26,7 @@ from PyQt6.QtCore import (
     QUrl,
     pyqtSignal,
 )
-from PyQt6.QtGui import QCloseEvent, QDesktopServices, QDrag, QKeySequence, QShortcut
+from PyQt6.QtGui import QCloseEvent, QDesktopServices, QDrag, QKeySequence, QPalette, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -401,6 +401,14 @@ class _NoteMenuStyle(QProxyStyle):
         return super().styleHint(hint, option, widget, returnData)
 
 
+class _NoteTabStyle(QProxyStyle):
+    def drawItemText(self, painter, rect, flags, palette, enabled, text,
+                     textRole=QPalette.ColorRole.NoRole):
+        # Keep the native elision and button layout, but align titles to the leading edge.
+        flags = (flags & ~int(Qt.AlignmentFlag.AlignHorizontal_Mask)) | Qt.AlignmentFlag.AlignLeading
+        super().drawItemText(painter, rect, flags, palette, enabled, text, textRole)
+
+
 class _QuickOpenDialog(QDialog):
     def __init__(self, notes: list[Note], recent_ids: list[int], parent: QWidget | None = None):
         super().__init__(parent)
@@ -680,13 +688,15 @@ class NotesWorkspace(QWidget):
         self._favorite_button.clicked.connect(self._toggle_current_favorite)
         self._note_tabs = QTabBar(editor_pane)
         self._note_tabs.setObjectName("notesWorkspaceTabs")
+        tab_style = _NoteTabStyle()
+        tab_style.setParent(self._note_tabs)
+        self._note_tabs.setStyle(tab_style)
         self._note_tabs.setTabsClosable(True)
         self._note_tabs.setMovable(True)
         self._note_tabs.setUsesScrollButtons(True)
         self._note_tabs.setElideMode(Qt.TextElideMode.ElideRight)
         self._note_tabs.setExpanding(False)
         self._note_tabs.setMinimumWidth(0)
-        self._note_tabs.setStyleSheet("QTabBar::tab { max-width: 240px; }")
         self._note_tabs.currentChanged.connect(self._on_tab_changed)
         self._note_tabs.tabCloseRequested.connect(self._close_tab)
         self._note_tabs.tabMoved.connect(self._on_tab_moved)

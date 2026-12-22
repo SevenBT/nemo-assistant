@@ -1372,6 +1372,42 @@ QSplitter::handle:hover {{ background: {accent}; }}
 #notesWorkspaceToolbar {{
     border-bottom: 1px solid {theme["border"]};
 }}
+#notesWorkspaceTabs {{
+    background: {theme["surface_raised"]};
+    font-size: 14px;
+    font-weight: 400;
+}}
+#notesWorkspaceTabs::base {{
+    border-bottom: 1px solid {theme["border_solid"]};
+}}
+#notesWorkspaceTabs::tab {{
+    min-width: 180px;
+    max-width: 180px;
+    min-height: 22px;
+    padding: 5px 9px;
+    border: 1px solid transparent;
+    border-bottom-color: {theme["border_solid"]};
+    background: {theme["surface_raised"]};
+    color: {theme_text_color("text_secondary", theme, background=theme["surface_raised"])};
+}}
+#notesWorkspaceTabs::tab:!selected {{
+    border-right-color: {theme["border_solid"]};
+}}
+#notesWorkspaceTabs::tab:!selected:next-selected {{
+    border-right-color: transparent;
+}}
+#notesWorkspaceTabs::tab:!selected:hover {{
+    background: {theme["bg_solid"]};
+    color: {theme_text_color("text", theme, background=theme["bg_solid"])};
+}}
+#notesWorkspaceTabs::tab:selected {{
+    border-color: {theme["border_solid"]};
+    border-bottom-color: {surface};
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+    background: {surface};
+    color: {theme_text_color("text", theme)};
+}}
 #notesWorkspaceList {{
     background: transparent;
     border: none;
