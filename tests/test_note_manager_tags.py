@@ -27,6 +27,33 @@ class BatchTagsTest(unittest.TestCase):
         self.assertEqual(notes[n2.id].tags, ["个人"])
         self.assertEqual(notes[n3.id].tags, [])
 
+    def test_tag_queries_preserve_counts_search_and_deleted_note_behavior(self):
+        first = self.mgr.create(title="First")
+        second = self.mgr.create(title="Second")
+        self.mgr.update(first.id, title=first.title, content="", tags=["shared", "first-only"])
+        self.mgr.update(second.id, title=second.title, content="", tags=["shared"])
+
+        self.assertEqual(self.mgr.get_all_tags(), ["first-only", "shared"])
+        self.assertEqual(
+            self.mgr.get_all_tags_with_count(),
+            [("first-only", 1), ("shared", 2)],
+        )
+        self.assertEqual(self.mgr.get_tag_count("shared"), 2)
+        tagged = {note.id: note.tags for note in self.mgr.search_by_tag("shared")}
+        self.assertEqual(tagged, {
+            first.id: ["shared", "first-only"],
+            second.id: ["shared"],
+        })
+
+        self.mgr.delete(first.id)
+
+        self.assertEqual(self.mgr.get_tag_count("shared"), 1)
+        self.assertEqual([note.id for note in self.mgr.search_by_tag("shared")], [second.id])
+        self.assertEqual(
+            self.mgr.get_all_tags_with_count(),
+            [("first-only", 0), ("shared", 1)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

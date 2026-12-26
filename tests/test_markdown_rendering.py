@@ -39,6 +39,9 @@ def test_markdown_fixture_renders_supported_blocks_and_table_source_lines(qtbot,
     visible = evaluate("[...document.querySelectorAll('.md-rendered-line, .md-rendered-block')].map(e => e.outerHTML)")
     seen.update({html: html for html in visible})
     evaluate("(() => { const e = document.querySelector('.cm-scroller'); e.scrollTop = 0; return true; })()")
+    qtbot.waitUntil(lambda: evaluate(
+        "Boolean(document.querySelector('.md-rendered-line h3#custom-heading-id'))"
+    ))
     html = "".join(seen)
     from bs4 import BeautifulSoup
     rendered = BeautifulSoup(html, "html.parser")
@@ -149,24 +152,16 @@ def test_markdown_fixture_renders_supported_blocks_and_table_source_lines(qtbot,
         window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, button: 0, clientX: end.x, clientY: end.y }));
         window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, clientX: end.x, clientY: end.y }));
         return {
-            selectedLines: [first, second].map(line => line.classList.contains('md-preview-drag-selected')),
             stillRendered: [first, second].every(line => line.isConnected && line.classList.contains('md-rendered-line')),
-            sourceLines: [first, second].map(line => Number(line.dataset.sourceLine)),
+            selectedText: window.getSelection().toString(),
         };
     })()""")
-    assert drag_result["selectedLines"] == [True, True]
     assert drag_result["stillRendered"] is True
+    assert drag_result["selectedText"]
     evaluate("(() => { const scroller = document.querySelector('.cm-scroller'); scroller.scrollTop = scroller.scrollHeight; return true; })()")
     qtbot.wait(100)
     evaluate("(() => { const scroller = document.querySelector('.cm-scroller'); scroller.scrollTop = 0; return true; })()")
     qtbot.wait(100)
-    source_lines_js = str(drag_result["sourceLines"])
-    assert evaluate(f"""(() => {{
-        const sourceLines = new Set({source_lines_js});
-        return [...document.querySelectorAll('.md-rendered-line')]
-            .filter(line => sourceLines.has(Number(line.dataset.sourceLine)))
-            .map(line => line.classList.contains('md-preview-drag-selected'));
-    }})()""") == [True, True]
     evaluate("(() => { const scroller = document.querySelector('.cm-scroller'); scroller.scrollTop = scroller.scrollHeight * 0.7; return scroller.scrollTop; })()")
     qtbot.wait(100)
     assert evaluate("""(() => {

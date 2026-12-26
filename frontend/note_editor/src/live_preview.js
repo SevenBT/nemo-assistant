@@ -33,6 +33,7 @@ const localSourceBlocks = new Set(["table", "math", "mermaid", "html", "indented
 const previewDragRanges = new WeakMap();
 const previewDragRangesByDocument = new WeakMap();
 const activePreviewDrags = new WeakSet();
+const previewDragChanged = StateEffect.define();
 const mermaidPreviews = new WeakMap();
 
 function usesLocalSource(block) {
@@ -1228,6 +1229,7 @@ function beginPreviewDrag(view, pressEvent) {
   previewDragRanges.set(view, gesture);
   previewDragRangesByDocument.set(doc, { start: startLine, end: startLine });
   activePreviewDrags.add(doc);
+  view.dispatch({ effects: previewDragChanged.of(null) });
 
   const update = (event) => {
     if (Math.hypot(event.clientX - pressEvent.clientX, event.clientY - pressEvent.clientY) > 4) {
@@ -1245,10 +1247,15 @@ function beginPreviewDrag(view, pressEvent) {
     if (endLine == null) {
       return;
     }
-    previewDragRangesByDocument.set(doc, {
+    const nextRange = {
       start: Math.min(startLine, endLine),
       end: Math.max(startLine, endLine),
-    });
+    };
+    const previousRange = previewDragRangesByDocument.get(doc);
+    if (!previousRange || previousRange.start !== nextRange.start || previousRange.end !== nextRange.end) {
+      previewDragRangesByDocument.set(doc, nextRange);
+      view.dispatch({ effects: previewDragChanged.of(null) });
+    }
   };
   const finish = (event) => {
     if (event.button !== 0) {
@@ -1258,6 +1265,7 @@ function beginPreviewDrag(view, pressEvent) {
     window.removeEventListener("mousemove", update, true);
     window.removeEventListener("mouseup", finish, true);
     activePreviewDrags.delete(doc);
+    view.dispatch({ effects: previewDragChanged.of(null) });
   };
   window.addEventListener("mousemove", update, true);
   window.addEventListener("mouseup", finish, true);
@@ -1537,7 +1545,8 @@ export function createLivePreview(options) {
     create: (state) => buildDecorations(state, previewOptions, false),
     update: (preview, transaction) => {
       const source = transaction.effects.find((effect) => effect.is(propertiesSource));
-      if (!transaction.docChanged && !transaction.selection && !source
+      const dragChanged = transaction.effects.some((effect) => effect.is(previewDragChanged));
+      if (!transaction.docChanged && !transaction.selection && !source && !dragChanged
         && syntaxTree(transaction.startState) === syntaxTree(transaction.state)) {
         return preview;
       }

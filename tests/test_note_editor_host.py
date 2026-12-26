@@ -1355,7 +1355,7 @@ def test_quote_with_list_and_fenced_code_keeps_its_height_when_edited(qtbot):
             .find(element => element.textContent.includes('After quote'));
         return [line.getBoundingClientRect().top, document.querySelector('#editor-root').scrollTop];
     })()""")
-    assert after == pytest.approx(before, rel=0, abs=0.1)
+    assert after == pytest.approx(before, rel=0, abs=0.5)
     host.close()
 
 

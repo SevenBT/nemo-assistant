@@ -223,19 +223,20 @@ def test_external_file_conflict_can_be_reloaded_or_explicitly_overwritten(qtbot,
     workspace.show()
     qtbot.waitUntil(lambda: workspace._editor._view is not None and workspace._editor._view.url().path() == "/index.html", timeout=15000)
     workspace._load_note(note.id)
+    qtbot.waitUntil(lambda: workspace._loaded_content == "Original")
 
-    workspace._on_editor_content_changed("My draft", 1)
+    workspace._on_editor_content_changed("My draft", workspace._editor_revision + 1)
     notes.update(note.id, note.title, "Changed on disk")
-    workspace._check_external_changes()
+    assert not workspace._save_current()
     qtbot.waitUntil(lambda: workspace._external_conflict)
     assert workspace._conflict_bar.isVisible()
 
     workspace._reload_external_note()
-    assert workspace._draft_content == "Changed on disk"
+    qtbot.waitUntil(lambda: workspace._draft_content == "Changed on disk")
 
-    workspace._on_editor_content_changed("My chosen version", 2)
+    workspace._on_editor_content_changed("My chosen version", workspace._editor_revision + 1)
     notes.update(note.id, note.title, "Another external edit")
-    workspace._check_external_changes()
+    assert not workspace._save_current()
     qtbot.waitUntil(lambda: workspace._external_conflict)
     workspace._overwrite_external_note()
     assert notes.get(note.id).content == "My chosen version"
@@ -275,6 +276,25 @@ def test_workspace_tabs_save_latest_snapshot_and_ignore_old_document_events(qtbo
 
     workspace._close_tab(workspace._tab_index(first.id))
     assert workspace._open_note_ids == [second.id]
+    workspace.shutdown()
+    workspace.close()
+
+
+def test_workspace_ignores_a_stale_async_note_load_result(qtbot, notes):
+    first = notes.create("First", "Saved first")
+    second = notes.create("Second", "Saved second")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+
+    workspace._request_open_note(first.id, new_tab=True)
+    qtbot.waitUntil(lambda: workspace._current_note_id == first.id)
+    stale_request_id = workspace._note_load_request_id
+    workspace._note_load_request_id += 1
+
+    workspace._finish_note_load(stale_request_id, "new", None, second)
+
+    assert workspace._current_note_id == first.id
+    assert workspace._draft_content == "Saved first"
     workspace.shutdown()
     workspace.close()
 
