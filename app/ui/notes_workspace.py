@@ -1607,7 +1607,7 @@ class NotesWorkspace(QWidget):
 
         runtime = NoteAgentRuntime(
             self._mgr,
-            current_snapshot=self._agent_current_snapshot,
+            get_current_snapshot=self._agent_current_snapshot,
             apply_content=self._request_agent_edit,
             create_note=lambda title, body: self._mgr.create(title, body, "note"),
         )
