@@ -211,6 +211,11 @@ def test_library_templates_insert_independent_copies_and_create_a_document(qtbot
     })()""")
     qtbot.waitUntil(lambda: elements() == first, timeout=5000)
 
+    qtbot.waitUntil(
+        lambda: script(f"""Array.from(document.querySelectorAll({json.dumps('.nemo-library-actions button')}))
+            .some(button => button.textContent.trim() === {json.dumps('New from template')} && !button.disabled)"""),
+        timeout=10000,
+    )
     with qtbot.waitSignal(window.templateDocumentCreated, timeout=12000) as created:
         assert click_named(".nemo-library-actions button", "New from template")
     (new_document_id,) = created.args
