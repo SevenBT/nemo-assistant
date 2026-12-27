@@ -396,7 +396,7 @@ def test_main_navigation_preserves_the_page_when_opening_stickies(qtbot, qapp, n
 
         showEvent = FluentWindow.showEvent
         closeEvent = FluentWindow.closeEvent
-        resizeEvent = FluentWindow.resizeEvent
+        resizeEvent = MainWindow.resizeEvent
 
         def _show_window(self):
             self.show()
