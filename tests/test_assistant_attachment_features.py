@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QImage
-from PyQt6.QtWidgets import QLabel, QWidget
+from PyQt6.QtWidgets import QFrame, QLabel, QPushButton, QWidget
 
 from app import i18n
 from app.canvas.agent_tools import model_history, model_request
@@ -89,6 +89,16 @@ def test_note_assistant_accepts_files_shows_chips_and_sends_on_enter(qapp, qtbot
     assert panel.has_pending_attachments()
     assert not panel._pending_bar.isHidden()
     assert panel._send.isEnabled()
+    assert panel._pending_bar.parentWidget() is panel._composer
+    assert panel._pending_bar._compact
+    chip = panel._pending_bar.findChild(QFrame, "pendingCompactChip")
+    assert chip is not None
+    assert panel._composer.graphicsEffect() is not None
+    assert panel._attach_button.size().width() == 30
+    assert panel._send.size().width() == 30
+    sheet = panel.styleSheet()
+    assert "QPlainTextEdit#noteAIPrompt:focus" not in sheet
+    assert "border: none; border-radius: 0; padding: 0;" in sheet
 
     submitted = []
     panel.promptSubmitted.connect(submitted.append)
@@ -122,6 +132,22 @@ def test_canvas_ai_accepts_files_and_shows_attachment_names_in_history(qapp, qtb
 
     panel.add_pending_attachments(attachments_from_paths([str(path)]))
     assert panel.has_pending_attachments()
+    assert panel._send.isEnabled()
+    assert panel._pending_bar.parentWidget() is panel._composer
+    assert panel._pending_bar._compact
+    chip = panel._pending_bar.findChild(QFrame, "pendingCompactChip")
+    assert chip is not None
+    assert panel._composer.graphicsEffect() is not None
+    assert panel._attach_button.size().width() == 30
+    assert panel._send.size().width() == 30
+    sheet = panel.styleSheet()
+    assert "QPlainTextEdit#canvasAIPrompt:focus" not in sheet
+    assert "border: none; border-radius: 0; padding: 0;" in sheet
+    chip.findChild(QPushButton, "pendingCompactRemove").click()
+    assert not panel.has_pending_attachments()
+    assert panel._pending_bar.isHidden()
+    assert not panel._send.isEnabled()
+    panel.add_pending_attachments(attachments_from_paths([str(path)]))
     assert panel._send.isEnabled()
     submitted = []
     panel.promptSubmitted.connect(submitted.append)
@@ -221,13 +247,33 @@ def test_canvas_ai_visibility_restores_and_persists(qapp, qtbot):
     surface.resize(800, 500)
     surface.show()
     assert surface.panel.isHidden()
-    assert not surface._rail.isHidden()
+    assert not hasattr(surface, "_rail")
 
     surface.set_sidebar_visible(True)
     assert not surface.panel.isHidden()
     assert cfg.get(cfg.canvasAiVisible) is True
     surface.set_sidebar_visible(False)
     assert cfg.get(cfg.canvasAiVisible) is False
+    assert surface.panel.isHidden()
+
+
+def test_canvas_ai_titlebar_toggle_leaves_no_rail(qapp, qtbot):
+    surface = CanvasEditorSurface(QLabel("canvas"), responsive=False)
+    qtbot.addWidget(surface)
+    surface.resize(800, 500)
+    surface.show()
+    assert not surface.panel.isHidden()
+
+    fake = SimpleNamespace(_editor_surface=surface)
+    CanvasWindow.toggle_ai_panel(fake)
+    assert surface.panel.isHidden()
+    assert not hasattr(surface, "_rail")
+    assert surface.is_ai_visible() is False
+
+    CanvasWindow.toggle_ai_panel(fake)
+    assert not surface.panel.isHidden()
+    assert not hasattr(surface, "_rail")
+    assert surface.is_ai_visible() is True
 
 
 def test_notes_assistant_visibility_restores_and_persists(qapp, qtbot, notes):

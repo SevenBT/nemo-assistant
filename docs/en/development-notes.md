@@ -11,7 +11,7 @@ These notes capture implementation trade-offs that are useful for contributors. 
 - Empty edge values should use `Qt.Edge(0)`.
 - `QSizeGrip` is not used because it does not work reliably in this frameless setup.
 - On Windows 11, the main window requests DWM rounding in restored mode and square corners when maximized. Keep this preference in sync with the application's custom maximized state.
-- The main title bar keeps Chat, Notes and Canvas centered as text modules. The active module uses a filled neutral state. Search moves to a popup icon at narrow widths, while sticky notes and screenshot stay in the right utility group.
+- The main title bar is a single row shared with the window controls. The left sidebar toggle sits at the far left, while Chat, Notes and Canvas stay centered as text modules. Sticky notes and screenshot form a right-aligned capsule fixed immediately left of the assistant-panel toggle slot, so the capsule does not move when that toggle is hidden. The active module uses a filled neutral state and inactive modules do not draw a focus outline. Each view keeps its search field inside its own left list panel.
 
 ## Selection Capture
 

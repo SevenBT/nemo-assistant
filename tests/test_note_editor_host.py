@@ -759,9 +759,21 @@ def test_live_preview_quote_editing_keeps_soft_wrap_and_paragraph_height(qtbot):
     assert edited["count"] == 5
     assert edited["body"].endswith(f"。 {second_line}")
     assert edited["height"] == pytest.approx(preview["height"], abs=2)
-    qtbot.keyClicks(editor, "X")
+    host.focusEditor()
+    qtbot.waitUntil(lambda: evaluate("document.activeElement?.classList.contains('cm-content')") is True)
+    editor.setFocus()
     expected = source.replace(f"> {second_line}", f"> X{second_line}")
-    qtbot.waitUntil(lambda: evaluate("window.nemoNotes.requestSnapshot().content") == expected)
+
+    def commit_x():
+        if evaluate("window.nemoNotes.requestSnapshot().content") == expected:
+            return True
+        editor.setFocus()
+        commit = QInputMethodEvent()
+        commit.setCommitString("X")
+        QCoreApplication.sendEvent(editor, commit)
+        return evaluate("window.nemoNotes.requestSnapshot().content") == expected
+
+    qtbot.waitUntil(commit_x)
 
     gap = evaluate("""(() => {
         const rect = document.querySelector('.md-edit-quote-gap').getBoundingClientRect();

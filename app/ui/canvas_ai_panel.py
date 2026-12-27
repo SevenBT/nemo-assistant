@@ -5,6 +5,7 @@ from PyQt6.QtGui import QColor, QFont, QPalette, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -14,12 +15,12 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qfluentwidgets import FluentIcon, TransparentToolButton
+from qfluentwidgets import FluentIcon
 
 from app.config.config import cfg
 from app.i18n import current_language, t
 from app.ui import style
-from app.ui.assistant_chat import PromptEdit, attachment_display_names
+from app.ui.assistant_chat import ComposerAttachButton, PromptEdit, attachment_display_names
 from app.ui.message_boxes import show_message
 from app.ui.pending_attachment_bar import PendingAttachmentBar
 
@@ -31,7 +32,10 @@ class CanvasEditorSurface(QWidget):
 
     sidebarVisibilityChanged = pyqtSignal(bool)
 
-    def __init__(self, view: QWidget, parent: QWidget | None = None, *, responsive: bool = False):
+    def __init__(
+        self, view: QWidget, parent: QWidget | None = None, *, responsive: bool = False,
+        header: QWidget | None = None,
+    ):
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self._sidebar_width = 320
@@ -48,56 +52,41 @@ class CanvasEditorSurface(QWidget):
         self._splitter.setHandleWidth(5)
         self._splitter.setChildrenCollapsible(False)
         view.setMinimumWidth(0 if responsive else 320)
-        self._splitter.addWidget(view)
+        if header is not None:
+            main_pane = QWidget(self._splitter)
+            main_pane.setObjectName("canvasEditorMainPane")
+            main_layout = QVBoxLayout(main_pane)
+            main_layout.setContentsMargins(0, 0, 0, 0)
+            main_layout.setSpacing(0)
+            main_layout.addWidget(header)
+            main_layout.addWidget(view, 1)
+            self._splitter.addWidget(main_pane)
+            self._main_pane = main_pane
+        else:
+            self._splitter.addWidget(view)
+            self._main_pane = None
         self.panel = CanvasAIPanel(self._splitter)
         self.panel.setMinimumWidth(250)
         self.panel.setMaximumWidth(560)
-        self.panel.collapseRequested.connect(lambda: self.set_sidebar_visible(False))
         self._splitter.addWidget(self.panel)
         self._splitter.setStretchFactor(0, 1)
         self._splitter.setStretchFactor(1, 0)
         self._splitter.splitterMoved.connect(self._remember_sidebar_width)
         layout.addWidget(self._splitter, 1)
 
-        self._rail = QWidget(self)
-        self._rail.setObjectName("canvasAIRail")
-        self._rail.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        rail = QVBoxLayout(self._rail)
-        rail.setContentsMargins(5, 9, 5, 0)
-        self._reopen = QPushButton(self._rail)
-        self._reopen.setObjectName("canvasAIReopen")
-        self._reopen.setFixedSize(30, 30)
-        self._reopen.setIconSize(QSize(16, 16))
-        self._reopen.setToolTip(t("canvas.ai.open"))
-        self._reopen.setAccessibleName(t("canvas.ai.open"))
-        self._reopen.clicked.connect(self.focus_composer)
-        rail.addWidget(self._reopen)
-        rail.addStretch(1)
-        layout.addWidget(self._rail)
-        self._rail.hide()
-
         self._apply_palette(QApplication.palette())
         QApplication.instance().paletteChanged.connect(self._apply_palette)
         if not self._ai_visible:
             self.panel.hide()
-            self._rail.show()
 
     def _apply_palette(self, _palette: QPalette) -> None:
         theme = style.get_current_theme()
         surface = theme["surface_raised"]
         border = theme["border_solid"]
         accent = style.readable_color(theme["accent"], surface, minimum=3)
-        ink = style.theme_text_color("text", theme, background=surface)
-        self._reopen.setIcon(FluentIcon.CHAT.icon(color=QColor(ink)))
         self.setStyleSheet(f"""
-            QWidget#canvasAIRail {{ background: {surface}; border-left: 1px solid {border}; }}
             QSplitter#canvasEditorSplitter::handle {{ background: {border}; }}
             QSplitter#canvasEditorSplitter::handle:hover {{ background: {accent}; }}
-            QPushButton#canvasAIReopen {{
-                background: transparent; border: 1px solid transparent; border-radius: 6px;
-            }}
-            QPushButton#canvasAIReopen:hover {{ background: {theme['accent_light']}; }}
-            QPushButton#canvasAIReopen:focus {{ border-color: {accent}; }}
         """)
 
     def showEvent(self, event) -> None:
@@ -115,18 +104,14 @@ class CanvasEditorSurface(QWidget):
         self._update_responsive_layout()
 
     def _update_responsive_layout(self) -> None:
-        if not self._responsive or not hasattr(self, "_reopen"):
+        if not self._responsive:
             return
         if self.width() < _AI_PANEL_BREAKPOINT:
-            self._reopen.setEnabled(False)
-            self._reopen.setToolTip(t("canvas.ai.expandWindow"))
             if not self.panel.isHidden():
                 self._auto_collapsed = True
                 self._apply_sidebar_visibility(False)
             return
 
-        self._reopen.setEnabled(True)
-        self._reopen.setToolTip(t("canvas.ai.open"))
         if self._auto_collapsed:
             self._auto_collapsed = False
             self._apply_sidebar_visibility(True)
@@ -158,14 +143,11 @@ class CanvasEditorSurface(QWidget):
         if visible == (not self.panel.isHidden()):
             return
         if visible:
-            self._rail.hide()
             self.panel.show()
             self._restore_sidebar_width()
         else:
             self._remember_sidebar_width()
             self.panel.hide()
-            self._rail.show()
-            self._reopen.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.sidebarVisibilityChanged.emit(visible)
 
     def focus_composer(self) -> None:
@@ -180,7 +162,6 @@ class CanvasAIPanel(QWidget):
 
     promptSubmitted = pyqtSignal(str)
     cancelRequested = pyqtSignal()
-    collapseRequested = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -199,15 +180,15 @@ class CanvasAIPanel(QWidget):
         QApplication.instance().paletteChanged.connect(self._apply_palette)
 
     def _apply_palette(self, palette: QPalette) -> None:
-        for edit in (self._prompt, self._history):
-            edit.setPalette(palette)
         theme = style.get_current_theme()
         surface = theme["surface_solid"]
         card = theme["surface_raised"]
         border = theme["border_solid"]
-        field_ink = style.theme_text_color("text_secondary", theme, background=surface)
         card_ink = style.theme_text_color("text", theme, background=card)
         action_bg = style.readable_color(theme["accent"], surface, minimum=3)
+        field_ink = style.theme_text_color("text_secondary", theme, background=surface)
+        send_hover = QColor(action_bg).lighter(108).name()
+        send_pressed = QColor(action_bg).darker(108).name()
         self.setStyleSheet(f"""
             QWidget#canvasAIPanel {{ background: {surface}; }}
             QWidget#canvasAIHeader {{
@@ -222,37 +203,29 @@ class CanvasAIPanel(QWidget):
                 background: {surface}; color: {theme['text']}; border: none;
             }}
             QWidget#canvasAIComposer {{
-                background: {card}; border: 1px solid {border}; border-radius: 9px;
+                background: {surface}; border: 1px solid {theme['border']}; border-radius: 18px;
             }}
             QPlainTextEdit#canvasAIPrompt {{
                 color: {theme['text']}; placeholder-text-color: {field_ink}; background: {surface};
-                border: 1px solid transparent; border-radius: 5px;
+                border: none; border-radius: 0; padding: 0;
             }}
-            QPlainTextEdit#canvasAIPrompt:focus {{ border-color: {action_bg}; }}
-            QPushButton#canvasAICollapse {{
-                background: transparent; border: 1px solid transparent; border-radius: 6px;
-            }}
-            QPushButton#canvasAICollapse:hover {{ background: {theme['accent_light']}; }}
-            QPushButton#canvasAICollapse:focus {{ border-color: {action_bg}; }}
             QToolButton#canvasAIAttach {{
-                background: transparent; border: 1px solid transparent; border-radius: 6px;
+                background: transparent; border: none;
             }}
-            QToolButton#canvasAIAttach:hover {{ background: {theme['accent_light']}; }}
-            QToolButton#canvasAIAttach:focus {{ border-color: {action_bg}; }}
-            QToolButton#canvasAIAttach:disabled {{ background: transparent; }}
             QPushButton#canvasAISend {{
-                background: {action_bg}; border: 2px solid transparent; border-radius: 7px;
+                background: {action_bg}; border: none; border-radius: 15px;
             }}
-            QPushButton#canvasAISend:hover {{ border-color: {surface}; }}
-            QPushButton#canvasAISend:focus, QPushButton#canvasAISend:pressed {{
-                border-color: {style.contrasting_text(action_bg)};
-            }}
-            QPushButton#canvasAISend:disabled {{ background: {card}; border-color: {border}; }}
+            QPushButton#canvasAISend:hover {{ background: {send_hover}; }}
+            QPushButton#canvasAISend:pressed {{ background: {send_pressed}; }}
+            QPushButton#canvasAISend:focus {{ border: 2px solid {surface}; }}
+            QPushButton#canvasAISend:disabled {{ background: {card}; border: none; }}
         """)
-        self._collapse.setIcon(FluentIcon.CHEVRON_RIGHT.icon(color=QColor(card_ink)))
+        for edit in (self._prompt, self._history):
+            edit.setPalette(palette)
         self._action_color = QColor(style.contrasting_text(action_bg))
-        self._disabled_action_color = QColor(style.theme_text_color("text_secondary", theme, background=card))
+        self._disabled_action_color = QColor(theme["text_muted"])
         self._update_send_icon()
+        self._attach_button.update()
 
     def _text(self, english: str, chinese: str) -> str:
         return english if self._english else chinese
@@ -271,19 +244,10 @@ class CanvasAIPanel(QWidget):
         heading.setObjectName("canvasAIHeading")
         header_layout.addWidget(heading)
         header_layout.addStretch(1)
-        self._collapse = QPushButton(header)
-        self._collapse.setObjectName("canvasAICollapse")
-        self._collapse.setFixedSize(28, 28)
-        self._collapse.setIconSize(QSize(12, 12))
-        action = self._text("Collapse Canvas AI", "收起画布 AI")
-        self._collapse.setToolTip(action)
-        self._collapse.setAccessibleName(action)
-        self._collapse.clicked.connect(self.collapseRequested)
-        header_layout.addWidget(self._collapse)
         root.addWidget(header)
 
         body = QVBoxLayout()
-        body.setContentsMargins(10, 8, 10, 10)
+        body.setContentsMargins(10, 8, 10, 12)
         body.setSpacing(6)
         self._history = QPlainTextEdit(self)
         self._history.setObjectName("canvasConversationHistory")
@@ -301,36 +265,27 @@ class CanvasAIPanel(QWidget):
         self._status.hide()
         body.addWidget(self._status)
 
-        self._pending_bar = PendingAttachmentBar(self)
-        pending_row = QHBoxLayout()
-        pending_row.setContentsMargins(0, 0, 0, 0)
-        pending_row.setSpacing(0)
-        pending_row.addWidget(self._pending_bar)
-        pending_row.addStretch(1)
-        body.addLayout(pending_row)
-
         self._composer = QWidget(self)
         self._composer.setObjectName("canvasAIComposer")
         self._composer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         composer = QVBoxLayout(self._composer)
-        composer.setContentsMargins(8, 5, 7, 6)
-        composer.setSpacing(2)
+        composer.setContentsMargins(13, 10, 13, 10)
+        composer.setSpacing(4)
+        self._pending_bar = PendingAttachmentBar(self._composer, compact=True)
+        composer.addWidget(self._pending_bar, 0, Qt.AlignmentFlag.AlignLeft)
         self._prompt = PromptEdit(self._composer)
         self._prompt.setObjectName("canvasAIPrompt")
         self._prompt.setPlaceholderText(t("canvas.ai.promptPlaceholder"))
         self._prompt.setAccessibleName(t("canvas.ai.promptPlaceholder"))
-        self._prompt.setMinimumHeight(54)
-        self._prompt.setMaximumHeight(68)
+        self._prompt.setFixedHeight(44)
         self._prompt.setTabChangesFocus(True)
         self._prompt.submitted.connect(self._submit)
         self._prompt.attachmentsDropped.connect(self.add_pending_attachments)
         self._prompt.textChanged.connect(self._update_send_enabled)
         composer.addWidget(self._prompt)
         actions = QHBoxLayout()
-        self._attach_button = TransparentToolButton(FluentIcon.ADD, self._composer)
+        self._attach_button = ComposerAttachButton(self._composer)
         self._attach_button.setObjectName("canvasAIAttach")
-        self._attach_button.setFixedSize(28, 28)
-        self._attach_button.setIconSize(QSize(15, 15))
         self._attach_button.setToolTip(t("input.addFiles"))
         self._attach_button.setAccessibleName(t("input.addFiles"))
         self._attach_button.clicked.connect(self._choose_files)
@@ -338,13 +293,18 @@ class CanvasAIPanel(QWidget):
         actions.addStretch(1)
         self._send = QPushButton(self._composer)
         self._send.setObjectName("canvasAISend")
-        self._send.setFixedSize(31, 28)
+        self._send.setFixedSize(30, 30)
         self._send.setIconSize(QSize(14, 14))
         self._send.clicked.connect(self._on_action_clicked)
         actions.addWidget(self._send)
         composer.addLayout(actions)
         body.addWidget(self._composer)
         root.addLayout(body, 1)
+        composer_shadow = QGraphicsDropShadowEffect(self._composer)
+        composer_shadow.setBlurRadius(18)
+        composer_shadow.setOffset(0, 3)
+        composer_shadow.setColor(QColor(0, 0, 0, 30))
+        self._composer.setGraphicsEffect(composer_shadow)
         self._send_icon = FluentIcon.UP
         self._send.setToolTip(t("canvas.ai.send"))
         self._send.setAccessibleName(t("canvas.ai.send"))

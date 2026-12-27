@@ -7,21 +7,28 @@ from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QDateTime, QEvent, QLocale, QPoint, QRect, QSignalBlocker, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QIcon
+from PyQt6.QtCore import QDateTime, QEvent, QLocale, QPoint, QRect, QSignalBlocker, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QCursor, QFont, QFontMetrics
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QSizePolicy, QSplitter, QStyle,
     QStackedWidget, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
-    FluentIcon, PrimaryPushButton, PushButton, SearchLineEdit, StrongBodyLabel, SubtitleLabel, ToolButton,
+    FluentIcon, PrimaryPushButton, SearchLineEdit, SubtitleLabel, ToolButton, TransparentToolButton,
 )
 
 from app.i18n import current_language, t
 from app.storage.canvas_store import CanvasDocument, CanvasDocumentStore
 from app.ui.canvas_preview import CanvasPreview
 from app.ui.message_boxes import ask_confirmation, show_message
+from app.ui.sidebar_metrics import (
+    LIST_SIDEBAR_COLLAPSE_WIDTH,
+    LIST_SIDEBAR_DEFAULT_WIDTH,
+    LIST_SIDEBAR_MAX_WIDTH,
+    LIST_SIDEBAR_MIN_WIDTH,
+    normalize_sidebar_width,
+)
 from app.ui.style import get_current_theme, menu_stylesheet, style_primary_button, theme_text_color
 
 if TYPE_CHECKING:
@@ -116,6 +123,7 @@ class CanvasLibrary(QWidget):
 
     search_changed = pyqtSignal(str)
     currentEditorChanged = pyqtSignal(object)
+    sidebarVisibilityChanged = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -132,46 +140,57 @@ class CanvasLibrary(QWidget):
         self._records: dict[str, CanvasDocument] = {}
         self._preview_document: CanvasDocument | None = None
         self._updated_date = ""
-        self._saved_sidebar_width = 220
+        self._saved_sidebar_width = LIST_SIDEBAR_DEFAULT_WIDTH
+        self._sidebar_collapsed = False
+        self._sidebar_dragging = False
+        self._sidebar_drag_applying = False
+        self._sidebar_drag_start_x = 0.0
+        self._sidebar_drag_start_width = 0.0
+        self._sidebar_drag_timer = QTimer(self)
+        self._sidebar_drag_timer.setInterval(16)
+        self._sidebar_drag_timer.timeout.connect(self._poll_sidebar_drag)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self._pages = QStackedWidget(self)
+        self._pages.setObjectName("canvasLibraryPages")
+        self._pages.setStyleSheet(
+            "QStackedWidget#canvasLibraryPages { background: transparent; border: none; }"
+        )
         layout.addWidget(self._pages)
         self._splitter = QSplitter(Qt.Orientation.Horizontal, self._pages)
         self._splitter.setChildrenCollapsible(False)
 
         sidebar = QWidget(self._splitter)
         sidebar.setObjectName("canvasLibrarySidebar")
-        sidebar.setMinimumWidth(120)
-        sidebar.setMaximumWidth(280)
+        sidebar.setMinimumWidth(0)
+        sidebar.setMaximumWidth(LIST_SIDEBAR_MAX_WIDTH)
+        sidebar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         sidebar_layout = QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(10, 11, 10, 10)
         sidebar_layout.setSpacing(9)
         sidebar_header = QHBoxLayout()
-        sidebar_header.setSpacing(5)
-        self._sidebar_title = StrongBodyLabel(t("canvas.library.title"), sidebar)
-        self._sidebar_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self._sidebar_title.setTextFormat(Qt.TextFormat.PlainText)
-        self._sidebar_title.setToolTip(t("canvas.library.title"))
-        self._new_button = PushButton("+", sidebar)
-        self._new_button.setFixedWidth(32)
+        sidebar_header.setSpacing(6)
+        self._new_button = TransparentToolButton(FluentIcon.ADD, sidebar)
+        self._new_button.setObjectName("canvasNewButton")
+        self._new_button.setFixedSize(30, 30)
+        self._new_button.setIconSize(QSize(16, 16))
         self._new_button.setAccessibleName(t("canvas.library.new"))
         self._new_button.setToolTip(t("canvas.library.new"))
         self._new_button.clicked.connect(self._create_document)
-        sidebar_header.addWidget(self._sidebar_title, 1)
-        sidebar_header.addWidget(self._new_button)
-        sidebar_layout.addLayout(sidebar_header)
 
         self._search = SearchLineEdit(sidebar)
+        self._search.setFixedHeight(28)
         self._search.setTextMargins(0, 0, 29, 0)
         self._search.setPlaceholderText(t("canvas.library.search"))
         self._search.setAccessibleName(t("canvas.library.search"))
-        self._search.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._search.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._search.textChanged.connect(self._filter_documents)
         self._search.textChanged.connect(self._adjust_search_margin)
         self._search.textChanged.connect(self.search_changed)
-        self._search.hide()
+        sidebar_header.addWidget(self._new_button)
+        sidebar_header.addWidget(self._search, 1)
+        sidebar_layout.addLayout(sidebar_header)
         self._documents = QListWidget(sidebar)
         self._documents.setObjectName("canvasDocumentList")
         self._documents.setAccessibleName(t("canvas.library.title"))
@@ -192,7 +211,8 @@ class CanvasLibrary(QWidget):
         self._splitter.addWidget(sidebar)
         self._sidebar = sidebar
 
-        self._details = QWidget(self._splitter)
+        self._details = QFrame(self._splitter)
+        self._details.setObjectName("canvasLibraryDetails")
         self._details.setMinimumWidth(166)
         detail_layout = QVBoxLayout(self._details)
         detail_layout.setContentsMargins(12, 11, 12, 12)
@@ -240,7 +260,14 @@ class CanvasLibrary(QWidget):
         detail_layout.addWidget(self._footer)
         self._splitter.addWidget(self._details)
         self._pages.addWidget(self._splitter)
-        self._splitter.setSizes([150, 350])
+        self._splitter.setStretchFactor(0, 0)
+        self._splitter.setStretchFactor(1, 1)
+        self._splitter.setSizes([self._saved_sidebar_width, 350])
+        self._splitter.splitterMoved.connect(self._on_splitter_moved)
+        self._sidebar_handle = self._splitter.handle(1)
+        self._sidebar_handle.installEventFilter(self)
+        if QApplication.instance() is not None:
+            QApplication.instance().installEventFilter(self)
         self._details.installEventFilter(self)
         self._sidebar.installEventFilter(self)
         self._detail_title.installEventFilter(self)
@@ -254,9 +281,7 @@ class CanvasLibrary(QWidget):
         text = theme_text_color("text", theme, background=theme["bg_solid"])
         secondary = theme_text_color("text_secondary", theme, background=theme["bg_solid"])
         sidebar = theme["surface_raised"]
-        sidebar_ink = theme_text_color("text", theme, background=sidebar)
         self._sidebar.setStyleSheet(f"QWidget#canvasLibrarySidebar {{ background: {sidebar}; }}")
-        self._sidebar_title.setStyleSheet(f"color: {sidebar_ink}; background: transparent;")
         self._detail_title.setStyleSheet(f"color: {text}; background: transparent;")
         self._updated.setStyleSheet(f"color: {secondary}; background: transparent;")
         self._list_empty.setStyleSheet(f"color: {secondary}; background: transparent;")
@@ -272,34 +297,56 @@ class CanvasLibrary(QWidget):
         self._documents.viewport().update()
 
     def eventFilter(self, watched, event):
+        if self._sidebar_dragging:
+            if event.type() == QEvent.Type.MouseMove:
+                buttons = event.buttons() if hasattr(event, "buttons") else Qt.MouseButton.NoButton
+                if buttons & Qt.MouseButton.LeftButton:
+                    global_position = event.globalPosition()
+                    pointer_width = self._sidebar_drag_start_width + (
+                        global_position.x() - self._sidebar_drag_start_x
+                    )
+                    self._apply_sidebar_drag_width(pointer_width)
+                    return True
+            elif (
+                event.type() == QEvent.Type.MouseButtonRelease
+                and hasattr(event, "button")
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                self._sidebar_drag_timer.stop()
+                QTimer.singleShot(0, self._finish_sidebar_drag)
+                # Let QSplitterHandle receive release so it releases mouse capture.
+                return False
         if event.type() == QEvent.Type.Resize:
             if watched is self._details:
                 self._position_open_button(event.size().width())
-            elif watched is self._sidebar:
-                self._set_new_button_width(event.size().width())
             elif watched is self._detail_title or watched is self._updated:
                 self._elide_label(watched, event.size().width())
         elif watched is self._documents and event.type() == QEvent.Type.KeyPress:
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 self._open_selected()
                 return True
+        elif watched is getattr(self, "_sidebar_handle", None):
+            if event.type() in (QEvent.Type.Enter, QEvent.Type.HoverEnter):
+                if not self._sidebar_dragging:
+                    self._sidebar_handle.setCursor(Qt.CursorShape.SplitHCursor)
+            elif event.type() == QEvent.Type.MouseButtonPress:
+                self._sidebar_dragging = True
+                self._sidebar_handle.setCursor(Qt.CursorShape.SplitHCursor)
+                sizes = self._splitter.sizes()
+                self._sidebar_drag_start_width = float(sizes[0]) if sizes else 0.0
+                self._sidebar_drag_start_x = (
+                    event.globalPosition().x()
+                    if hasattr(event, "globalPosition")
+                    else QCursor.pos().x()
+                )
+            elif event.type() == QEvent.Type.MouseButtonRelease:
+                self._sidebar_drag_timer.stop()
+                QTimer.singleShot(0, self._finish_sidebar_drag)
         return super().eventFilter(watched, event)
-
-    def _set_new_button_width(self, width: int) -> None:
-        if width >= 170:
-            self._new_button.setIcon(FluentIcon.ADD)
-            self._new_button.setText(t("canvas.library.new"))
-            self._new_button.setMinimumWidth(0)
-            self._new_button.setMaximumWidth(16777215)
-        else:
-            self._new_button.setIcon(QIcon())
-            self._new_button.setText("+")
-            self._new_button.setFixedWidth(32)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._refresh()
-        self._set_new_button_width(self._sidebar.width())
         self._position_open_button(self._details.width())
         self._update_metadata_text()
         self._preview.set_document(self._preview_document)
@@ -373,22 +420,184 @@ class CanvasLibrary(QWidget):
             self._search.setText(query)
 
     def toggle_sidebar(self) -> None:
-        if self._pages.currentWidget() is not self._splitter:
+        was_editor = self._pages.currentWidget() is not self._splitter
+        if was_editor:
             self.show_library()
+            if self._sidebar_collapsed:
+                self._expand_sidebar()
+            return
+
+        if self._sidebar_collapsed:
+            self._expand_sidebar()
+        else:
+            self._collapse_sidebar()
+
+    def is_sidebar_visible(self) -> bool:
+        return (
+            self._pages.currentWidget() is self._splitter
+            and not self._sidebar_collapsed
+        )
+
+    def _notify_sidebar_visibility(self) -> None:
+        self.sidebarVisibilityChanged.emit(self.is_sidebar_visible())
+
+    def _collapse_sidebar(self, *, remember: bool = True) -> None:
         sizes = self._splitter.sizes()
         total = max(sum(sizes), self._splitter.width())
         sidebar_width = sizes[0] if sizes else 0
-        if sidebar_width > 0:
-            self._saved_sidebar_width = sidebar_width
-            self._sidebar.setMinimumWidth(0)
-            self._splitter.setChildrenCollapsible(True)
-            self._splitter.setSizes([0, total])
-            return
+        if remember and sidebar_width > 0:
+            self._saved_sidebar_width = normalize_sidebar_width(
+                sidebar_width, default=self._saved_sidebar_width,
+            )
+        self._sidebar_collapsed = True
+        self._sidebar.setMinimumWidth(0)
+        self._splitter.setChildrenCollapsible(True)
+        self._splitter.setSizes([0, total])
+        self._sidebar.setVisible(False)
+        self._notify_sidebar_visibility()
 
-        self._sidebar.setMinimumWidth(120)
+    def _expand_sidebar(self) -> None:
+        sizes = self._splitter.sizes()
+        total = max(sum(sizes), self._splitter.width(), self.width())
+        if total <= 0:
+            total = self._saved_sidebar_width + 400
+        self._sidebar_collapsed = False
+        self._sidebar.setMinimumWidth(0)
         self._splitter.setChildrenCollapsible(False)
-        width = min(max(self._saved_sidebar_width, 120), max(120, total - 166))
+        self._sidebar.setVisible(True)
+        width = min(
+            self._saved_sidebar_width,
+            max(1, total - self._details.minimumWidth()),
+        )
         self._splitter.setSizes([width, max(0, total - width)])
+        self._notify_sidebar_visibility()
+
+    def _on_splitter_moved(self, pos: int = 0, _index: int = 0) -> None:
+        sizes = self._splitter.sizes()
+        if not sizes:
+            return
+        if sizes[0] > LIST_SIDEBAR_MAX_WIDTH:
+            total = sum(sizes)
+            self._set_sidebar_drag_sizes([
+                LIST_SIDEBAR_MAX_WIDTH, max(0, total - LIST_SIDEBAR_MAX_WIDTH),
+            ])
+            sizes = self._splitter.sizes()
+        sidebar_width = sizes[0]
+        if self._sidebar_dragging:
+            if self._sidebar_drag_applying:
+                return
+            self._apply_sidebar_drag_width(float(pos))
+            return
+        if sidebar_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            self._collapse_sidebar(remember=False)
+            return
+        if sidebar_width > 0:
+            self._saved_sidebar_width = normalize_sidebar_width(
+                sidebar_width, default=self._saved_sidebar_width,
+            )
+            self._sidebar_collapsed = False
+        self._notify_sidebar_visibility()
+
+    def _apply_sidebar_drag_width(self, pointer_width: float) -> None:
+        sizes = self._splitter.sizes()
+        if not sizes:
+            return
+        if pointer_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            if not self._sidebar_collapsed:
+                total = sum(sizes)
+                self._sidebar_collapsed = True
+                self._splitter.setChildrenCollapsible(True)
+                self._set_sidebar_drag_sizes([0, total])
+                self._notify_sidebar_visibility()
+            return
+        target = int(round(min(
+            LIST_SIDEBAR_MAX_WIDTH,
+            max(LIST_SIDEBAR_MIN_WIDTH, pointer_width),
+        )))
+        sidebar_width = sizes[0]
+        was_collapsed = self._sidebar_collapsed
+        if was_collapsed:
+            self._sidebar_collapsed = False
+        if pointer_width <= LIST_SIDEBAR_MIN_WIDTH:
+            if was_collapsed or abs(sidebar_width - target) > 2:
+                adjusted = list(sizes)
+                delta = target - adjusted[0]
+                adjusted[0] = target
+                adjusted[1] = max(0, adjusted[1] - delta)
+                self._set_sidebar_drag_sizes(adjusted)
+            self._saved_sidebar_width = LIST_SIDEBAR_MIN_WIDTH
+            self._notify_sidebar_visibility()
+            return
+        if was_collapsed or abs(sidebar_width - target) > 2:
+            adjusted = list(sizes)
+            delta = target - adjusted[0]
+            adjusted[0] = target
+            adjusted[1] = max(0, adjusted[1] - delta)
+            self._set_sidebar_drag_sizes(adjusted)
+            sizes = self._splitter.sizes()
+            sidebar_width = sizes[0]
+        if sidebar_width > 0:
+            self._saved_sidebar_width = normalize_sidebar_width(
+                sidebar_width, default=self._saved_sidebar_width,
+            )
+        self._notify_sidebar_visibility()
+
+    def _set_sidebar_drag_sizes(self, sizes: list[int]) -> None:
+        self._sidebar_drag_applying = True
+        try:
+            self._splitter.setSizes(sizes)
+        finally:
+            self._sidebar_drag_applying = False
+
+    def _poll_sidebar_drag(self) -> None:
+        if not self._sidebar_dragging:
+            self._sidebar_drag_timer.stop()
+            return
+        pointer_width = self._sidebar_drag_start_width + (
+            QCursor.pos().x() - self._sidebar_drag_start_x
+        )
+        sizes = self._splitter.sizes()
+        current_width = sizes[0] if sizes else 0
+        collapsed_target = pointer_width <= LIST_SIDEBAR_COLLAPSE_WIDTH
+        target = 0 if collapsed_target else int(round(min(
+            LIST_SIDEBAR_MAX_WIDTH,
+            max(LIST_SIDEBAR_MIN_WIDTH, pointer_width),
+        )))
+        if self._sidebar_collapsed != collapsed_target or abs(current_width - target) > 2:
+            self._apply_sidebar_drag_width(pointer_width)
+
+    def _finish_sidebar_drag(self) -> None:
+        self._sidebar_dragging = False
+        self._sidebar_drag_timer.stop()
+        self._sidebar_handle.setCursor(Qt.CursorShape.ArrowCursor)
+        if self._sidebar.isHidden():
+            self._sidebar_collapsed = True
+            return
+        sizes = self._splitter.sizes()
+        if not sizes:
+            return
+        sidebar_width = sizes[0]
+        if self._sidebar_collapsed:
+            self._splitter.setChildrenCollapsible(True)
+            self._splitter.setSizes([0, max(sum(sizes), self._splitter.width())])
+            self._sidebar.setVisible(False)
+            self._notify_sidebar_visibility()
+            return
+        if sidebar_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            self._splitter.setChildrenCollapsible(True)
+            self._splitter.setSizes([0, max(sum(sizes), self._splitter.width())])
+            self._sidebar.setVisible(False)
+            self._notify_sidebar_visibility()
+            return
+        self._splitter.setChildrenCollapsible(False)
+        if sidebar_width < LIST_SIDEBAR_MIN_WIDTH:
+            total = sum(sizes)
+            self._splitter.setSizes([
+                LIST_SIDEBAR_MIN_WIDTH,
+                max(0, total - LIST_SIDEBAR_MIN_WIDTH),
+            ])
+            self._saved_sidebar_width = LIST_SIDEBAR_MIN_WIDTH
+            self._notify_sidebar_visibility()
 
     def _update_details(self) -> None:
         self._preview_document = self._records.get(self._selected_id())
@@ -494,6 +703,7 @@ class CanvasLibrary(QWidget):
 
     def _show_embedded_editor(self, editor: CanvasWindow) -> None:
         self._pages.setCurrentWidget(editor)
+        self._notify_sidebar_visibility()
         self.currentEditorChanged.emit(editor)
 
     def current_editor(self):
@@ -521,6 +731,7 @@ class CanvasLibrary(QWidget):
         was_editor = self._pages.currentWidget() is not self._splitter
         self._pages.setCurrentWidget(self._splitter)
         self._update_details()
+        self._notify_sidebar_visibility()
         if was_editor:
             self.currentEditorChanged.emit(None)
 

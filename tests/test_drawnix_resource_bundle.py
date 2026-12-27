@@ -3,7 +3,7 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEngineScript
 from PyQt6.QtWidgets import QFileDialog, QToolButton
 
@@ -566,7 +566,23 @@ def test_embedded_canvas_library_and_history_follow_the_toolbar_layout(qtbot, tm
         assert not run_javascript("document.querySelector('.app-toolbar--native button') !== null")
         redo_button = next(widget for widget in redo.associatedObjects() if isinstance(widget, QToolButton))
         bar = window._title_bar
-        assert abs(redo_button.mapTo(bar, redo_button.rect().topRight()).x() - (window._view.width() - 36)) <= 2
+        file_buttons = [
+            next(widget for widget in action.associatedObjects() if isinstance(widget, QToolButton))
+            for action in bar.file_actions
+        ]
+        left_actions_right = max(
+            button.mapTo(bar, QPoint()).x() + button.width() for button in file_buttons
+        )
+        panel_open_x = redo_button.mapTo(window, QPoint()).x()
+        assert panel_open_x > left_actions_right
+        assert panel_open_x < bar.width() // 2
+        assert abs(bar.width() - window._view.width()) <= 1
+        assert window._ai_panel.mapTo(window, QPoint()).y() == bar.mapTo(window, QPoint()).y()
+        window.centralWidget().set_sidebar_visible(False)
+        qtbot.waitUntil(lambda: window._ai_panel.isHidden())
+        assert redo_button.mapTo(window, QPoint()).x() == panel_open_x
+        window.centralWidget().set_sidebar_visible(True)
+        qtbot.waitUntil(lambda: not window._ai_panel.isHidden())
         assert not clear.isEnabled() and not undo.isEnabled() and not redo.isEnabled()
 
         run_javascript("document.querySelector('.nemo-library-trigger').click()")
@@ -619,7 +635,8 @@ def test_embedded_image_export_opens_to_the_left_and_saves_both_formats(qtbot, t
             monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: (str(path), ""))
             qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
             assert menu.isVisible()
-            assert menu.geometry().right() < button.mapToGlobal(button.rect().topLeft()).x()
+            button_origin = button.mapToGlobal(QPoint(0, 0))
+            assert menu.geometry().top() >= button_origin.y() + button.height()
             assert window._transparent_export.isCheckable()
             window._transparent_export.setChecked(extension == "svg")
             with qtbot.waitSignal(window._profile.downloadRequested, timeout=10000) as requested:

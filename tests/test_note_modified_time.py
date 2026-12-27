@@ -94,7 +94,7 @@ def test_real_edit_updates_time_and_undo_to_original_does_not(notebook, kind):
 
 
 def test_legacy_timestamp_trigger_is_removed_and_layout_operations_preserve_time(tmp_path, monkeypatch):
-    import app.storage.note_manager as module
+    import app.storage.note_content_operations as module
     db = DatabaseManager(tmp_path / "legacy.db")
     notes = NoteManager(db)
     note = notes.create("title", "body")

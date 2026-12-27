@@ -44,6 +44,26 @@ def test_canvas_library_filters_titles_and_updates_details(qtbot, tmp_path):
     assert not library._open_button.isEnabled()
 
 
+def test_canvas_library_header_has_icon_new_button_left_and_search_right(qtbot, tmp_path):
+    store = CanvasDocumentStore(tmp_path / "documents")
+    store.create("Board")
+    library = CanvasLibrary(store=store, dist_dir=tmp_path / "missing")
+    qtbot.addWidget(library)
+    library.resize(850, 510)
+    library.show()
+    library._splitter.setSizes([250, 600])
+    qtbot.waitUntil(lambda: library._search.isVisibleTo(library))
+
+    new_button = library._new_button
+    search = library._search
+    assert new_button.text() == ""
+    assert not new_button.icon().isNull()
+    assert new_button.accessibleName() == t("canvas.library.new")
+    assert new_button.geometry().right() < search.geometry().left()
+    assert abs(new_button.geometry().center().y() - search.geometry().center().y()) <= 2
+    assert search.geometry().right() <= library._sidebar.width() - 8
+
+
 def test_canvas_library_keeps_open_reachable_and_reuses_editor(
     qtbot, tmp_path, isolate_canvas_editor_geometry
 ):

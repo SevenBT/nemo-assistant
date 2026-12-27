@@ -91,7 +91,7 @@ class CanvasTitleBar(QFrame):
         self._editor_actions_layout.setContentsMargins(0, 0, 0, 0)
         self._editor_actions_layout.setSpacing(6)
         self._editor_actions.hide()
-        self._editor_view = None
+        self._editor_actions_gap = 18
 
         controls = QWidget(self)
         controls_layout = QHBoxLayout(controls)
@@ -124,8 +124,9 @@ class CanvasTitleBar(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 1)
         layout.addWidget(leading)
-        layout.addStretch()
+        layout.addSpacing(self._editor_actions_gap)
         layout.addWidget(self._editor_actions)
+        layout.addStretch()
         layout.addWidget(controls)
         window.windowTitleChanged.connect(self.document_title.set_title)
         self.document_title.set_title(window.windowTitle())
@@ -152,24 +153,13 @@ class CanvasTitleBar(QFrame):
         redo = self._add_action(layout, t("canvas.action.redo"), partial(change_history, "redo"), _HistoryIcon.REDO)
         return export, clear, undo, redo
 
-    def align_editor_actions(self, view: QWidget) -> None:
-        self._editor_view = view
-        view.installEventFilter(self)
-
     def set_editor_actions_visible(self, visible: bool) -> None:
         if visible and self._editor_actions.isHidden():
             self._editor_actions.show()
-            self._position_editor_actions(self._editor_view.width())
+            self._position_document_title()
         elif not visible:
             self._editor_actions.hide()
-
-    def _position_editor_actions(self, view_width: int) -> None:
-        # Align the buttons above the drawing surface as the AI pane is resized.
-        layout = self._editor_actions_layout
-        buttons_width = layout.sizeHint().width() - layout.contentsMargins().right()
-        available = self.width() - self._leading.sizeHint().width() - buttons_width
-        inset = max(0, min(self.width() - view_width + 36, available))
-        layout.setContentsMargins(0, 0, inset, 0)
+            self._position_document_title()
 
     def _add_action(self, layout: QHBoxLayout, label: str, slot, icon) -> QAction:
         action = QAction(label, self)
@@ -206,9 +196,11 @@ class CanvasTitleBar(QFrame):
 
     def _position_document_title(self) -> None:
         left = self._leading.sizeHint().width() + 8
-        right = self.width() - self._controls.sizeHint().width() - 8
         if not self._editor_actions.isHidden():
-            right -= self._editor_actions.sizeHint().width()
+            left += self._editor_actions_gap + self._editor_actions.sizeHint().width()
+        right = self.width() - 8
+        if not self._controls.isHidden():
+            right -= self._controls.sizeHint().width()
         center = self.width() // 2
         available = max(0, 2 * min(center - left, right - center))
         width = min(available, max(0, right - left))
@@ -230,8 +222,6 @@ class CanvasTitleBar(QFrame):
             window.showMaximized()
 
     def eventFilter(self, obj, event) -> bool:
-        if obj is self._editor_view and event.type() == QEvent.Type.Resize and not self._editor_actions.isHidden():
-            self._position_editor_actions(event.size().width())
         if obj is self.parentWidget() and event.type() == QEvent.Type.WindowStateChange:
             if obj.isMaximized():
                 self._maximize_button.set_caption(_CaptionGlyph.RESTORE, t("titlebar.restore"))

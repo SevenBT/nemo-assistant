@@ -1,3 +1,4 @@
+import math
 import re
 
 import markdown as _md
@@ -108,6 +109,21 @@ class _MessageText(QTextBrowser):
             self.setPlainText("")
         self._fit()
 
+    def _tight_document_height(self) -> int:
+        """Measure rendered blocks without trailing line-height/paragraph space."""
+        document = self.document()
+        layout = document.documentLayout()
+        bottom = 0.0
+        block = document.begin()
+        while block.isValid():
+            rect = layout.blockBoundingRect(block)
+            if rect.isValid():
+                bottom = max(bottom, rect.bottom())
+            block = block.next()
+        if bottom <= 0:
+            return 0
+        return math.ceil(bottom + document.documentMargin())
+
     def _fit(self):
         if self._is_user:
             # 让文档自由流动以获取理想宽度
@@ -115,13 +131,13 @@ class _MessageText(QTextBrowser):
             ideal_w = int(self.document().idealWidth()) + 4
             use_w = min(ideal_w, self._MAX_USER_WIDTH)
             self.document().setTextWidth(use_w)
-            h = int(self.document().size().height()) + 4
+            h = self._tight_document_height()
             self.setFixedWidth(use_w)
             self.setFixedHeight(max(h, 20))
         else:
             vp_w = max(self.viewport().width(), 60)
             self.document().setTextWidth(vp_w)
-            h = int(self.document().size().height()) + 4
+            h = self._tight_document_height()
             self.setFixedHeight(max(h, 20))
 
     def resizeEvent(self, event):
@@ -464,6 +480,10 @@ class ChatWidget(QWidget):
         )
 
         self._inner = QWidget()
+        self._inner.setObjectName("chatInner")
+        self._inner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._inner.setAutoFillBackground(False)
+        self._inner.setStyleSheet("#chatInner { background: transparent; }")
         self._layout = QVBoxLayout(self._inner)
         self._layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._layout.setSpacing(16)

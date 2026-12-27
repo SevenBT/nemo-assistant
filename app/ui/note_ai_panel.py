@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -17,13 +18,13 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qfluentwidgets import FluentIcon, TransparentToolButton
+from qfluentwidgets import FluentIcon
 
 from app.i18n import current_language, t
 from app.ui.message_boxes import show_message
 from app.ui.pending_attachment_bar import PendingAttachmentBar
 from app.ui import style
-from app.ui.assistant_chat import AssistantConversationHistory, PromptEdit
+from app.ui.assistant_chat import AssistantConversationHistory, ComposerAttachButton, PromptEdit
 
 
 class NoteAIPanel(QWidget):
@@ -31,7 +32,6 @@ class NoteAIPanel(QWidget):
 
     promptSubmitted = pyqtSignal(str)
     cancelRequested = pyqtSignal()
-    collapseRequested = pyqtSignal()
     conversationListRequested = pyqtSignal()
     conversationSelected = pyqtSignal(int)
 
@@ -59,8 +59,10 @@ class NoteAIPanel(QWidget):
         border = theme["border_solid"]
         ink = style.theme_text_color("text", theme, background=surface)
         muted = style.theme_text_color("text_secondary", theme, background=surface)
-        field_ink = style.theme_text_color("text_secondary", theme, background=card)
         action_bg = style.readable_color(theme["accent"], surface, minimum=3)
+        field_ink = style.theme_text_color("text_secondary", theme, background=surface)
+        send_hover = QColor(action_bg).lighter(108).name()
+        send_pressed = QColor(action_bg).darker(108).name()
         user_bubble = theme.get("user_bubble", card)
         user_bubble_border = theme.get("user_bubble_border", border)
         self.setStyleSheet(f"""
@@ -68,29 +70,26 @@ class NoteAIPanel(QWidget):
             QWidget#noteAIHeader {{ background: {card}; border-bottom: 1px solid {border}; }}
             QLabel#noteAIHeading {{ background: transparent; color: {ink}; font-weight: bold; }}
             QLabel#noteAIStatus {{ background: transparent; color: {muted}; }}
-            QPushButton#noteAIConversationListButton, QPushButton#noteAICollapse,
-            QPushButton#noteAISend {{
+            QPushButton#noteAIConversationListButton {{
                 background: transparent; border: 1px solid transparent; border-radius: 7px;
             }}
             QPushButton#noteAIConversationListButton {{ color: {ink}; }}
-            QPushButton#noteAIConversationListButton:hover, QPushButton#noteAICollapse:hover {{
+            QPushButton#noteAIConversationListButton:hover {{
                 background: {theme['accent_light']};
             }}
-            QPushButton#noteAIConversationListButton:focus, QPushButton#noteAICollapse:focus {{
+            QPushButton#noteAIConversationListButton:focus {{
                 border-color: {action_bg};
             }}
             QToolButton#noteAIAttach {{
-                background: transparent; border: 1px solid transparent; border-radius: 6px;
+                background: transparent; border: none;
             }}
-            QToolButton#noteAIAttach:hover {{ background: {theme['accent_light']}; }}
-            QToolButton#noteAIAttach:focus {{ border-color: {action_bg}; }}
-            QToolButton#noteAIAttach:disabled {{ background: transparent; }}
-            QPushButton#noteAISend {{ background: {action_bg}; border-radius: 7px; }}
-            QPushButton#noteAISend:hover {{ border: 2px solid {surface}; }}
-            QPushButton#noteAISend:focus, QPushButton#noteAISend:pressed {{
-                border: 2px solid {style.contrasting_text(action_bg)};
+            QPushButton#noteAISend {{
+                background: {action_bg}; border: none; border-radius: 15px;
             }}
-            QPushButton#noteAISend:disabled {{ background: {card}; border: 1px solid {border}; }}
+            QPushButton#noteAISend:hover {{ background: {send_hover}; }}
+            QPushButton#noteAISend:pressed {{ background: {send_pressed}; }}
+            QPushButton#noteAISend:focus {{ border: 2px solid {surface}; }}
+            QPushButton#noteAISend:disabled {{ background: {theme['surface_raised']}; border: none; }}
             QScrollArea#noteAIHistory {{ background: {surface}; border: none; }}
             QScrollArea#noteAIHistory QScrollBar:vertical {{
                 width: 8px; background: transparent; margin: 2px 0;
@@ -125,12 +124,13 @@ class NoteAIPanel(QWidget):
             QListWidget#noteAIConversationList QScrollBar::handle:vertical:hover {{
                 background: {theme['scrollbar_hover']};
             }}
-            QWidget#noteAIComposer {{ background: {card}; border: 1px solid {border}; border-radius: 9px; }}
+            QWidget#noteAIComposer {{
+                background: {surface}; border: 1px solid {theme['border']}; border-radius: 18px;
+            }}
             QPlainTextEdit#noteAIPrompt {{
                 color: {ink}; background: {surface}; placeholder-text-color: {field_ink};
-                border: 1px solid transparent; border-radius: 5px;
+                border: none; border-radius: 0; padding: 0;
             }}
-            QPlainTextEdit#noteAIPrompt:focus {{ border-color: {action_bg}; }}
         """)
         self._history.apply_theme(
             text_color=ink,
@@ -142,8 +142,9 @@ class NoteAIPanel(QWidget):
         )
         self._conversation_selector.setIcon(FluentIcon.MENU.icon(color=QColor(muted)))
         self._action_color = QColor(style.contrasting_text(action_bg))
-        self._disabled_action_color = QColor(muted)
+        self._disabled_action_color = QColor(theme["text_muted"])
         self._update_send_icon()
+        self._attach_button.update()
 
     def _build(self) -> None:
         root = QVBoxLayout(self)
@@ -168,20 +169,10 @@ class NoteAIPanel(QWidget):
         self._conversation_selector.setIconSize(QSize(15, 15))
         self._conversation_selector.clicked.connect(self.conversationListRequested)
         header_layout.addWidget(self._conversation_selector)
-
-        self._collapse = QPushButton(header)
-        self._collapse.setObjectName("noteAICollapse")
-        self._collapse.setFixedSize(30, 30)
-        self._collapse.setIconSize(QSize(12, 12))
-        collapse_label = self._text("Collapse assistant", "收起助手")
-        self._collapse.setToolTip(collapse_label)
-        self._collapse.setAccessibleName(collapse_label)
-        self._collapse.clicked.connect(self.collapseRequested)
-        header_layout.addWidget(self._collapse)
         root.addWidget(header)
 
         body = QVBoxLayout()
-        body.setContentsMargins(10, 8, 10, 10)
+        body.setContentsMargins(10, 8, 10, 12)
         body.setSpacing(6)
         self._history = AssistantConversationHistory(self)
         self._history.setObjectName("noteAIHistory")
@@ -196,37 +187,28 @@ class NoteAIPanel(QWidget):
         self._status.hide()
         body.addWidget(self._status)
 
-        self._pending_bar = PendingAttachmentBar(self)
-        pending_row = QHBoxLayout()
-        pending_row.setContentsMargins(0, 0, 0, 0)
-        pending_row.setSpacing(0)
-        pending_row.addWidget(self._pending_bar)
-        pending_row.addStretch(1)
-        body.addLayout(pending_row)
-
         self._composer = QWidget(self)
         self._composer.setObjectName("noteAIComposer")
         self._composer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         composer = QVBoxLayout(self._composer)
-        composer.setContentsMargins(8, 5, 7, 6)
-        composer.setSpacing(2)
+        composer.setContentsMargins(13, 10, 13, 10)
+        composer.setSpacing(4)
+        self._pending_bar = PendingAttachmentBar(self._composer, compact=True)
+        composer.addWidget(self._pending_bar, 0, Qt.AlignmentFlag.AlignLeft)
         self._prompt = PromptEdit(self._composer)
         self._prompt.setObjectName("noteAIPrompt")
         placeholder = self._text("Ask about this note or your notes…", "询问这条笔记或笔记库…")
         self._prompt.setPlaceholderText(placeholder)
         self._prompt.setAccessibleName(placeholder)
-        self._prompt.setMinimumHeight(54)
-        self._prompt.setMaximumHeight(100)
+        self._prompt.setFixedHeight(44)
         self._prompt.setTabChangesFocus(True)
         self._prompt.submitted.connect(self._submit)
         self._prompt.attachmentsDropped.connect(self.add_pending_attachments)
         self._prompt.textChanged.connect(self._update_send_enabled)
         composer.addWidget(self._prompt)
         actions = QHBoxLayout()
-        self._attach_button = TransparentToolButton(FluentIcon.ADD, self._composer)
+        self._attach_button = ComposerAttachButton(self._composer)
         self._attach_button.setObjectName("noteAIAttach")
-        self._attach_button.setFixedSize(28, 28)
-        self._attach_button.setIconSize(QSize(15, 15))
         self._attach_button.setToolTip(t("input.addFiles"))
         self._attach_button.setAccessibleName(t("input.addFiles"))
         self._attach_button.clicked.connect(self._choose_files)
@@ -234,13 +216,18 @@ class NoteAIPanel(QWidget):
         actions.addStretch(1)
         self._send = QPushButton(self._composer)
         self._send.setObjectName("noteAISend")
-        self._send.setFixedSize(31, 28)
+        self._send.setFixedSize(30, 30)
         self._send.setIconSize(QSize(14, 14))
         self._send.clicked.connect(self._on_action_clicked)
         actions.addWidget(self._send)
         composer.addLayout(actions)
         body.addWidget(self._composer)
         root.addLayout(body, 1)
+        composer_shadow = QGraphicsDropShadowEffect(self._composer)
+        composer_shadow.setBlurRadius(18)
+        composer_shadow.setOffset(0, 3)
+        composer_shadow.setColor(QColor(0, 0, 0, 30))
+        self._composer.setGraphicsEffect(composer_shadow)
         self._pending_bar.changed.connect(self._update_send_enabled)
 
         send_label = self._text("Send", "发送")

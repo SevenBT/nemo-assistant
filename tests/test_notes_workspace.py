@@ -1,11 +1,14 @@
 import base64
+import math
 import threading
 from unittest.mock import Mock
 
 from PyQt6.QtCore import QPoint, Qt, QTimer
 from PyQt6.QtGui import QContextMenuEvent
 from PyQt6.QtQuickWidgets import QQuickWidget
-from PyQt6.QtWidgets import QApplication, QMenu, QStackedWidget, QStyle, QStyleOptionTab, QWidget
+from PyQt6.QtWidgets import (
+    QApplication, QMenu, QPushButton, QStackedWidget, QStyle, QStyleOptionTab, QWidget,
+)
 
 from app.storage.db_manager import DatabaseManager
 from app.storage.note_manager import NoteManager
@@ -19,6 +22,9 @@ def test_empty_vault_disables_note_input_until_creating_a_note(qtbot, notes):
     qtbot.addWidget(workspace)
     workspace.resize(950, 550)
     workspace.show()
+
+    assert workspace._navigation.tabBar().isHidden()
+    assert workspace._navigation.currentWidget() is workspace._note_list
 
     assert workspace._placeholder.isVisible()
     assert not hasattr(workspace, "_title")
@@ -47,6 +53,51 @@ def test_note_chat_bubbles_stay_inside_the_panel_window(qtbot):
 
     assert panel._history.window() is panel.window()
     assert all(child.window() is panel.window() for child in panel._history.findChildren(QWidget))
+
+
+def test_note_panel_header_has_only_the_conversation_button(qtbot):
+    panel = NoteAIPanel()
+    qtbot.addWidget(panel)
+
+    assert panel.findChild(QPushButton, "noteAICollapse") is None
+    assert not hasattr(panel, "_collapse")
+    assert [
+        button.objectName()
+        for button in panel._header.findChildren(QPushButton)
+    ] == ["noteAIConversationListButton"]
+
+
+def test_note_chat_bubbles_use_tight_text_height_with_symmetric_padding(qtbot):
+    panel = NoteAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    panel.append_message("user", "你是谁")
+    panel.append_message("assistant", "第一段\n\n- 第一项\n- 第二项")
+    qtbot.wait(60)
+
+    user, assistant = panel._history._visual_messages
+    margins = user._bubble.layout().contentsMargins()
+    document = user._content.document()
+    bottom = 0.0
+    block = document.begin()
+    while block.isValid():
+        bottom = max(
+            bottom,
+            document.documentLayout().blockBoundingRect(block).bottom(),
+        )
+        block = block.next()
+    expected_height = math.ceil(bottom + document.documentMargin())
+    assert user._content.height() == expected_height
+    assert user._content.height() < int(document.size().height())
+    assert margins.top() == margins.bottom() == 10
+    assert user._bubble.height() == expected_height + margins.top() + margins.bottom()
+
+    # Multi-block assistant replies must keep their full height and stay visible
+    # after the tight content measurement is applied.
+    assert assistant.height() >= assistant._content.height() > 20
+    assert assistant._bubble.height() >= assistant._content.height()
+    assert "第一项" in assistant._content.toPlainText()
 
 
 def test_note_chat_stream_updates_only_the_last_bubble(qtbot):

@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from PyQt6.QtCore import QByteArray, QEventLoop, QObject, QPoint, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtGui import QAction, QKeySequence, QShortcut
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineCore import (
     QWebEngineDownloadRequest, QWebEnginePage, QWebEngineProfile,
@@ -614,7 +614,8 @@ class CanvasWindow(QMainWindow):
             native_frame=sys.platform == "win32" and not embedded,
             embedded=embedded,
         )
-        self.setMenuWidget(self._title_bar)
+        if not embedded:
+            self.setMenuWidget(self._title_bar)
         if embedded:
             self._back_action = self._title_bar.add_file_action(
                 t("canvas.library.back"), self._request_back_to_library, icon=FluentIcon.RETURN
@@ -627,15 +628,15 @@ class CanvasWindow(QMainWindow):
             t("canvas.action.saveAs" if embedded else "canvas.action.export"), self._export_drawnix, icon=FluentIcon.SAVE_AS
         )
         self._nemo_export_action = self._title_bar.add_file_action(
-            t("canvas.action.exportNemo"), self._export_nemo_drawnix, icon=FluentIcon.SAVE_AS
+            t("canvas.action.exportNemo"), self._export_nemo_drawnix, icon=FluentIcon.SAVE_COPY
         )
         if not embedded:
             self._png_export_action = self._title_bar.add_file_action(
                 t("canvas.action.exportPng"), self._request_png_export, icon=FluentIcon.IMAGE_EXPORT
             )
-        self._layout_action = self._title_bar.add_file_action(
-            t("canvas.ai.layoutAction"), self._request_layout, icon=FluentIcon.LAYOUT
-        )
+        self._layout_action = QAction(t("canvas.ai.layoutAction"), self)
+        self._layout_action.triggered.connect(self._request_layout)
+        self._layout_action.setEnabled(False)
         self._editor_actions = ()
         if embedded:
             self._editor_actions = self._title_bar.add_editor_actions(
@@ -748,7 +749,10 @@ class CanvasWindow(QMainWindow):
         self._view.setPage(self._page)
         self._view.loadStarted.connect(self._canvas_loading)
         self._view.renderProcessTerminated.connect(self._canvas_loading)
-        editor = CanvasEditorSurface(self._view, self, responsive=self._embedded)
+        editor = CanvasEditorSurface(
+            self._view, self, responsive=self._embedded,
+            header=self._title_bar if self._embedded else None,
+        )
         self._editor_surface = editor
         self._ai_panel = editor.panel
         editor.sidebarVisibilityChanged.connect(self.aiVisibilityChanged.emit)
@@ -760,7 +764,6 @@ class CanvasWindow(QMainWindow):
         self._bridge.aiApplicationCompleted.connect(self._ai_application_completed)
         self._bridge.rendererChanged.connect(self._update_tool_actions)
         if self._embedded:
-            self._title_bar.align_editor_actions(self._view)
             self._bridge.toolbarHistoryChanged.connect(self._editor_history_changed)
         for action in self._title_bar.file_actions:
             action.setEnabled(True)
@@ -793,7 +796,11 @@ class CanvasWindow(QMainWindow):
     def toggle_ai_panel(self) -> None:
         surface = getattr(self, "_editor_surface", None)
         if surface is not None:
-            surface.set_sidebar_visible(not surface.is_ai_visible())
+            target = not surface.is_ai_visible()
+            if target:
+                surface.focus_composer()
+            else:
+                surface.set_sidebar_visible(False)
 
     def _import_drawnix(self) -> None:
         if not self._can_import():
@@ -909,7 +916,14 @@ class CanvasWindow(QMainWindow):
         button = next(widget for widget in action.associatedObjects() if isinstance(widget, QToolButton))
         menu = self._image_export_menu
         menu.setStyleSheet(menu_stylesheet(get_current_theme()))
-        position = button.mapToGlobal(QPoint(-menu.sizeHint().width() - 6, 0))
+        position = button.mapToGlobal(QPoint(0, button.height() + 2))
+        screen = QApplication.screenAt(position) or QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            hint = menu.sizeHint()
+            x = min(max(position.x(), available.left()), available.right() - hint.width() + 1)
+            y = min(max(position.y(), available.top()), available.bottom() - hint.height() + 1)
+            position = QPoint(x, y)
         menu.popup(position)
 
     def _request_image_export(self, image_format: str) -> None:

@@ -102,8 +102,9 @@ def test_editor_saves_full_canvas_thumbnail(qtbot, tmp_path, isolate_canvas_edit
     editor.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
     qtbot.addWidget(editor)
     editor.resize(900, 650)
-    editor.show()
-    qtbot.waitUntil(lambda: store.load_thumbnail(document.document_id) is not None, timeout=15_000)
+    with qtbot.waitSignal(editor.thumbnailSaved, timeout=15_000) as thumbnail_saved:
+        editor.show()
+    assert thumbnail_saved.args == [document.document_id]
     first = store.load_thumbnail(document.document_id)
     image = QImage.fromData(first)
     assert not image.isNull()
@@ -113,8 +114,10 @@ def test_editor_saves_full_canvas_thumbnail(qtbot, tmp_path, isolate_canvas_edit
     snapshot = {**editor._bridge.currentSnapshot(), "elements": [{
         **document.elements[0], "fill": "#558037", "strokeColor": "#558037",
     }]}
-    editor._bridge.replaceDocument(snapshot)
-    qtbot.waitUntil(lambda: editor._bridge.currentSnapshot()["elements"] == snapshot["elements"], timeout=5_000)
+    with qtbot.waitSignal(editor.thumbnailSaved, timeout=15_000) as thumbnail_saved:
+        editor._bridge.replaceDocument(snapshot)
+    assert thumbnail_saved.args == [document.document_id]
+    assert editor._bridge.currentSnapshot()["elements"] == snapshot["elements"]
     assert editor.close()
     saved = store.load_thumbnail(document.document_id)
     assert saved is not None and saved != first

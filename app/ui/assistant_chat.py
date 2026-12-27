@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import html
+import math
 
-from PyQt6.QtCore import QRect, QTimer, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QKeyEvent, QPalette
+from PyQt6.QtCore import QRect, QRectF, QSize, QTimer, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QKeyEvent, QPainter, QPalette, QPen
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -17,9 +18,11 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from qfluentwidgets import FluentIcon, TransparentToolButton
 
 from app.conversation.attachment_content import coerce_attachment
 from app.i18n import current_language
+from app.ui.style import get_current_theme
 
 try:
     import markdown as _markdown
@@ -91,6 +94,56 @@ class PromptEdit(QPlainTextEdit):
             self.attachmentsDropped.emit(attachments)
             return True
         return False
+
+
+class ComposerAttachButton(TransparentToolButton):
+    """Soft circular attach button used by the note and canvas composers."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setIcon(FluentIcon.ADD)
+        self.setFixedSize(30, 30)
+        self.setIconSize(QSize(16, 16))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme = get_current_theme()
+        light = QColor(theme["surface_solid"]).lightness() >= 128
+        base = QColor(theme["surface_raised"])
+        if not light:
+            base = base.lighter(118)
+        if not self.isEnabled():
+            fill = QColor(base)
+            fill.setAlphaF(0.55 if light else 0.42)
+        elif self.isDown():
+            fill = base.darker(110) if light else base.lighter(125)
+        elif getattr(self, "isHover", False):
+            fill = base.darker(104) if light else base.lighter(112)
+        else:
+            fill = base
+
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawEllipse(rect)
+        if self.hasFocus():
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(theme["border_solid"]), 1))
+            painter.drawEllipse(rect)
+
+        if self._icon is None:
+            return
+        if not self.isEnabled():
+            painter.setOpacity(0.36)
+        elif self.isDown():
+            painter.setOpacity(0.63)
+        width, height = self.iconSize().width(), self.iconSize().height()
+        x = (self.width() - width) / 2
+        y = (self.height() - height) / 2
+        self._drawIcon(self._icon, painter, QRectF(x, y, width, height))
 
 
 def attachment_display_names(attachments) -> list[str]:
@@ -233,7 +286,7 @@ class _ConversationMessage(QFrame):
     ) -> None:
         if self._is_user:
             self._bubble.setStyleSheet(
-                f"QFrame#assistantUserBubble {{ background: {user_bubble}; border: none; border-radius: 20px; }}"
+                f"QFrame#assistantUserBubble {{ background: {user_bubble}; border: none; border-radius: 18px; }}"
             )
         else:
             self._bubble.setStyleSheet("QFrame#assistantTextBlock { background: transparent; border: none; }")
@@ -269,14 +322,26 @@ class _ConversationMessage(QFrame):
             chip.set_max_width(width)
         self._content.setFixedWidth(width)
         self._content.document().setTextWidth(width)
-        height = int(self._content.document().documentLayout().documentSize().height()) + 4
-        self._content.setFixedHeight(max(20, height))
+        document = self._content.document()
+        document_layout = document.documentLayout()
+        bottom = 0.0
+        block = document.begin()
+        while block.isValid():
+            rect = document_layout.blockBoundingRect(block)
+            if rect.isValid():
+                bottom = max(bottom, rect.bottom())
+            block = block.next()
+        height = math.ceil(bottom + document.documentMargin()) if bottom > 0 else 0
+        content_height = height if height > 0 else 20
+        self._content.setFixedHeight(content_height)
         if self._chips:
             self._attachment_box.setFixedWidth(width)
             self._attachment_box.adjustSize()
+        self._bubble.layout().invalidate()
         layout = self.layout()
+        layout.invalidate()
         layout.activate()
-        self.setMinimumHeight(max(20, layout.sizeHint().height()))
+        self.setMinimumHeight(max(20 if height == 0 else 1, layout.sizeHint().height()))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -417,13 +482,13 @@ class AssistantConversationHistory(QScrollArea):
 
     def _add_visual_message(self, role: str, content: str, attachments=None) -> None:
         message = _ConversationMessage(role, self._visual_content, attachments=attachments)
-        message.set_content(content)
         message.apply_theme(
             text_color=self._text_color,
             surface_color=self._surface_color,
             user_bubble=self._user_bubble,
             code_background=self._code_background,
         )
+        message.set_content(content)
         self._visual_layout.addWidget(message)
         self._visual_messages.append(message)
 

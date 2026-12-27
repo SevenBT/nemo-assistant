@@ -26,12 +26,13 @@ from PyQt6.QtCore import (
     QUrl,
     pyqtSignal,
 )
-from PyQt6.QtGui import QCloseEvent, QDesktopServices, QDrag, QKeySequence, QPalette, QShortcut
+from PyQt6.QtGui import QCloseEvent, QCursor, QDesktopServices, QDrag, QKeySequence, QPalette, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -69,6 +70,13 @@ from app.models.note import Note
 from app.storage.markdown_vault import VaultConflictError
 from app.storage.note_conversation_store import NoteConversationStore
 from app.storage.note_manager import NoteManager
+from app.ui.sidebar_metrics import (
+    LIST_SIDEBAR_COLLAPSE_WIDTH,
+    LIST_SIDEBAR_DEFAULT_WIDTH,
+    LIST_SIDEBAR_MAX_WIDTH,
+    LIST_SIDEBAR_MIN_WIDTH,
+    normalize_sidebar_width,
+)
 from app.ui.note_ai_panel import NoteAIPanel
 from app.ui.notes_workspace_coordinator import (
     NotesWorkspaceCoordinator,
@@ -341,6 +349,7 @@ class NotesWorkspace(QWidget):
     note_updated = pyqtSignal(int, str, str)
     editor_startup_finished = pyqtSignal(bool)
     assistantVisibilityChanged = pyqtSignal(bool)
+    sidebarVisibilityChanged = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -377,7 +386,16 @@ class NotesWorkspace(QWidget):
         self._keyword = ""
         self._assistant_expanded = cfg.get(cfg.notesAssistantVisible) is not False
         self._assistant_shown: bool | None = None
+        self._sidebar_shown: bool | None = None
         self._sidebar_expanded = True
+        self._sidebar_dragging = False
+        self._sidebar_drag_collapsed = False
+        self._sidebar_drag_applying = False
+        self._sidebar_drag_start_x = 0.0
+        self._sidebar_drag_start_width = 0.0
+        self._sidebar_drag_timer = QTimer(self)
+        self._sidebar_drag_timer.setInterval(16)
+        self._sidebar_drag_timer.timeout.connect(self._poll_sidebar_drag)
         self._compact_assistant_open = False
         self._open_note_ids: list[int] = []
         self._note_summaries: dict[int, Note] = {}
@@ -457,7 +475,9 @@ class NotesWorkspace(QWidget):
 
         self._sidebar = QWidget(self._splitter)
         self._sidebar.setObjectName("notesWorkspaceSidebar")
-        self._sidebar.setMinimumWidth(150)
+        self._sidebar.setMinimumWidth(0)
+        self._sidebar.setMaximumWidth(LIST_SIDEBAR_MAX_WIDTH)
+        self._sidebar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         sidebar_layout = QVBoxLayout(self._sidebar)
         sidebar_layout.setContentsMargins(6, 7, 4, 5)
         sidebar_layout.setSpacing(4)
@@ -517,6 +537,7 @@ class NotesWorkspace(QWidget):
         self._navigation.addTab(self._favorites_list, t("notes.workspace.favorites"))
         self._navigation.addTab(self._outline_list, t("notes.workspace.outline"))
         self._navigation.currentChanged.connect(self._on_navigation_changed)
+        self._navigation.tabBar().hide()
         sidebar_layout.addWidget(self._navigation, 1)
         self._vault_label = QLabel(self._sidebar)
         self._vault_label.setObjectName("notesWorkspaceVault")
@@ -525,7 +546,7 @@ class NotesWorkspace(QWidget):
         sidebar_layout.addWidget(self._vault_label)
         self._splitter.addWidget(self._sidebar)
 
-        editor_pane = QWidget(self._splitter)
+        editor_pane = QFrame(self._splitter)
         editor_pane.setObjectName("notesWorkspaceEditor")
         editor_pane.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         editor_layout = QVBoxLayout(editor_pane)
@@ -593,7 +614,6 @@ class NotesWorkspace(QWidget):
         self._assistant.setMaximumWidth(600)
         self._assistant.promptSubmitted.connect(self._submit_agent_prompt)
         self._assistant.cancelRequested.connect(self._cancel_agent)
-        self._assistant.collapseRequested.connect(self._collapse_agent)
         self._assistant.conversationListRequested.connect(self._show_note_conversations)
         self._assistant.conversationSelected.connect(self._request_open_note)
         self._splitter.addWidget(self._assistant)
@@ -602,9 +622,20 @@ class NotesWorkspace(QWidget):
         self._splitter.setStretchFactor(2, 0)
         self._saved_splitter_sizes = cfg.get(cfg.notesWorkspaceSplitter)
         if not isinstance(self._saved_splitter_sizes, list) or len(self._saved_splitter_sizes) != 3:
-            self._saved_splitter_sizes = [260, 800, 340]
+            self._saved_splitter_sizes = [LIST_SIDEBAR_DEFAULT_WIDTH, 800, 340]
+        else:
+            saved_width = normalize_sidebar_width(
+                self._saved_splitter_sizes[0], default=LIST_SIDEBAR_DEFAULT_WIDTH,
+            )
+            self._saved_splitter_sizes = [
+                saved_width, self._saved_splitter_sizes[1], self._saved_splitter_sizes[2],
+            ]
         self._splitter.setSizes(self._saved_splitter_sizes)
         self._splitter.splitterMoved.connect(self._remember_splitter_sizes)
+        self._sidebar_handle = self._splitter.handle(1)
+        self._sidebar_handle.installEventFilter(self)
+        if QApplication.instance() is not None:
+            QApplication.instance().installEventFilter(self)
 
         self._reload_external_button.clicked.connect(self._reload_external_note)
         self._overwrite_external_button.clicked.connect(self._overwrite_external_note)
@@ -625,12 +656,199 @@ class NotesWorkspace(QWidget):
         button.clicked.connect(callback)
         return button
 
-    def _remember_splitter_sizes(self, *_args) -> None:
+    def _remember_splitter_sizes(self, pos: int = 0, index: int = 0) -> None:
+        sizes = self._splitter.sizes()
+        if not sizes:
+            return
+        if sizes[0] > LIST_SIDEBAR_MAX_WIDTH:
+            excess = sizes[0] - LIST_SIDEBAR_MAX_WIDTH
+            sizes = [LIST_SIDEBAR_MAX_WIDTH, sizes[1] + excess, sizes[2]]
+            self._set_sidebar_drag_sizes(sizes)
+            sizes = self._splitter.sizes()
+        sidebar_width = sizes[0]
+        if self._sidebar_dragging and index == 1:
+            if self._sidebar_drag_applying:
+                return
+            self._apply_sidebar_drag_width(float(pos))
+            return
+        if sidebar_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            self._saved_splitter_sizes = [
+                self._saved_splitter_sizes[0],
+                sizes[1] or self._saved_splitter_sizes[1],
+                sizes[2] or self._saved_splitter_sizes[2],
+            ]
+            self._sidebar_expanded = False
+            self._update_panes()
+        else:
+            self._saved_splitter_sizes = [
+                normalize_sidebar_width(sidebar_width, default=self._saved_splitter_sizes[0]),
+                sizes[1] or self._saved_splitter_sizes[1],
+                sizes[2] or self._saved_splitter_sizes[2],
+            ]
+        cfg.set(cfg.notesWorkspaceSplitter, self._saved_splitter_sizes)
+
+    def _apply_sidebar_drag_width(self, pointer_width: float) -> None:
+        sizes = self._splitter.sizes()
+        if not sizes:
+            return
+        if pointer_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            if not self._sidebar_drag_collapsed:
+                self._sidebar_drag_collapsed = True
+                adjusted = [0, sizes[1] + sizes[0], sizes[2]]
+                self._saved_splitter_sizes = [
+                    self._saved_splitter_sizes[0], adjusted[1], adjusted[2],
+                ]
+                self._splitter.setChildrenCollapsible(True)
+                self._set_sidebar_drag_sizes(adjusted)
+                if self._sidebar_shown is not False:
+                    self._sidebar_shown = False
+                    self.sidebarVisibilityChanged.emit(False)
+                cfg.set(cfg.notesWorkspaceSplitter, self._saved_splitter_sizes)
+            return
+        target = int(round(min(
+            LIST_SIDEBAR_MAX_WIDTH,
+            max(LIST_SIDEBAR_MIN_WIDTH, pointer_width),
+        )))
+        sidebar_width = sizes[0]
+        was_collapsed = self._sidebar_drag_collapsed
+        if was_collapsed:
+            self._sidebar_drag_collapsed = False
+        if pointer_width <= LIST_SIDEBAR_MIN_WIDTH:
+            if was_collapsed or abs(sidebar_width - target) > 2:
+                adjusted = list(sizes)
+                delta = target - adjusted[0]
+                adjusted[0] = target
+                adjusted[1] = max(0, adjusted[1] - delta)
+                self._set_sidebar_drag_sizes(adjusted)
+                sizes = self._splitter.sizes()
+            self._saved_splitter_sizes = [
+                LIST_SIDEBAR_MIN_WIDTH,
+                sizes[1] or self._saved_splitter_sizes[1],
+                sizes[2] or self._saved_splitter_sizes[2],
+            ]
+            cfg.set(cfg.notesWorkspaceSplitter, self._saved_splitter_sizes)
+            if self._sidebar_shown is not True:
+                self._sidebar_shown = True
+                self.sidebarVisibilityChanged.emit(True)
+            return
+        if was_collapsed or abs(sidebar_width - target) > 2:
+            adjusted = list(sizes)
+            delta = target - adjusted[0]
+            adjusted[0] = target
+            adjusted[1] = max(0, adjusted[1] - delta)
+            self._set_sidebar_drag_sizes(adjusted)
+            sizes = self._splitter.sizes()
+            sidebar_width = sizes[0]
+        if was_collapsed and self._sidebar_shown is not True:
+            self._sidebar_shown = True
+            self.sidebarVisibilityChanged.emit(True)
         self._saved_splitter_sizes = [
-            size or previous
-            for size, previous in zip(self._splitter.sizes(), self._saved_splitter_sizes)
+            normalize_sidebar_width(sidebar_width, default=self._saved_splitter_sizes[0]),
+            sizes[1] or self._saved_splitter_sizes[1],
+            sizes[2] or self._saved_splitter_sizes[2],
         ]
         cfg.set(cfg.notesWorkspaceSplitter, self._saved_splitter_sizes)
+
+    def _set_sidebar_drag_sizes(self, sizes: list[int]) -> None:
+        self._sidebar_drag_applying = True
+        try:
+            self._splitter.setSizes(sizes)
+        finally:
+            self._sidebar_drag_applying = False
+
+    def _poll_sidebar_drag(self) -> None:
+        if not self._sidebar_dragging:
+            self._sidebar_drag_timer.stop()
+            return
+        pointer_width = self._sidebar_drag_start_width + (
+            QCursor.pos().x() - self._sidebar_drag_start_x
+        )
+        sizes = self._splitter.sizes()
+        current_width = sizes[0] if sizes else 0
+        collapsed_target = pointer_width <= LIST_SIDEBAR_COLLAPSE_WIDTH
+        target = 0 if collapsed_target else int(round(min(
+            LIST_SIDEBAR_MAX_WIDTH,
+            max(LIST_SIDEBAR_MIN_WIDTH, pointer_width),
+        )))
+        if (
+            self._sidebar_drag_collapsed != collapsed_target
+            or abs(current_width - target) > 2
+        ):
+            self._apply_sidebar_drag_width(pointer_width)
+
+    def _finish_sidebar_drag(self) -> None:
+        self._sidebar_dragging = False
+        self._sidebar_drag_timer.stop()
+        self._sidebar_handle.setCursor(Qt.CursorShape.ArrowCursor)
+        if self._sidebar.isHidden() or not self._sidebar_expanded:
+            self._sidebar_drag_collapsed = False
+            return
+        if self._sidebar_drag_collapsed:
+            self._sidebar_drag_collapsed = False
+            self._splitter.setChildrenCollapsible(False)
+            self._sidebar_expanded = False
+            self._update_panes()
+            return
+        sizes = self._splitter.sizes()
+        if not sizes:
+            return
+        sidebar_width = sizes[0]
+        self._splitter.setChildrenCollapsible(False)
+        if sidebar_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            self._sidebar_expanded = False
+            self._update_panes()
+            return
+        if sidebar_width < LIST_SIDEBAR_MIN_WIDTH:
+            adjusted = list(sizes)
+            adjusted[0] = LIST_SIDEBAR_MIN_WIDTH
+            adjusted[1] = max(
+                0, adjusted[1] - (LIST_SIDEBAR_MIN_WIDTH - sidebar_width),
+            )
+            self._splitter.setSizes(adjusted)
+            self._saved_splitter_sizes = [
+                LIST_SIDEBAR_MIN_WIDTH, adjusted[1], adjusted[2],
+            ]
+            cfg.set(cfg.notesWorkspaceSplitter, self._saved_splitter_sizes)
+
+    def eventFilter(self, watched, event) -> bool:
+        if self._sidebar_dragging:
+            if event.type() == QEvent.Type.MouseMove:
+                buttons = event.buttons() if hasattr(event, "buttons") else Qt.MouseButton.NoButton
+                if buttons & Qt.MouseButton.LeftButton:
+                    global_position = event.globalPosition()
+                    pointer_width = self._sidebar_drag_start_width + (
+                        global_position.x() - self._sidebar_drag_start_x
+                    )
+                    self._apply_sidebar_drag_width(pointer_width)
+                    return True
+            elif (
+                event.type() == QEvent.Type.MouseButtonRelease
+                and hasattr(event, "button")
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                self._sidebar_drag_timer.stop()
+                QTimer.singleShot(0, self._finish_sidebar_drag)
+                # Let QSplitterHandle receive release so it releases mouse capture.
+                return False
+        if watched is getattr(self, "_sidebar_handle", None):
+            if event.type() in (QEvent.Type.Enter, QEvent.Type.HoverEnter):
+                if not self._sidebar_dragging:
+                    self._sidebar_handle.setCursor(Qt.CursorShape.SplitHCursor)
+            elif event.type() == QEvent.Type.MouseButtonPress:
+                self._sidebar_dragging = True
+                self._sidebar_handle.setCursor(Qt.CursorShape.SplitHCursor)
+                self._sidebar_drag_collapsed = False
+                sizes = self._splitter.sizes()
+                self._sidebar_drag_start_width = float(sizes[0]) if sizes else 0.0
+                self._sidebar_drag_start_x = (
+                    event.globalPosition().x()
+                    if hasattr(event, "globalPosition")
+                    else QCursor.pos().x()
+                )
+            elif event.type() == QEvent.Type.MouseButtonRelease:
+                self._sidebar_drag_timer.stop()
+                QTimer.singleShot(0, self._finish_sidebar_drag)
+        return super().eventFilter(watched, event)
 
     def apply_search(self, keyword: str) -> None:
         return self._coordinator.apply_search(keyword)
@@ -1849,6 +2067,9 @@ class NotesWorkspace(QWidget):
             self._compact_assistant_open = False
         self._update_panes()
 
+    def is_list_visible(self) -> bool:
+        return not self._sidebar.isHidden() and not self._sidebar_drag_collapsed
+
     def _update_panes(self) -> None:
         compact = self.width() < 650
         show_assistant = self._assistant_expanded and (not compact or self._compact_assistant_open)
@@ -1862,6 +2083,9 @@ class NotesWorkspace(QWidget):
         if self._assistant_shown != show_assistant:
             self._assistant_shown = show_assistant
             self.assistantVisibilityChanged.emit(show_assistant)
+        if self._sidebar_shown != show_sidebar:
+            self._sidebar_shown = show_sidebar
+            self.sidebarVisibilityChanged.emit(show_sidebar)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

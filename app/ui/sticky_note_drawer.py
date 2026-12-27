@@ -5,13 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QPoint, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, QSize, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut, QTextDocumentFragment
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
 )
-from qfluentwidgets import FluentIcon, SearchLineEdit, StrongBodyLabel, TransparentToolButton
+from qfluentwidgets import FluentIcon, SearchLineEdit, StrongBodyLabel, ToolButton, TransparentToolButton
 
 from app.i18n import t
 from app.ui.components.sticky_editor import is_sticky_html
@@ -27,6 +27,7 @@ class _StickyEntry:
     note_id: int
     title: str
     body: str
+    content: str
     on_desktop: bool
 
 
@@ -69,6 +70,51 @@ class _StickyEntryButton(QPushButton):
         super().keyPressEvent(event)
 
 
+class _StickyContentView(QTextBrowser):
+    """Read-only rich-text preview that keeps its own height within a cap."""
+
+    MAX_HEIGHT = 220
+
+    def __init__(self, content: str, parent: QWidget):
+        super().__init__(parent)
+        self.setObjectName("stickyDrawerContent")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setOpenLinks(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        from app.config.config import NOTES_IMAGES_DIR
+
+        self.document().setBaseUrl(QUrl.fromLocalFile(str(NOTES_IMAGES_DIR.parent) + "/"))
+        self.document().setDocumentMargin(0)
+        if is_sticky_html(content):
+            self.setHtml(content)
+        else:
+            self.setPlainText(content)
+        self._syncing_height = False
+        self._sync_height()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_height()
+
+    def _sync_height(self):
+        if self._syncing_height:
+            return
+        self._syncing_height = True
+        try:
+            width = max(120, self.viewport().width())
+            document = self.document()
+            document.setTextWidth(width)
+            height = int(round(document.size().height())) + 2
+            height = min(max(height, 34), self.MAX_HEIGHT)
+            if self.height() != height:
+                self.setFixedHeight(height)
+        finally:
+            self._syncing_height = False
+
+
 class StickyNoteDrawer(QWidget):
     """The embedded list surface for opening and managing desktop stickies."""
 
@@ -79,6 +125,7 @@ class StickyNoteDrawer(QWidget):
         self._notes = note_mgr
         self._controller = controller
         self._entries: list[_StickyEntry] = []
+        self._expanded_note_id: int | None = None
         self.setObjectName("stickyNoteDrawer")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setAccessibleName(t("sticky.drawer.title"))
@@ -166,10 +213,12 @@ class StickyNoteDrawer(QWidget):
         self._entries = [
             _StickyEntry(
                 note.id, note.title, _plain_body(note.content),
-                self._controller.is_note_visible(note.id),
+                note.content, self._controller.is_note_visible(note.id),
             )
             for note in self._notes.get_notes_by_type("sticky")
         ]
+        if self._expanded_note_id not in {entry.note_id for entry in self._entries}:
+            self._expanded_note_id = None
         scrollbar = self._scroll.verticalScrollBar()
         position = scrollbar.value()
         self._filter_notes()
@@ -177,37 +226,49 @@ class StickyNoteDrawer(QWidget):
 
     def _filter_notes(self) -> None:
         terms = self._search.text().casefold().split()
+        visible = [
+            entry for entry in self._entries
+            if all(term in f"{entry.title}\n{entry.body}".casefold() for term in terms)
+        ]
+        if self._expanded_note_id not in {entry.note_id for entry in visible}:
+            self._expanded_note_id = None
+        scrollbar = self._scroll.verticalScrollBar()
+        position = scrollbar.value()
         while self._rows_layout.count() > 1:
             widget = self._rows_layout.takeAt(0).widget()
             widget.hide()
             widget.deleteLater()
 
-        for entry in self._entries:
-            searchable = f"{entry.title}\n{entry.body}".casefold()
-            if all(term in searchable for term in terms):
-                index = self._rows_layout.count() - 1
-                self._rows_layout.insertWidget(index, self._build_row(entry))
+        for entry in visible:
+            index = self._rows_layout.count() - 1
+            self._rows_layout.insertWidget(index, self._build_row(entry))
         has_rows = self._rows_layout.count() > 1
         self._scroll.setVisible(has_rows)
         self._empty.setText(t("sticky.drawer.noMatches" if terms else "sticky.drawer.noNotes"))
         self._empty.setVisible(not has_rows)
+        scrollbar.setValue(position)
+
+    def _toggle_expanded(self, note_id: int) -> None:
+        self._expanded_note_id = None if self._expanded_note_id == note_id else note_id
+        self._filter_notes()
 
     def _build_row(self, entry: _StickyEntry) -> QFrame:
+        expanded = entry.note_id == self._expanded_note_id
         row = QFrame(self._scroll.widget())
         row.setObjectName("stickyDrawerRow")
         row.setProperty("noteId", entry.note_id)
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(1, 1, 4, 1)
-        row_layout.setSpacing(1)
+        row.setProperty("expanded", expanded)
+        row_layout = QVBoxLayout(row)
+        row_layout.setContentsMargins(1, 1, 1, 1)
+        row_layout.setSpacing(0)
 
-        state = t("sticky.filter.visible" if entry.on_desktop else "sticky.filter.hidden")
         display_title = entry.title or t("notes.defaultSticky")
         open_button = _StickyEntryButton(row)
         open_button.setObjectName("stickyDrawerOpenButton")
         open_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        open_button.setAccessibleName(t("sticky.drawer.openNamed", title=display_title))
-        open_button.setAccessibleDescription(state)
-        open_button.clicked.connect(lambda: self._controller.show_note(entry.note_id))
+        accessible_key = "sticky.drawer.collapseNamed" if expanded else "sticky.drawer.previewNamed"
+        open_button.setAccessibleName(t(accessible_key, title=display_title))
+        open_button.clicked.connect(lambda: self._toggle_expanded(entry.note_id))
         open_layout = QVBoxLayout(open_button)
         open_layout.setContentsMargins(8, 7, 5, 7)
         open_layout.setSpacing(3)
@@ -215,21 +276,55 @@ class StickyNoteDrawer(QWidget):
         heading.setSpacing(6)
         title = _ElidedLabel(display_title, open_button)
         title.setObjectName("stickyDrawerTitle")
-        status = QLabel(state, open_button)
-        status.setObjectName("stickyDrawerState")
-        status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         heading.addWidget(title, 1)
-        heading.addWidget(status)
+        if entry.on_desktop:
+            status = QLabel(t("sticky.filter.visible"), open_button)
+            status.setObjectName("stickyDrawerState")
+            status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            heading.addWidget(status)
         open_layout.addLayout(heading)
-        if entry.body:
+        if entry.body and not expanded:
             preview = _ElidedLabel(entry.body[:110], open_button)
             preview.setObjectName("stickyDrawerPreview")
             open_layout.addWidget(preview)
-        row_layout.addWidget(open_button, 1)
+        row_layout.addWidget(open_button)
+        self._bind_row_context_menu(row, entry)
+        self._bind_row_context_menu(open_button, entry)
 
-        more = self._tool_button(FluentIcon.MORE, t("sticky.more"), "stickyDrawerMoreButton", row)
-        more.clicked.connect(lambda: self._show_row_menu(entry, more))
-        row_layout.addWidget(more)
+        if expanded:
+            section = QWidget(row)
+            section.setObjectName("stickyDrawerExpanded")
+            section_layout = QVBoxLayout(section)
+            section_layout.setContentsMargins(10, 0, 8, 8)
+            section_layout.setSpacing(7)
+            divider = QFrame(section)
+            divider.setObjectName("stickyDrawerDivider")
+            divider.setFixedHeight(1)
+            section_layout.addWidget(divider)
+            content = entry.content.strip()
+            has_visible_content = bool(entry.body) or "<img" in content.casefold()
+            if not content or not has_visible_content:
+                display = QLabel(t("sticky.drawer.emptyContent"), section)
+                display.setObjectName("stickyDrawerEmptyContent")
+            else:
+                display = _StickyContentView(entry.content, section)
+            if isinstance(display, _StickyContentView):
+                self._bind_row_context_menu(display, entry)
+            section_layout.addWidget(display)
+            footer = QHBoxLayout()
+            footer.setContentsMargins(0, 0, 0, 0)
+            footer.addStretch(1)
+            label = t("sticky.drawer.showOnDesktop")
+            pin = ToolButton(FluentIcon.PIN, section)
+            pin.setObjectName("stickyDrawerShowOnDesktopButton")
+            pin.setAccessibleName(label)
+            pin.setToolTip(label)
+            pin.setCursor(Qt.CursorShape.PointingHandCursor)
+            pin.setFixedSize(32, 28)
+            pin.clicked.connect(lambda: self._controller.show_note(entry.note_id))
+            footer.addWidget(pin)
+            section_layout.addLayout(footer)
+            row_layout.addWidget(section)
         return row
 
     def _show_template_menu(self) -> None:
@@ -246,14 +341,22 @@ class StickyNoteDrawer(QWidget):
                                lambda checked=False, key=template["id"]: self._controller.create_note(f"saved:{key}"))
         self._popup_menu(menu, self._template_button)
 
-    def _show_row_menu(self, entry: _StickyEntry, button: TransparentToolButton) -> None:
+    def _bind_row_context_menu(self, widget: QWidget, entry: _StickyEntry) -> None:
+        widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        widget.customContextMenuRequested.connect(
+            lambda pos, source=widget, current=entry: self._show_row_menu(
+                current, source.mapToGlobal(pos),
+            )
+        )
+
+    def _show_row_menu(self, entry: _StickyEntry, global_pos: QPoint) -> None:
         note_id = entry.note_id
-        menu = QMenu(button)
+        menu = QMenu(self)
         menu.setObjectName("stickyDrawerRowMenu")
         if entry.on_desktop:
             menu.addAction(t("sticky.menu.hide"), lambda: self._controller.hide_note(note_id))
         else:
-            menu.addAction(t("sticky.reminder.open"), lambda: self._controller.show_note(note_id))
+            menu.addAction(t("sticky.drawer.showOnDesktop"), lambda: self._controller.show_note(note_id))
         reminder = self._notes.get_sticky_reminder(note_id)
         menu.addAction(t("sticky.manageReminder" if reminder else "sticky.reminder"),
                        lambda: self._controller.edit_reminder(note_id))
@@ -261,7 +364,9 @@ class StickyNoteDrawer(QWidget):
         menu.addAction(t("sticky.duplicate"), lambda: self._controller.duplicate(note_id))
         menu.addSeparator()
         menu.addAction(t("sticky.trash"), lambda: self._controller.delete_note(note_id))
-        self._popup_menu(menu, button)
+        menu.setStyleSheet(menu_stylesheet(get_current_theme()))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(global_pos)
 
     @staticmethod
     def _popup_menu(menu: QMenu, button: QWidget) -> None:
@@ -281,6 +386,8 @@ class StickyNoteDrawer(QWidget):
             QScrollArea#stickyDrawerScroll, QWidget#stickyDrawerRows {{ background: transparent; border: 0; }}
             QFrame#stickyDrawerRow {{ background: {theme['accent_subtle']};
                 border: 1px solid {theme['border']}; border-radius: 7px; }}
+            QFrame#stickyDrawerRow[expanded="true"] {{ background: {theme['surface_raised']};
+                border: 1px solid {accent}; }}
             QPushButton#stickyDrawerOpenButton {{ background: transparent;
                 border: 1px solid transparent; border-radius: 5px; }}
             QPushButton#stickyDrawerOpenButton:hover {{ background: {theme['hover']}; }}
@@ -288,5 +395,8 @@ class StickyNoteDrawer(QWidget):
             QPushButton#stickyDrawerOpenButton:pressed {{ background: {theme['selected']}; }}
             QLabel#stickyDrawerHeading, QLabel#stickyDrawerTitle {{ color: {ink}; font-weight: 600; }}
             QLabel#stickyDrawerPreview, QLabel#stickyDrawerEmpty {{ color: {secondary}; }}
+            QLabel#stickyDrawerEmptyContent {{ color: {secondary}; padding: 4px 0 2px; }}
             QLabel#stickyDrawerState {{ color: {secondary}; font-size: 11px; }}
+            QFrame#stickyDrawerDivider {{ background: {theme['border_solid']}; border: none; }}
+            QTextBrowser#stickyDrawerContent {{ background: transparent; border: none; padding: 0; color: {ink}; }}
         """)
