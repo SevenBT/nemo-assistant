@@ -11,7 +11,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QFont, QMouseEvent, QPainter, QPainterPath, QPalette, QPen
+from PyQt6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPainterPath, QPalette, QPen
 from PyQt6.QtWidgets import (
     QApplication, QButtonGroup, QGridLayout, QHBoxLayout, QMenu, QSizePolicy,
     QToolButton, QVBoxLayout, QWidget, QWidgetAction,
@@ -27,6 +27,7 @@ from qfluentwidgets import (
 )
 from app.ui.components.context_menu import ContextMenu
 from app.i18n import t
+from app.ui.style import get_current_theme, theme_text_color
 
 if TYPE_CHECKING:
     from app.ui.main_window import MainWindow
@@ -127,6 +128,45 @@ class _CaptionButton(QToolButton):
             painter.drawLine(QPointF(4.6, -4.6), QPointF(-4.6, 4.6))
 
 
+class _PanelToggleButton(TransparentToolButton):
+    """Draw a right-side panel glyph that reflects the panel state."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._panel_visible = True
+        self._labels = ("", "")
+        self.setFixedSize(32, 32)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+    def set_labels(self, hide_label: str, show_label: str) -> None:
+        self._labels = (hide_label, show_label)
+        self.set_panel_visible(self._panel_visible)
+
+    def set_panel_visible(self, visible: bool) -> None:
+        self._panel_visible = bool(visible)
+        label = self._labels[0] if self._panel_visible else self._labels[1]
+        self.setToolTip(label)
+        self.setAccessibleName(label)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(self.width() / 2, self.height() / 2)
+        theme = get_current_theme()
+        painter.setPen(QPen(
+            QColor(theme_text_color("text", theme, background=theme["surface_solid"])),
+            1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin,
+        ))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(-7.5, -6.0, 15.0, 12.0), 2.6, 2.6)
+        if self._panel_visible:
+            painter.drawLine(QPointF(2.6, -4.6), QPointF(2.6, 4.6))
+        else:
+            painter.drawLine(QPointF(2.6, -2.6), QPointF(2.6, 2.6))
+
+
 class TitleBar(QWidget):
     _NAV_KEYS = ("chat", "notes", "canvas")
     _COMPACT_SEARCH_WIDTH = 560
@@ -140,6 +180,9 @@ class TitleBar(QWidget):
         super().__init__(window)
         self._win = window
         self._active_view = 0
+        self._notes_assistant_shown = True
+        self._canvas_ai_shown = True
+        self._canvas_ai_available = False
         self.setObjectName("titleBar")
         self.setFixedHeight(76)
         self.setCursor(Qt.CursorShape.ArrowCursor)
@@ -249,6 +292,26 @@ class TitleBar(QWidget):
         tools_layout.setContentsMargins(0, 0, 0, 0)
         tools_layout.setSpacing(2)
         tools_layout.addStretch()
+        self._notes_assistant_button = _PanelToggleButton(tools)
+        self._notes_assistant_button.setProperty("titlePanelToggle", True)
+        self._notes_assistant_button.set_labels(
+            t("titlebar.hideNotesAssistant"), t("titlebar.showNotesAssistant")
+        )
+        self._configure_button(
+            self._notes_assistant_button, t("titlebar.hideNotesAssistant"),
+            self._toggle_notes_assistant,
+        )
+        tools_layout.addWidget(self._notes_assistant_button)
+        self._canvas_ai_button = _PanelToggleButton(tools)
+        self._canvas_ai_button.setProperty("titlePanelToggle", True)
+        self._canvas_ai_button.set_labels(
+            t("titlebar.hideCanvasAI"), t("titlebar.showCanvasAI")
+        )
+        self._configure_button(
+            self._canvas_ai_button, t("titlebar.hideCanvasAI"),
+            self._toggle_canvas_ai,
+        )
+        tools_layout.addWidget(self._canvas_ai_button)
         self._sticky_button = TransparentToggleToolButton(FluentIcon.QUICK_NOTE)
         self._sticky_button.setAccessibleName(t("sticky.manager"))
         self._configure_button(
@@ -356,6 +419,34 @@ class TitleBar(QWidget):
     def set_sticky_manager_open(self, opened: bool) -> None:
         self._sticky_button.setChecked(opened)
 
+    def _toggle_notes_assistant(self) -> None:
+        handler = getattr(self._win, "_toggle_notes_assistant", None)
+        if callable(handler):
+            handler()
+
+    def _toggle_canvas_ai(self) -> None:
+        handler = getattr(self._win, "_toggle_canvas_ai", None)
+        if callable(handler):
+            handler()
+
+    def set_notes_assistant_visible(self, visible: bool) -> None:
+        self._notes_assistant_shown = bool(visible)
+        self._notes_assistant_button.set_panel_visible(self._notes_assistant_shown)
+
+    def set_canvas_ai_available(self, available: bool) -> None:
+        self._canvas_ai_available = bool(available)
+        self._sync_canvas_ai_button()
+
+    def set_canvas_ai_visible(self, visible: bool) -> None:
+        self._canvas_ai_shown = bool(visible)
+        self._canvas_ai_button.set_panel_visible(self._canvas_ai_shown)
+
+    def _sync_canvas_ai_button(self) -> None:
+        show = self._canvas_ai_available and self._active_view == 2
+        if self._canvas_ai_button.isHidden() == show:
+            self._canvas_ai_button.setVisible(show)
+            self._resize_navigation()
+
     def set_active_view(self, index: int):
         if not 0 <= index < len(self._NAV_KEYS):
             return
@@ -367,7 +458,10 @@ class TitleBar(QWidget):
         self._chat_toggle.setVisible(index == 0)
         self._notes_toggle.setVisible(index == 1)
         self._canvas_toggle.setVisible(index == 2)
+        self._notes_assistant_button.setVisible(index == 1)
+        self._canvas_ai_button.setVisible(index == 2 and self._canvas_ai_available)
         self._update_search_visibility()
+        self._resize_navigation()
 
     def _update_search_visibility(self) -> None:
         compact = self.width() <= self._COMPACT_SEARCH_WIDTH
@@ -391,6 +485,7 @@ class TitleBar(QWidget):
             width = max(min_width, button.fontMetrics().horizontalAdvance(button.text()) + 4)
             button.setFixedSize(width, 32)
         for button in (self._chat_toggle, self._notes_toggle, self._canvas_toggle, self._search_button,
+                       self._notes_assistant_button, self._canvas_ai_button,
                        self._sticky_button, self._screenshot_btn):
             button.setFixedSize(28 if narrow else 32, 32)
         compact_search = self.width() <= self._COMPACT_SEARCH_WIDTH
@@ -401,7 +496,15 @@ class TitleBar(QWidget):
         )[self._active_view]
         search_width = self._search_button.width() if compact_search else self._search_fields[self._active_view].width()
         leading_width = leading_button.width() + search_width + 2
-        tools_width = self._sticky_button.width() + self._screenshot_btn.width() + 2
+        tool_buttons = [
+            button
+            for button in (
+                self._notes_assistant_button, self._canvas_ai_button,
+                self._sticky_button, self._screenshot_btn,
+            )
+            if not button.isHidden()
+        ]
+        tools_width = sum(button.width() for button in tool_buttons) + max(0, len(tool_buttons) - 1) * 2
         module_width = sum(button.width() for button in self._module_buttons.values()) + 12
         side_width = max(leading_width, tools_width)
         self._leading.setFixedWidth(leading_width)

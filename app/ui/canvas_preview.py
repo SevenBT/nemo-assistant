@@ -1,6 +1,6 @@
 """Display only stored Canvas previews in the native document library."""
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QLabel, QSizePolicy
 
@@ -13,6 +13,7 @@ class CanvasPreview(QLabel):
         super().__init__(parent)
         self._store = store
         self._image = QPixmap()
+        self._scaled = QPixmap()
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setWordWrap(True)
         self.setTextFormat(Qt.TextFormat.PlainText)
@@ -21,6 +22,7 @@ class CanvasPreview(QLabel):
 
     def set_document(self, document: CanvasDocument | None) -> None:
         self._image = QPixmap()
+        self._scaled = QPixmap()
         state = "noSelection"
         if document is not None:
             state = "empty" if not document.elements else "needsEditor"
@@ -36,10 +38,24 @@ class CanvasPreview(QLabel):
             self._fit_image()
 
     def _fit_image(self) -> None:
-        if not self._image.isNull() and not self.size().isEmpty():
-            self.setPixmap(self._image.scaled(
-                self.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
-            ))
+        if self._image.isNull() or self.size().isEmpty():
+            return
+        ratio = self.devicePixelRatioF() or 1.0
+        box = QSize(
+            max(1, round(self.width() * ratio)),
+            max(1, round(self.height() * ratio)),
+        )
+        if self._image.width() <= box.width() and self._image.height() <= box.height():
+            scaled = self._image.copy()
+        else:
+            scaled = self._image.scaled(
+                box,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        scaled.setDevicePixelRatio(ratio)
+        self._scaled = scaled
+        self.setPixmap(scaled)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

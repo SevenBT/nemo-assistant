@@ -1,27 +1,35 @@
 """Right-side AI conversation for the canvas editor."""
 
 from PyQt6.QtCore import QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QKeyEvent, QPalette, QTextCharFormat, QTextCursor
+from PyQt6.QtGui import QColor, QFont, QPalette, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
     QVBoxLayout,
     QWidget,
 )
-from qfluentwidgets import FluentIcon
+from qfluentwidgets import FluentIcon, TransparentToolButton
 
+from app.config.config import cfg
 from app.i18n import current_language, t
 from app.ui import style
+from app.ui.assistant_chat import PromptEdit, attachment_display_names
+from app.ui.message_boxes import show_message
+from app.ui.pending_attachment_bar import PendingAttachmentBar
 
 _AI_PANEL_BREAKPOINT = 650
 
 
 class CanvasEditorSurface(QWidget):
     """Give the canvas and conversation their own adjustable space."""
+
+    sidebarVisibilityChanged = pyqtSignal(bool)
 
     def __init__(self, view: QWidget, parent: QWidget | None = None, *, responsive: bool = False):
         super().__init__(parent)
@@ -30,6 +38,7 @@ class CanvasEditorSurface(QWidget):
         self._initial_sidebar_size = True
         self._responsive = responsive
         self._auto_collapsed = False
+        self._ai_visible = cfg.get(cfg.canvasAiVisible) is not False
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -69,6 +78,9 @@ class CanvasEditorSurface(QWidget):
 
         self._apply_palette(QApplication.palette())
         QApplication.instance().paletteChanged.connect(self._apply_palette)
+        if not self._ai_visible:
+            self.panel.hide()
+            self._rail.show()
 
     def _apply_palette(self, _palette: QPalette) -> None:
         theme = style.get_current_theme()
@@ -92,6 +104,8 @@ class CanvasEditorSurface(QWidget):
         super().showEvent(event)
         if self._initial_sidebar_size:
             self._initial_sidebar_size = False
+            if not self._ai_visible:
+                self._apply_sidebar_visibility(False)
             self._update_responsive_layout()
             if not self.panel.isHidden():
                 self._restore_sidebar_width()
@@ -129,7 +143,16 @@ class CanvasEditorSurface(QWidget):
         if visible and self._responsive and self.width() < _AI_PANEL_BREAKPOINT:
             return
         self._auto_collapsed = False
+        self._ai_visible = bool(visible)
+        try:
+            cfg.set(cfg.canvasAiVisible, bool(visible))
+            cfg.save()
+        except OSError:
+            pass
         self._apply_sidebar_visibility(visible)
+
+    def is_ai_visible(self) -> bool:
+        return not self.panel.isHidden()
 
     def _apply_sidebar_visibility(self, visible: bool) -> None:
         if visible == (not self.panel.isHidden()):
@@ -143,22 +166,13 @@ class CanvasEditorSurface(QWidget):
             self.panel.hide()
             self._rail.show()
             self._reopen.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.sidebarVisibilityChanged.emit(visible)
 
     def focus_composer(self) -> None:
         if self._responsive and self.width() < _AI_PANEL_BREAKPOINT:
             return
         self.set_sidebar_visible(True)
         self.panel.focus_input()
-
-
-class _PromptEdit(QPlainTextEdit):
-    submitted = pyqtSignal()
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self.submitted.emit()
-            return
-        super().keyPressEvent(event)
 
 
 class CanvasAIPanel(QWidget):
@@ -220,6 +234,12 @@ class CanvasAIPanel(QWidget):
             }}
             QPushButton#canvasAICollapse:hover {{ background: {theme['accent_light']}; }}
             QPushButton#canvasAICollapse:focus {{ border-color: {action_bg}; }}
+            QToolButton#canvasAIAttach {{
+                background: transparent; border: 1px solid transparent; border-radius: 6px;
+            }}
+            QToolButton#canvasAIAttach:hover {{ background: {theme['accent_light']}; }}
+            QToolButton#canvasAIAttach:focus {{ border-color: {action_bg}; }}
+            QToolButton#canvasAIAttach:disabled {{ background: transparent; }}
             QPushButton#canvasAISend {{
                 background: {action_bg}; border: 2px solid transparent; border-radius: 7px;
             }}
@@ -281,13 +301,21 @@ class CanvasAIPanel(QWidget):
         self._status.hide()
         body.addWidget(self._status)
 
+        self._pending_bar = PendingAttachmentBar(self)
+        pending_row = QHBoxLayout()
+        pending_row.setContentsMargins(0, 0, 0, 0)
+        pending_row.setSpacing(0)
+        pending_row.addWidget(self._pending_bar)
+        pending_row.addStretch(1)
+        body.addLayout(pending_row)
+
         self._composer = QWidget(self)
         self._composer.setObjectName("canvasAIComposer")
         self._composer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         composer = QVBoxLayout(self._composer)
         composer.setContentsMargins(8, 5, 7, 6)
         composer.setSpacing(2)
-        self._prompt = _PromptEdit(self._composer)
+        self._prompt = PromptEdit(self._composer)
         self._prompt.setObjectName("canvasAIPrompt")
         self._prompt.setPlaceholderText(t("canvas.ai.promptPlaceholder"))
         self._prompt.setAccessibleName(t("canvas.ai.promptPlaceholder"))
@@ -295,9 +323,18 @@ class CanvasAIPanel(QWidget):
         self._prompt.setMaximumHeight(68)
         self._prompt.setTabChangesFocus(True)
         self._prompt.submitted.connect(self._submit)
+        self._prompt.attachmentsDropped.connect(self.add_pending_attachments)
         self._prompt.textChanged.connect(self._update_send_enabled)
         composer.addWidget(self._prompt)
         actions = QHBoxLayout()
+        self._attach_button = TransparentToolButton(FluentIcon.ADD, self._composer)
+        self._attach_button.setObjectName("canvasAIAttach")
+        self._attach_button.setFixedSize(28, 28)
+        self._attach_button.setIconSize(QSize(15, 15))
+        self._attach_button.setToolTip(t("input.addFiles"))
+        self._attach_button.setAccessibleName(t("input.addFiles"))
+        self._attach_button.clicked.connect(self._choose_files)
+        actions.addWidget(self._attach_button)
         actions.addStretch(1)
         self._send = QPushButton(self._composer)
         self._send.setObjectName("canvasAISend")
@@ -312,6 +349,7 @@ class CanvasAIPanel(QWidget):
         self._send.setToolTip(t("canvas.ai.send"))
         self._send.setAccessibleName(t("canvas.ai.send"))
         self._send.setEnabled(False)
+        self._pending_bar.changed.connect(self._update_send_enabled)
 
     def focus_input(self) -> None:
         target = self._prompt if self._prompt.isEnabled() else self._history
@@ -321,7 +359,7 @@ class CanvasAIPanel(QWidget):
         if self._running:
             return
         prompt = self._prompt.toPlainText().strip()
-        if prompt:
+        if prompt or self.has_pending_attachments():
             self.promptSubmitted.emit(prompt)
 
     def _on_action_clicked(self) -> None:
@@ -332,7 +370,12 @@ class CanvasAIPanel(QWidget):
 
     def _update_send_enabled(self) -> None:
         self._send.setEnabled(
-            not self._applying and (self._running or bool(self._prompt.toPlainText().strip()))
+            not self._applying
+            and (
+                self._running
+                or bool(self._prompt.toPlainText().strip())
+                or self.has_pending_attachments()
+            )
         )
         self._update_send_icon()
 
@@ -340,7 +383,7 @@ class CanvasAIPanel(QWidget):
         color = self._action_color if self._send.isEnabled() else self._disabled_action_color
         self._send.setIcon(self._send_icon.icon(color=color))
 
-    def append_message(self, role: str, content: str) -> None:
+    def append_message(self, role: str, content: str, attachments=None) -> None:
         if role not in {"user", "assistant"}:
             raise ValueError("role must be 'user' or 'assistant'")
         label = self._user_prefix() if role == "user" else self._assistant_prefix()
@@ -356,8 +399,18 @@ class CanvasAIPanel(QWidget):
             self._stream_start_position = None
         else:
             self._insert_message(cursor, label, content.rstrip())
+            names = attachment_display_names(attachments)
+            if names:
+                cursor.insertText(
+                    "\n" + "  ".join(f"📎 {name}" for name in names),
+                    self._body_format,
+                )
         cursor.insertText("\n\n", self._body_format)
         self._update_history_view(cursor, scroll_position)
+
+    def clear_history(self) -> None:
+        self._stream_start_position = None
+        self._history.clear()
 
     def append_delta(self, text: str) -> None:
         if not text:
@@ -420,6 +473,7 @@ class CanvasAIPanel(QWidget):
         if running:
             self.set_status(t("canvas.ai.applying" if applying else "canvas.ai.working"))
         self._prompt.setEnabled(not running)
+        self._attach_button.setEnabled(not running)
         self._update_send_enabled()
 
     def set_status(self, message: str) -> None:
@@ -428,6 +482,41 @@ class CanvasAIPanel(QWidget):
 
     def clear_prompt(self) -> None:
         self._prompt.clear()
+
+    def _choose_files(self) -> None:
+        from app.content.file_parser import FileParser
+        from app.ui.attachment_intake import attachments_from_paths
+
+        patterns = " ".join(f"*{suffix}" for suffix in FileParser.SUPPORTED_TYPES)
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            t("input.addFiles"),
+            "",
+            t("input.supportedFiles", patterns=patterns) + ";;" + t("input.allFiles"),
+        )
+        if not paths:
+            return
+        errors: list[str] = []
+        self.add_pending_attachments(attachments_from_paths(paths, errors=errors))
+        if errors:
+            show_message(
+                self,
+                t("input.attachFailed"),
+                "\n".join(errors),
+                icon=QMessageBox.Icon.Warning,
+            )
+        self.focus_input()
+
+    def add_pending_attachments(self, attachments: list) -> None:
+        if not attachments:
+            return
+        self._pending_bar.add(list(attachments))
+
+    def take_pending_attachments(self) -> list:
+        return self._pending_bar.take_all()
+
+    def has_pending_attachments(self) -> bool:
+        return self._pending_bar.has_items()
 
     def _user_prefix(self) -> str:
         return self._text("You: ", "你：")

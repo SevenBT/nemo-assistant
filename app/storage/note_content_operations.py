@@ -59,6 +59,23 @@ class NoteContentOperations:
             self._attach_tags(conn, summaries, hydrate_files=False)
         return summaries
 
+    def suggest_untitled_title(
+        self, base: str, folder_id: int | None = None, *, exclude_note_id: int | None = None
+    ) -> str:
+        """Return base, base 2, base 3... without colliding in the folder."""
+        base = (base or "").strip() or "未命名"
+        existing = {
+            (note.title or "").strip().casefold()
+            for note in self.get_note_summaries(note_types=["note"])
+            if note.folder_id == folder_id and note.id != exclude_note_id
+        }
+        if base.casefold() not in existing:
+            return base
+        number = 2
+        while f"{base} {number}".casefold() in existing:
+            number += 1
+        return f"{base} {number}"
+
     def get(self, note_id: Union[str, int]) -> Optional[Note]:
         """
         根据 ID 获取单个笔记。

@@ -115,6 +115,7 @@ class CanvasLibrary(QWidget):
     """Browse saved canvases and switch to their embedded editor pages."""
 
     search_changed = pyqtSignal(str)
+    currentEditorChanged = pyqtSignal(object)
 
     def __init__(
         self,
@@ -493,6 +494,13 @@ class CanvasLibrary(QWidget):
 
     def _show_embedded_editor(self, editor: CanvasWindow) -> None:
         self._pages.setCurrentWidget(editor)
+        self.currentEditorChanged.emit(editor)
+
+    def current_editor(self):
+        widget = self._pages.currentWidget()
+        if widget is None or widget is self._splitter:
+            return None
+        return widget
 
     @staticmethod
     def _show_editor(editor: CanvasWindow) -> None:
@@ -510,8 +518,11 @@ class CanvasLibrary(QWidget):
         editor.activateWindow()
 
     def show_library(self) -> None:
+        was_editor = self._pages.currentWidget() is not self._splitter
         self._pages.setCurrentWidget(self._splitter)
         self._update_details()
+        if was_editor:
+            self.currentEditorChanged.emit(None)
 
     def _rename_selected(self) -> None:
         document_id = self._selected_id()

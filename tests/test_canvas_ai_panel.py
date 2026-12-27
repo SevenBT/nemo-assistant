@@ -175,9 +175,27 @@ def test_prompt_submission_trims_input_and_emits_text(qapp, qtbot):
     panel.promptSubmitted.connect(submitted.append)
     panel._prompt.setPlainText("  move this node left  ")
 
-    qtbot.keyClick(panel._prompt, Qt.Key.Key_Return, modifier=Qt.KeyboardModifier.ControlModifier)
+    qtbot.keyClick(panel._prompt, Qt.Key.Key_Return)
 
     assert submitted == ["move this node left"]
+
+
+def test_prompt_enter_sends_while_shift_or_control_enter_adds_newline(qapp, qtbot):
+    panel = CanvasAIPanel()
+    qtbot.addWidget(panel)
+    submitted = []
+    panel.promptSubmitted.connect(submitted.append)
+    panel._prompt.setPlainText("line one")
+
+    qtbot.keyClick(panel._prompt, Qt.Key.Key_Return, modifier=Qt.KeyboardModifier.ShiftModifier)
+    assert submitted == []
+    assert "\n" in panel._prompt.toPlainText()
+
+    qtbot.keyClick(panel._prompt, Qt.Key.Key_Return, modifier=Qt.KeyboardModifier.ControlModifier)
+    assert submitted == []
+
+    qtbot.keyClick(panel._prompt, Qt.Key.Key_Return)
+    assert submitted == ["line one"]
 
 
 def test_running_button_requests_cancel(qapp, qtbot):

@@ -681,6 +681,7 @@ class NotesWorkspaceCoordinator:
         )
         workspace._conversation = workspace._conversation_store.load(note.id)
         workspace._render_conversation()
+        workspace._assistant.set_conversation_title(note.title)
         workspace._assistant.set_prompt(workspace._prompt_by_note.get(note.id, ""))
         workspace._favorite_button.setChecked(note.id in workspace._favorite_note_ids)
         workspace._update_favorite_button()
@@ -701,6 +702,7 @@ class NotesWorkspaceCoordinator:
         workspace._editor.set_document("", "", 0, vault_root=workspace._mgr.vault_dir)
         workspace._conversation = []
         workspace._render_conversation()
+        workspace._assistant.set_conversation_title("")
         workspace._assistant.set_prompt("")
         workspace._favorite_button.setChecked(False)
         workspace._update_favorite_button()
@@ -786,11 +788,21 @@ class NotesWorkspaceCoordinator:
         workspace = self._workspace
         if workspace._autosave_pending:
             return False
-        intended_title = title_override if title_override is not None else workspace._loaded_title
-        intended_title = intended_title.strip() or t("notes.untitled")
+        raw_title = (title_override if title_override is not None else workspace._loaded_title).strip()
+        note_id = workspace._current_note_id
+        if raw_title:
+            intended_title = raw_title
+        elif note_id is not None:
+            latest_for_title = workspace._mgr.get(note_id)
+            intended_title = workspace._mgr.suggest_untitled_title(
+                t("notes.untitled"),
+                folder_id=latest_for_title.folder_id if latest_for_title is not None else None,
+                exclude_note_id=note_id,
+            )
+        else:
+            intended_title = t("notes.untitled")
         if not workspace._editor_dirty and intended_title == workspace._loaded_title:
             return True
-        note_id = workspace._current_note_id
         if note_id is None:
             return True
         if workspace._external_conflict:

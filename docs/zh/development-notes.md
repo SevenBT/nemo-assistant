@@ -13,6 +13,16 @@
 - Windows 11 下，主窗口还原时向 DWM 请求圆角，最大化时请求直角。该偏好需要随应用自行管理的最大化状态同步更新。
 - 主标题栏将聊天、笔记和画布保持为居中的文字模块，当前模块使用实心中性色选中态。窄窗口将搜索收进图标弹出框，便签和截图保留在右侧工具组。
 
+## 笔记助手气泡与 WebEngine
+
+- Nemo 主窗口使用 PyQt6 和 qfluentwidgets 的 `FluentWindow`。笔记编辑器才使用 `QWebEngineView`。Windows 上由 Qt WebEngine 创建的 `Chrome_WidgetWin_0` 是 Chromium 的内部渲染承载面，不能当作 Nemo 主窗口使用。
+- 笔记编辑器在后台预加载时不要创建 `Qt.Tool` 顶层预览窗口，也不要把 `QWebEngineView` 临时重新挂到另一个原生窗口。隐藏阶段使用 `WA_DontShowOnScreen`，只有宿主控件真正显示时才解除。
+- AI 历史中的气泡必须是 `QScrollArea` 内的普通子控件。不要把 `QTextBrowser` 叠加到 `QTextEdit` 的 viewport 上，同时重写底层文档。Windows 焦点切换和 WebEngine 原生 surface 共存时，这种叠加容易造成主线程卡顿和窗口幽灵画面。
+- 流式回复只能更新最后一条气泡。不要在每个 delta 到达时销毁并重建全部历史控件。切换笔记对话时也应复用已有控件，完整清空只允许在真正切换历史时执行一次。
+- 笔记对话列表使用助手面板内的嵌入式 `QFrame` 和 `QListWidget`，宽度随助手面板缩放并限制在面板边界内。不要用 `QMenu` 等原生弹窗承载列表，它们会越过助手侧栏并跑到主窗口外面。
+- 如果用户看到标题为 `Nemo Assistant` 的空白小窗，优先检查主线程是否在连续重建气泡、同步刷新历史或重新显示 WebEngine surface。这个小窗通常是 Windows 在主窗口短暂无响应时生成的幽灵画面，不代表应用主动创建了第二个会话窗口。
+- 相关实现位于 `app/ui/assistant_chat.py`、`app/ui/note_ai_panel.py` 和 `app/ui/note_editor_host.py`。修改这些文件后至少运行 `tests/test_notes_workspace.py`，并覆盖气泡对象不会重复创建、WebEngine 预加载不创建顶层窗口这两类行为。
+
 ## 划词取词
 
 - 划词取词优先使用 UI Automation，失败时回退到临时剪贴板复制。

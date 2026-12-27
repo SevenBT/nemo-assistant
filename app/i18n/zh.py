@@ -95,6 +95,10 @@ ZH: dict[str, str] = {
     "titlebar.searchSessions": "搜索会话...",
     "titlebar.searchNotes": "搜索笔记...",
     "titlebar.screenshot": "截图",
+    "titlebar.hideNotesAssistant": "隐藏笔记助手",
+    "titlebar.showNotesAssistant": "显示笔记助手",
+    "titlebar.hideCanvasAI": "隐藏画布 AI",
+    "titlebar.showCanvasAI": "显示画布 AI",
     # 导航标签
     "nav.chat": "对话",
     "nav.notes": "笔记",
@@ -304,6 +308,7 @@ ZH: dict[str, str] = {
     "notes.workspace.openVault": "打开笔记库文件夹",
     "notes.workspace.changeVault": "选择笔记库文件夹",
     "notes.workspace.ai": "笔记助手",
+    "notes.workspace.noConversations": "还没有笔记对话",
     "notes.workspace.quickOpen": "快速打开笔记",
     "notes.workspace.quickOpenHint": "搜索笔记标题或路径…",
     "notes.workspace.files": "文件",
@@ -345,7 +350,7 @@ ZH: dict[str, str] = {
     "notes.notFound": "未找到笔记: {target}",
     "notes.defaultNote": "新笔记",
     "notes.defaultSticky": "新便签",
-    "notes.untitled": "无标题",
+    "notes.untitled": "未命名",
     "notes.copyName": "{title} (副本)",
     "notes.fallbackName": "笔记",
     # 状态

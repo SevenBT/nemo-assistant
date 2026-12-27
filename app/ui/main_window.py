@@ -122,6 +122,8 @@ class MainWindow(FluentWindow):
 
         self._build_window()
         self._canvas_library = None
+        self._active_canvas_editor = None
+        self._canvas_editor_listeners: set[int] = set()
         self._build_ui()
         self._screenshot_controller = ScreenshotController(
             self,
@@ -637,8 +639,59 @@ class MainWindow(FluentWindow):
                 self._llm_gateway,
             )
             self._notes_workspace.note_updated.connect(self._on_note_updated)
+            self._notes_workspace.assistantVisibilityChanged.connect(
+                self._title_bar.set_notes_assistant_visible
+            )
             self._notes_page.layout().addWidget(self._notes_workspace)
+        self._title_bar.set_notes_assistant_visible(
+            self._notes_workspace.is_assistant_visible()
+        )
         return self._notes_workspace
+
+    def _toggle_notes_assistant(self) -> None:
+        workspace = getattr(self, "_notes_workspace", None)
+        if workspace is None:
+            return
+        workspace.toggle_assistant()
+        self._title_bar.set_notes_assistant_visible(workspace.is_assistant_visible())
+
+    def _toggle_canvas_ai(self) -> None:
+        editor = getattr(self, "_active_canvas_editor", None)
+        if editor is None:
+            library = getattr(self, "_canvas_library", None)
+            editor = library.current_editor() if library is not None else None
+        if editor is None:
+            return
+        toggle = getattr(editor, "toggle_ai_panel", None)
+        if callable(toggle):
+            toggle()
+        is_visible = getattr(editor, "is_ai_visible", None)
+        if callable(is_visible):
+            self._title_bar.set_canvas_ai_visible(bool(is_visible()))
+
+    def _on_canvas_editor_changed(self, editor) -> None:
+        self._active_canvas_editor = editor
+        if editor is None:
+            self._title_bar.set_canvas_ai_available(False)
+            return
+        marker = id(editor)
+        signal = getattr(editor, "aiVisibilityChanged", None)
+        listeners = getattr(self, "_canvas_editor_listeners", None)
+        if listeners is None:
+            listeners = self._canvas_editor_listeners = set()
+        if signal is not None and marker not in listeners:
+            listeners.add(marker)
+            signal.connect(
+                lambda visible, current=editor: self._on_canvas_ai_visibility(current, visible)
+            )
+        is_visible = getattr(editor, "is_ai_visible", None)
+        visible = bool(is_visible()) if callable(is_visible) else True
+        self._title_bar.set_canvas_ai_available(True)
+        self._title_bar.set_canvas_ai_visible(visible)
+
+    def _on_canvas_ai_visibility(self, editor, visible: bool) -> None:
+        if editor is self._active_canvas_editor:
+            self._title_bar.set_canvas_ai_visible(bool(visible))
 
     def _open_sticky_manager(self):
         if not self.isActiveWindow():
@@ -905,6 +958,9 @@ class MainWindow(FluentWindow):
         if index == _NOTES_VIEW_INDEX:
             self._ensure_notes_workspace()
             self._on_notes_search(self._title_bar.notes_search_text())
+            self._title_bar.set_notes_assistant_visible(
+                self._notes_workspace.is_assistant_visible()
+            )
         if index == _CANVAS_VIEW_INDEX and self._canvas_library is None:
             from app.ui.canvas_library import CanvasLibrary
 
@@ -912,10 +968,14 @@ class MainWindow(FluentWindow):
                 store=getattr(self, "_canvas_store", None), llm_gateway=self._llm_gateway, parent=page,
             )
             self._canvas_library.search_changed.connect(self._title_bar.set_canvas_search_text)
+            self._canvas_library.currentEditorChanged.connect(self._on_canvas_editor_changed)
             self._canvas_library.set_search_text(self._title_bar.canvas_search_text())
             page.layout().addWidget(self._canvas_library)
         self.switchTo(page)
         self._title_bar.set_active_view(index)
+        if index == _CANVAS_VIEW_INDEX:
+            editor = self._canvas_library.current_editor() if self._canvas_library is not None else None
+            self._on_canvas_editor_changed(editor)
 
     def _open_chat_canvas(self, document_id: str):
         self._switch_view(_CANVAS_VIEW_INDEX)

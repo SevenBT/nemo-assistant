@@ -189,6 +189,13 @@ def test_main_navigation_preserves_the_page_when_opening_stickies(qtbot, notes, 
     assert workspace.width() <= 440
     assert workspace._assistant.isHidden()
     assert workspace._reopen_agent_button.isVisible()
+    assert bar._notes_assistant_button.isVisible()
+    assert bar._notes_assistant_button.toolTip() == t("titlebar.showNotesAssistant")
+    qtbot.mouseClick(bar._notes_assistant_button, Qt.MouseButton.LeftButton)
+    assert not workspace._assistant.isHidden()
+    assert bar._notes_assistant_button.toolTip() == t("titlebar.hideNotesAssistant")
+    qtbot.mouseClick(bar._notes_assistant_button, Qt.MouseButton.LeftButton)
+    assert workspace._assistant.isHidden()
     # The workspace scans the vault on a worker thread, so wait for the first note to open.
     qtbot.waitUntil(lambda: workspace._current_note_id == first.id)
     for button in (
@@ -246,6 +253,7 @@ def test_main_navigation_preserves_the_page_when_opening_stickies(qtbot, notes, 
     assert library._documents.item(0).data(Qt.ItemDataRole.UserRole) == document.document_id
     assert window._title_bar._notes_search.isHidden()
     assert bar._canvas_toggle.isVisible()
+    assert bar._canvas_ai_button.isHidden()
     assert bar._search_button.isVisible()
     assert bar._search_button.toolTip() == t("canvas.library.search")
 

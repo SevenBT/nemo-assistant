@@ -26,6 +26,12 @@ from app.canvas.canvas_catalog import (
     load_catalog,
     search_catalog,
 )
+from app.config import config as app_config
+from app.conversation.attachment_content import (
+    append_text_to_content,
+    build_attachment_content,
+    message_api_content,
+)
 from app.runtime.cancellation import CancellationToken
 
 
@@ -364,19 +370,37 @@ def _context_message(context: dict) -> str:
     return "\n\n[Nemo canvas context]\n" + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
 
 
-def model_request(conversation: list[dict], prompt: str, state: dict) -> tuple[list[dict], dict]:
-    history, known_revisions = model_history(conversation)
+def model_request(
+    conversation: list[dict], prompt: str, state: dict, *, attachments=None
+) -> tuple[list[dict], dict]:
+    vision_enabled = app_config.current_vision_enabled()
+    history, known_revisions = model_history(conversation, vision_enabled=vision_enabled)
     context = state
     if state["revision"] in known_revisions:
         context = {key: value for key, value in state.items() if key not in {"elements", "next_cursor"}}
         context["unchanged"] = True
     message = {"role": "user", "content": prompt, "canvas_context": context}
-    history.append({"role": "user", "content": prompt + _context_message(context)})
+    if attachments:
+        message["attachments"] = [
+            attachment.to_dict() if hasattr(attachment, "to_dict") else dict(attachment)
+            for attachment in attachments
+        ]
+    request_content = build_attachment_content(
+        prompt, attachments or [], vision_enabled=vision_enabled
+    )
+    history.append({
+        "role": "user",
+        "content": append_text_to_content(request_content, _context_message(context)),
+    })
     return history, message
 
 
-def model_history(conversation: list[dict]) -> tuple[list[dict], set[str]]:
+def model_history(
+    conversation: list[dict], *, vision_enabled: bool | None = None
+) -> tuple[list[dict], set[str]]:
     """Replay complete user turns and track which canvas revisions survive trimming."""
+    if vision_enabled is None:
+        vision_enabled = app_config.current_vision_enabled()
     groups: list[list[dict]] = []
     for message in conversation:
         if message.get("role") == "user":
@@ -389,7 +413,7 @@ def model_history(conversation: list[dict]) -> tuple[list[dict], set[str]]:
     for group in reversed(groups):
         if any(message.get("canvas_cancelled") is True for message in group):
             continue
-        messages, revisions = _replay_group(group)
+        messages, revisions = _replay_group(group, vision_enabled)
         size = len(json.dumps(messages, ensure_ascii=False))
         if history and chars + size > MAX_HISTORY_CHARS:
             break
@@ -399,7 +423,7 @@ def model_history(conversation: list[dict]) -> tuple[list[dict], set[str]]:
     return [{"role": "system", "content": SYSTEM_PROMPT}, *history], known
 
 
-def _replay_group(group: list[dict]) -> tuple[list[dict], set[str]]:
+def _replay_group(group: list[dict], vision_enabled: bool = False) -> tuple[list[dict], set[str]]:
     messages = []
     revisions = set()
     pending = set()
@@ -427,11 +451,17 @@ def _replay_group(group: list[dict]) -> tuple[list[dict], set[str]]:
             continue
         message = {"role": role, "content": content}
         if role == "user":
+            if source.get("attachments"):
+                message["content"] = message_api_content(
+                    source, vision_enabled=vision_enabled
+                )
             context = source.get("canvas_context")
             if isinstance(context, dict):
                 if context.get("unchanged") is not True and isinstance(context.get("revision"), str):
                     revisions.add(context["revision"])
-                message["content"] = (content or "") + _context_message(context)
+                message["content"] = append_text_to_content(
+                    message["content"], _context_message(context)
+                )
         if role == "assistant" and "tool_calls" in source:
             try:
                 pending = validate_tool_calls(source["tool_calls"])

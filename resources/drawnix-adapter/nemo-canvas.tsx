@@ -1261,10 +1261,10 @@ async function renderThumbnail(board: PlaitBoard): Promise<string> {
     return await Promise.race([
       boardToImage(board, {
         elements,
-        ratio: Math.min(2, 1200 / Math.max(width, height)),
+        ratio: Math.min(4, 2400 / Math.max(width, height)),
         fillStyle: getBackgroundColor(board) || 'white',
       }).then((thumbnail) => thumbnail ?? ''),
-      new Promise<string>((resolve) => { timer = setTimeout(() => resolve(''), 1000); }),
+      new Promise<string>((resolve) => { timer = setTimeout(() => resolve(''), 2500); }),
     ]);
   } catch {
     return '';

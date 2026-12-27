@@ -95,6 +95,10 @@ EN: dict[str, str] = {
     "titlebar.searchSessions": "Search sessions...",
     "titlebar.searchNotes": "Search notes...",
     "titlebar.screenshot": "Screenshot",
+    "titlebar.hideNotesAssistant": "Hide note assistant",
+    "titlebar.showNotesAssistant": "Show note assistant",
+    "titlebar.hideCanvasAI": "Hide Canvas AI",
+    "titlebar.showCanvasAI": "Show Canvas AI",
     # Navigation tabs
     "nav.chat": "Chat",
     "nav.notes": "Notes",
@@ -304,6 +308,7 @@ EN: dict[str, str] = {
     "notes.workspace.openVault": "Open vault folder",
     "notes.workspace.changeVault": "Choose vault folder",
     "notes.workspace.ai": "Note assistant",
+    "notes.workspace.noConversations": "No note conversations yet",
     "notes.workspace.quickOpen": "Quick open notes",
     "notes.workspace.quickOpenHint": "Search note titles or paths…",
     "notes.workspace.files": "Files",

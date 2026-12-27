@@ -552,6 +552,7 @@ class CanvasWindow(QMainWindow):
     backRequested = pyqtSignal()
     thumbnailSaved = pyqtSignal(str)
     templateDocumentCreated = pyqtSignal(str)
+    aiVisibilityChanged = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -748,7 +749,9 @@ class CanvasWindow(QMainWindow):
         self._view.loadStarted.connect(self._canvas_loading)
         self._view.renderProcessTerminated.connect(self._canvas_loading)
         editor = CanvasEditorSurface(self._view, self, responsive=self._embedded)
+        self._editor_surface = editor
         self._ai_panel = editor.panel
+        editor.sidebarVisibilityChanged.connect(self.aiVisibilityChanged.emit)
         self.setCentralWidget(editor)
         QShortcut(QKeySequence("Ctrl+Shift+Space"), self, activated=editor.focus_composer)
         self._ai_panel.promptSubmitted.connect(self._submit_canvas_prompt)
@@ -772,7 +775,25 @@ class CanvasWindow(QMainWindow):
                     role in {"user", "assistant"} and isinstance(content, str)
                     and not message.get("tool_calls")
                 ):
-                    self._ai_panel.append_message(role, content)
+                    self._ai_panel.append_message(
+                        role, content, attachments=message.get("attachments")
+                    )
+
+    def is_ai_visible(self) -> bool:
+        surface = getattr(self, "_editor_surface", None)
+        if surface is None:
+            return False
+        return surface.is_ai_visible()
+
+    def set_ai_visible(self, visible: bool) -> None:
+        surface = getattr(self, "_editor_surface", None)
+        if surface is not None:
+            surface.set_sidebar_visible(visible)
+
+    def toggle_ai_panel(self) -> None:
+        surface = getattr(self, "_editor_surface", None)
+        if surface is not None:
+            surface.set_sidebar_visible(not surface.is_ai_visible())
 
     def _import_drawnix(self) -> None:
         if not self._can_import():
@@ -973,25 +994,41 @@ class CanvasWindow(QMainWindow):
             return
         if self._ai_worker is not None or self._applying_ai_operations:
             return
-        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT:
+        if not isinstance(prompt, str):
+            return
+        attachments = self._ai_panel.take_pending_attachments()
+        prompt = prompt.strip()
+        if (not prompt and not attachments) or len(prompt) > MAX_PROMPT:
+            if attachments:
+                self._ai_panel.add_pending_attachments(attachments)
             self._report_ai_failure(t("canvas.ai.promptLength", maximum=MAX_PROMPT))
             return
         if self._llm_gateway is None:
+            if attachments:
+                self._ai_panel.add_pending_attachments(attachments)
             self._report_ai_failure(t("canvas.ai.gatewayUnavailable"))
             return
         if not self._renderer_ready or self._document is None:
+            if attachments:
+                self._ai_panel.add_pending_attachments(attachments)
             self._report_ai_failure(t("canvas.ai.notReady"))
             return
-        self._start_canvas_agent(prompt.strip(), uuid4().hex)
+        self._start_canvas_agent(prompt, uuid4().hex, attachments=attachments)
 
-    def _start_canvas_agent(self, prompt: str, transaction_id: str, *, layout_only: bool = False) -> None:
+    def _start_canvas_agent(
+        self, prompt: str, transaction_id: str, *, layout_only: bool = False, attachments=None
+    ) -> None:
         state = self._current_ai_state()
         if layout_only:
             state["mode"] = "whole_canvas_layout_refinement"
-        messages, user_message = model_request(self._document.conversation, prompt, state)
+        messages, user_message = model_request(
+            self._document.conversation, prompt, state, attachments=attachments or []
+        )
         if not self._bridge.extend_conversation([user_message]):
+            if attachments:
+                self._ai_panel.add_pending_attachments(attachments)
             return
-        self._ai_panel.append_message("user", prompt)
+        self._ai_panel.append_message("user", prompt, attachments=attachments)
         if not layout_only:
             self._ai_panel.clear_prompt()
         runtime = CanvasToolRuntime(

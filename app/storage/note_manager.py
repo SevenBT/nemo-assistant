@@ -292,6 +292,14 @@ class NoteManager(StickyStore):
         return self._content_operations.get_note_summaries(note_types)
 
     @_serialized_vault_operation
+    def suggest_untitled_title(
+        self, base: str, folder_id: int | None = None, *, exclude_note_id: int | None = None
+    ) -> str:
+        return self._content_operations.suggest_untitled_title(
+            base, folder_id=folder_id, exclude_note_id=exclude_note_id
+        )
+
+    @_serialized_vault_operation
     def get(self, note_id: Union[str, int]) -> Optional[Note]:
         return self._content_operations.get(note_id)
 

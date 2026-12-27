@@ -356,7 +356,7 @@ def test_pinned_drawnix_build_is_available_in_bundle_resources():
     assert "nativeCanvas" in bundled_javascript
     assert "thumbnailRequested" in bundled_javascript
     assert "thumbnailRendered" in bundled_javascript
-    assert "1200/Math.max(" in bundled_javascript
+    assert "2400/Math.max(" in bundled_javascript
     assert "documentChanged" in bundled_javascript
     assert "exportPngRequested" in bundled_javascript
     assert "selectionChanged" in bundled_javascript

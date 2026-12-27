@@ -57,7 +57,13 @@ from qfluentwidgets import FluentIcon, TransparentToolButton
 from app.agent.agent_context import AgentContext
 from app.content.note_links import LinkUpdatePlan, plan_note_link_updates
 from app.desktop.agent_thread import AgentThread
+from app.config import config as app_config
 from app.config.config import cfg
+from app.conversation.attachment_content import (
+    build_attachment_content,
+    message_api_content,
+    prepend_text_to_content,
+)
 from app.i18n import t
 from app.models.note import Note
 from app.storage.markdown_vault import VaultConflictError
@@ -334,6 +340,7 @@ class NotesWorkspace(QWidget):
     _autosave_finished = pyqtSignal()
     note_updated = pyqtSignal(int, str, str)
     editor_startup_finished = pyqtSignal(bool)
+    assistantVisibilityChanged = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -365,9 +372,11 @@ class NotesWorkspace(QWidget):
         self._overwrite_external = False
         self._pending_edit: _EditRequest | None = None
         self._queued_prompt = ""
+        self._queued_attachments: list = []
         self._agent_snapshot_note_id: int | None = None
         self._keyword = ""
-        self._assistant_expanded = True
+        self._assistant_expanded = cfg.get(cfg.notesAssistantVisible) is not False
+        self._assistant_shown: bool | None = None
         self._sidebar_expanded = True
         self._compact_assistant_open = False
         self._open_note_ids: list[int] = []
@@ -585,6 +594,8 @@ class NotesWorkspace(QWidget):
         self._assistant.promptSubmitted.connect(self._submit_agent_prompt)
         self._assistant.cancelRequested.connect(self._cancel_agent)
         self._assistant.collapseRequested.connect(self._collapse_agent)
+        self._assistant.conversationListRequested.connect(self._show_note_conversations)
+        self._assistant.conversationSelected.connect(self._request_open_note)
         self._splitter.addWidget(self._assistant)
         self._splitter.setStretchFactor(0, 0)
         self._splitter.setStretchFactor(1, 1)
@@ -598,6 +609,9 @@ class NotesWorkspace(QWidget):
         self._reload_external_button.clicked.connect(self._reload_external_note)
         self._overwrite_external_button.clicked.connect(self._overwrite_external_note)
         self._reopen_agent_button.hide()
+        if not self._assistant_expanded:
+            self._assistant.hide()
+            self._reopen_agent_button.show()
         self._set_note_available(False)
 
     @staticmethod
@@ -1445,7 +1459,8 @@ class NotesWorkspace(QWidget):
 
         def create() -> None:
             try:
-                note = self._mgr.create(t("notes.defaultNote"), "", "note", folder_id=None)
+                title = self._mgr.suggest_untitled_title(t("notes.untitled"), folder_id=None)
+                note = self._mgr.create(title, "", "note", folder_id=None)
             except (OSError, ValueError):
                 logger.exception("Could not create Markdown note")
                 self._status.setText(t("notes.workspace.saveFailed"))
@@ -1540,9 +1555,57 @@ class NotesWorkspace(QWidget):
 
     def _render_conversation(self) -> None:
         # Reconstruct the compact side panel after changing the active note.
+        self._assistant.hide_conversation_list()
         self._assistant.clear_history()
         for message in self._conversation:
-            self._assistant.append_message(message["role"], message["content"])
+            self._assistant.append_message(
+                message["role"], message["content"], attachments=message.get("attachments")
+            )
+
+    def _show_note_conversations(self) -> None:
+        """Show saved note conversations inside the assistant sidebar."""
+        if self._assistant.is_conversation_list_visible():
+            self._assistant.hide_conversation_list()
+            return
+        conversations: list[tuple[Note, str]] = []
+        for note in self._note_summaries.values():
+            if note.id is None:
+                continue
+            messages = self._conversation_store.load(note.id)
+            if not messages:
+                continue
+            first_message = ""
+            for message in messages:
+                content = str(message.get("content", "")).strip()
+                if content:
+                    first_message = " ".join(content.split())
+                    break
+            if not first_message:
+                for message in messages:
+                    names = [
+                        str(entry.get("file_name") or "").strip()
+                        for entry in message.get("attachments", [])
+                        if isinstance(entry, dict)
+                    ]
+                    names = [name for name in names if name]
+                    if names:
+                        first_message = ", ".join(names)
+                        break
+            conversations.append((note, first_message))
+        conversations.sort(key=lambda item: item[0].updated_at or "", reverse=True)
+        entries = [
+            (
+                note.id,
+                first_message or note.title or t("notes.untitled"),
+                note.title or t("notes.untitled"),
+            )
+            for note, first_message in conversations
+            if isinstance(note.id, int)
+        ]
+        self._assistant.show_conversation_list(
+            entries,
+            empty_text=t("notes.workspace.noConversations"),
+        )
 
     def _persist_conversation(self) -> None:
         if self._current_note_id is not None:
@@ -1555,9 +1618,12 @@ class NotesWorkspace(QWidget):
     def _submit_agent_prompt(self, prompt: str) -> None:
         if self._worker is not None or self._note_move_pending or self._current_note_id is None:
             return
-        self._queued_prompt = prompt.strip()
-        if not self._queued_prompt:
+        prompt = prompt.strip()
+        attachments = self._assistant.take_pending_attachments()
+        if not prompt and not attachments:
             return
+        self._queued_prompt = prompt
+        self._queued_attachments = attachments
         self._agent_snapshot_note_id = self._current_note_id
         self._editor.request_snapshot(self._start_agent_with_snapshot)
 
@@ -1587,22 +1653,29 @@ class NotesWorkspace(QWidget):
         if not self._save_current():
             return
         prompt = self._queued_prompt
+        attachments = self._queued_attachments
         self._queued_prompt = ""
-        if not prompt:
+        self._queued_attachments = []
+        if not prompt and not attachments:
             return
         note = self._mgr.get(note_id)
         if note is None:
             return
-        self._conversation.append({"role": "user", "content": prompt})
+        message = {"role": "user", "content": prompt}
+        if attachments:
+            message["attachments"] = [attachment.to_dict() for attachment in attachments]
+        self._conversation.append(message)
         self._persist_conversation()
-        self._assistant.append_message("user", prompt)
+        self._assistant.append_message("user", prompt, attachments=attachments)
         self._assistant.clear_prompt()
         self._assistant.set_running(True)
         self._assistant.set_status(t("notes.agent.working"))
         self._worker_note_id = note_id
-        self._create_agent_worker(note, prompt, content, revision)
+        self._create_agent_worker(note, prompt, content, revision, attachments)
 
-    def _create_agent_worker(self, note, prompt: str, content: str, revision: int) -> None:
+    def _create_agent_worker(
+        self, note, prompt: str, content: str, revision: int, attachments=None
+    ) -> None:
         from app.ui.note_agent_runtime import NoteAgentRuntime
 
         runtime = NoteAgentRuntime(
@@ -1621,15 +1694,30 @@ class NotesWorkspace(QWidget):
             "revision shown below. Preserve the user's intent and return concise Markdown."
         )
         api_messages = [{"role": "system", "content": system_prompt}]
-        api_messages.extend(self._conversation[:-1])
+        vision_enabled = app_config.current_vision_enabled()
+        for message in self._conversation[:-1]:
+            role = message.get("role")
+            if role not in {"user", "assistant"}:
+                continue
+            if role == "user" and message.get("attachments"):
+                api_messages.append({
+                    "role": role,
+                    "content": message_api_content(message, vision_enabled=vision_enabled),
+                })
+            else:
+                api_messages.append({"role": role, "content": message.get("content", "")})
+        request_content = build_attachment_content(
+            prompt, attachments or [], vision_enabled=vision_enabled
+        )
+        note_context = (
+            f"Active note ID: {note.id}\nTitle: {note.title}\n"
+            f"Current editor revision: {revision}\n\n"
+            f"Current Markdown note:\n```markdown\n{content}\n```\n\n"
+            f"Request:\n"
+        )
         api_messages.append({
             "role": "user",
-            "content": (
-                f"Active note ID: {note.id}\nTitle: {note.title}\n"
-                f"Current editor revision: {revision}\n\n"
-                f"Current Markdown note:\n```markdown\n{content}\n```\n\n"
-                f"Request:\n{prompt}"
-            ),
+            "content": prepend_text_to_content(note_context, request_content),
         })
         self._worker = AgentThread(
             context=AgentContext(llm_gateway=self._llm, registry=runtime, refresh_tool_definitions=True),
@@ -1728,13 +1816,32 @@ class NotesWorkspace(QWidget):
     def _collapse_agent(self) -> None:
         self._assistant_expanded = False
         self._compact_assistant_open = False
+        self._persist_assistant_visible(False)
         self._update_panes()
 
     def _focus_agent(self) -> None:
         self._assistant_expanded = True
         self._compact_assistant_open = True
+        self._persist_assistant_visible(True)
         self._update_panes()
         self._assistant.focus_input()
+
+    def toggle_assistant(self) -> None:
+        if self._assistant.isHidden():
+            self._focus_agent()
+        else:
+            self._collapse_agent()
+
+    def is_assistant_visible(self) -> bool:
+        return not self._assistant.isHidden()
+
+    @staticmethod
+    def _persist_assistant_visible(visible: bool) -> None:
+        try:
+            cfg.set(cfg.notesAssistantVisible, bool(visible))
+            cfg.save()
+        except OSError:
+            logger.exception("Could not persist note assistant visibility")
 
     def toggle_list(self) -> None:
         self._sidebar_expanded = self._sidebar.isHidden()
@@ -1752,6 +1859,9 @@ class NotesWorkspace(QWidget):
             left, center, right = self._saved_splitter_sizes
             self._splitter.setSizes([left if show_sidebar else 0, center, right if show_assistant else 0])
         self._reopen_agent_button.setVisible(not show_assistant)
+        if self._assistant_shown != show_assistant:
+            self._assistant_shown = show_assistant
+            self.assistantVisibilityChanged.emit(show_assistant)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

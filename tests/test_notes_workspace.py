@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QStackedWidget, QStyle, QStyleO
 
 from app.storage.db_manager import DatabaseManager
 from app.storage.note_manager import NoteManager
+from app.ui.note_ai_panel import NoteAIPanel
 from app.ui.notes_workspace import NotesWorkspace, _EditRequest
 from app.ui.style import THEMES, _build_custom_qss
 
@@ -35,6 +36,77 @@ def test_empty_vault_disables_note_input_until_creating_a_note(qtbot, notes):
     assert len(notes.get_notes()) == 1
 
 
+def test_note_chat_bubbles_stay_inside_the_panel_window(qtbot):
+    panel = NoteAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    panel.append_message("user", "Can you operate my desktop files?")
+    panel.append_message("assistant", "I can help you inspect a note.")
+    qtbot.wait(50)
+
+    assert panel._history.window() is panel.window()
+    assert all(child.window() is panel.window() for child in panel._history.findChildren(QWidget))
+
+
+def test_note_chat_stream_updates_only_the_last_bubble(qtbot):
+    panel = NoteAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    panel.append_message("user", "Summarize this note")
+    panel.append_delta("The note starts with")
+    qtbot.wait(60)
+    first_messages = list(panel._history._visual_messages)
+
+    panel.append_delta(" a short introduction")
+    qtbot.wait(60)
+
+    assert panel._history._visual_messages == first_messages
+    assert len(panel._history._visual_messages) == 2
+
+
+def test_note_conversation_list_stays_inside_assistant_and_closes_outside(qtbot, notes):
+    note = notes.create("Conversation note", "Body")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._note_summaries = {note.id: note}
+    workspace._conversation_store.save(note.id, [
+        {"role": "user", "content": "Summarize this note"},
+        {"role": "assistant", "content": "A summary"},
+    ])
+    workspace.resize(900, 600)
+    workspace.show()
+    assert not workspace._assistant._conversation_selector.text()
+    workspace._show_note_conversations()
+
+    assistant = workspace._assistant
+    panel = assistant._conversation_panel
+    qtbot.waitUntil(panel.isVisible)
+    assistant_rect = assistant.rect()
+    assert panel.window() is workspace.window()
+    assert not panel.isWindow()
+    assert assistant_rect.contains(panel.geometry())
+    assert panel.width() < assistant.width()
+    assert panel.width() >= 160
+    assert assistant._conversation_list.item(0).text() == "Summarize this note"
+    assert assistant._conversation_list.item(0).toolTip() == "Conversation note"
+
+    workspace.resize(760, 520)
+    qtbot.waitUntil(panel.isVisible)
+    assert assistant.rect().contains(panel.geometry())
+    assert panel.width() < assistant.width()
+
+    qtbot.mouseClick(assistant._history, Qt.MouseButton.LeftButton, pos=QPoint(20, 20))
+    qtbot.waitUntil(panel.isHidden)
+
+    qtbot.mouseClick(assistant._conversation_selector, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(panel.isVisible)
+    qtbot.mouseClick(assistant._conversation_selector, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(panel.isHidden)
+    workspace.close()
+
+
 def test_editor_preload_does_not_scan_vault_and_first_show_reads_note_once(qtbot, notes, monkeypatch):
     note = notes.create("Workspace", "Original text")
     note_path = notes.note_file_path(note.id)
@@ -49,10 +121,8 @@ def test_editor_preload_does_not_scan_vault_and_first_show_reads_note_once(qtbot
     with qtbot.waitSignal(workspace.editor_startup_finished, timeout=15_000) as startup:
         workspace.start_editor_loading()
         if QApplication.platformName() == "windows":
-            preview = workspace._editor._pre_render_window
-            assert preview is not None
-            assert preview.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
-            assert view.window() is preview
+            assert workspace._editor._pre_render_window is None
+            assert view.parentWidget() is workspace._editor
     assert startup.args == [True]
     assert not workspace.isVisible()
     assert workspace._editor._pre_render_window is None

@@ -15,6 +15,15 @@ def finish_qt_deferred_deletes():
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+@pytest.fixture(autouse=True)
+def isolate_assistant_panel_preferences(monkeypatch, tmp_path):
+    from app.config.config import cfg
+
+    monkeypatch.setattr(cfg, "file", tmp_path / "app_config.json")
+    monkeypatch.setattr(cfg.canvasAiVisible, "value", True)
+    monkeypatch.setattr(cfg.notesAssistantVisible, "value", True)
+
+
 @pytest.fixture
 def isolate_canvas_editor_geometry(monkeypatch, tmp_path):
     from app.config.config import cfg
