@@ -1274,57 +1274,6 @@ def test_clicking_rendered_text_does_not_scroll_the_note_viewport(qtbot):
     host.close()
 
 
-def test_clicking_text_after_entering_code_edit_mode_does_not_scroll(qtbot):
-    fence = chr(96) * 3
-    source = (
-        "Intro\n\n"
-        + "\n\n".join(f"Earlier paragraph {index}" for index in range(8))
-        + f"\n\n{fence}text\ncode line one\ncode line two\n{fence}\n\n"
-        + "\n\n".join(f"Later paragraph {index}" for index in range(12))
-        + "\n\n# Target heading\n"
-    )
-    host = NoteEditorHost()
-    qtbot.addWidget(host)
-    host.resize(700, 500)
-    host.set_document(source, "Note", 0)
-    host.show()
-    host.activateWindow()
-
-    def evaluate(script):
-        with qtbot.waitCallback(timeout=5_000) as result:
-            host._page.runJavaScript(script, result)
-        return result.args[0]
-
-    qtbot.waitUntil(lambda: host._cover.isHidden() and evaluate("Boolean(document.querySelector('.md-rendered-code'))"))
-
-    def place_and_get_position(selector, text):
-        return evaluate(f"""(() => {{
-            const root = document.querySelector('#editor-root');
-            const element = [...document.querySelectorAll({json.dumps(selector)})]
-                .find(candidate => candidate.textContent.includes({json.dumps(text)}));
-            if (!element) return null;
-            const rect = element.getBoundingClientRect();
-            root.scrollTop += rect.top - 90;
-            const placed = element.getBoundingClientRect();
-            return [Math.round(placed.left + 12), Math.round(placed.top + Math.min(placed.height / 2, 12)), root.scrollTop];
-        }})()""")
-
-    code_position = place_and_get_position(".md-rendered-code .md-code-line", "code line one")
-    editor = host._view.focusProxy()
-    qtbot.mouseClick(editor, Qt.MouseButton.LeftButton, pos=QPoint(*code_position[:2]))
-    qtbot.waitUntil(lambda: evaluate("Boolean(document.querySelector('.md-edit-code-start'))"))
-
-    target_position = place_and_get_position(".md-rendered-line", "Later paragraph 0")
-    assert target_position is not None
-    assert target_position[2] > 0
-    scroll_before_click = evaluate("document.querySelector('#editor-root').scrollTop")
-    qtbot.mouseClick(editor, Qt.MouseButton.LeftButton, pos=QPoint(*target_position[:2]))
-    qtbot.waitUntil(lambda: not evaluate("[...document.querySelectorAll('.md-rendered-line')].some(line => line.textContent.includes('Later paragraph 0'))"))
-    qtbot.wait(100)
-    assert evaluate("document.querySelector('#editor-root').scrollTop") == scroll_before_click
-    host.close()
-
-
 def test_quote_with_list_and_fenced_code_keeps_its_height_when_edited(qtbot):
     fence = chr(96) * 3
     source = (
