@@ -143,6 +143,7 @@ export function bindSourceEditor(view, surface, labels, getEdit, buttonOnly = fa
       event.stopPropagation();
       if (event.button === 0 && activeEditors.has(view)) {
         event.preventDefault();
+        open();
       }
     }
   });

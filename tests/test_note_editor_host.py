@@ -494,7 +494,7 @@ def test_live_preview_edits_structured_markdown_in_place(qtbot, tmp_path, zoom):
         pos=QPoint(*(round(value * zoom) for value in position)),
     )
     qtbot.waitUntil(lambda: evaluate("document.querySelector('.md-math-block .md-source-field')?.value") == "\\frac{b^2}{c}")
-    assert layout() == before
+    qtbot.waitUntil(lambda: layout() == before, timeout=5000)
     source = source.replace("$x^3$", "$x^{3}$", 1)
     assert evaluate("window.nemoNotes.requestSnapshot().content") == source
 

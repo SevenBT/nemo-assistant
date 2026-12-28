@@ -300,10 +300,11 @@ def test_live_preview_task_checkbox_toggles_and_saves_markdown(qtbot, notes):
             const rect = document.querySelector('input.md-task-checkbox').getBoundingClientRect();
             return [Math.round(rect.left + rect.width / 2), Math.round(rect.top + rect.height / 2)];
         })()""")
-        qtbot.mouseClick(target, Qt.MouseButton.LeftButton, pos=QPoint(*point))
-        decoration = "line-through" if checked else "none"
-        qtbot.waitUntil(lambda: task_state() == [checked, decoration])
-        qtbot.waitUntil(lambda: notes.vault.read(note_path).content == expected, timeout=5_000)
+        with qtbot.waitSignal(workspace._autosave_finished, timeout=5_000):
+            qtbot.mouseClick(target, Qt.MouseButton.LeftButton, pos=QPoint(*point))
+            decoration = "line-through" if checked else "none"
+            qtbot.waitUntil(lambda: task_state() == [checked, decoration])
+        assert notes.vault.read(note_path).content == expected
 
     workspace.close()
 
