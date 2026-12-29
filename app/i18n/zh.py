@@ -334,6 +334,8 @@ ZH: dict[str, str] = {
     "notes.workspace.reload": "重新载入",
     "notes.workspace.overwrite": "保留我的版本",
     "notes.workspace.saveFailed": "保存笔记失败。",
+    "notes.editor.renderFailed": "笔记编辑器渲染失败，请重新加载。",
+    "notes.editor.retry": "重新加载编辑器",
     "notes.workspace.linkNotFound": "未找到笔记: {target}",
     "notes.agent.reading": "正在读取笔记…",
     "notes.agent.searching": "正在搜索笔记…",

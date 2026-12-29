@@ -334,6 +334,8 @@ EN: dict[str, str] = {
     "notes.workspace.reload": "Reload",
     "notes.workspace.overwrite": "Keep my version",
     "notes.workspace.saveFailed": "Could not save this note.",
+    "notes.editor.renderFailed": "The note editor could not render. Try reloading it.",
+    "notes.editor.retry": "Reload editor",
     "notes.workspace.linkNotFound": "Note not found: {target}",
     "notes.agent.reading": "Reading the note…",
     "notes.agent.searching": "Searching notes…",
