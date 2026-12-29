@@ -1,47 +1,30 @@
-diff --git a/packages/drawnix/src/drawnix.tsx b/packages/drawnix/src/drawnix.tsx
---- a/packages/drawnix/src/drawnix.tsx
-+++ b/packages/drawnix/src/drawnix.tsx
-@@ -69,6 +69,9 @@
-   }) => void;
-   onLanguageChange?: (language: Language) => void;
-   afterInit?: (board: PlaitBoard) => void;
-+  onOpenFile?: () => void;
-+  extraPlugins?: PlaitPlugin[];
-+  creationToolbarContent?: React.ReactNode;
-   tutorial?: boolean;
- } & React.HTMLAttributes<HTMLDivElement>;
+diff --git a/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx b/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx
+--- a/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx
++++ b/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx
+@@ -67,7 +67,7 @@ export const SaveAsFile = () => {
+ };
+ SaveAsFile.displayName = 'SaveAsFile';
 
-@@ -100,6 +103,9 @@
-   onPreferenceChange,
-   onLanguageChange,
-   afterInit,
-+  onOpenFile,
-+  extraPlugins = [],
-+  creationToolbarContent,
-   tutorial = false,
- }) => {
-   const options: PlaitBoardOptions = {
-@@ -207,5 +213,6 @@
-     withFreehand,
-     buildPencilPlugin(updateAppState),
-     buildTextLinkPlugin(updateAppState),
-     buildToolStateSyncPlugin(syncBoardPointerToToolState),
-+    ...extraPlugins,
-   ];
-@@ -258,7 +265,8 @@
-             >
-               {tutorial && board && <Tutorial />}
-             </Board>
--            <AppToolbar></AppToolbar>
-+            <AppToolbar onOpenFile={onOpenFile}></AppToolbar>
-             <CreationToolbar></CreationToolbar>
-+            {creationToolbarContent}
-             <ZoomToolbar></ZoomToolbar>
-             <ThemeToolbar></ThemeToolbar>
+-export const OpenFile = () => {
++export const OpenFile = ({ onOpenFile }: { onOpenFile?: () => void }) => {
+   const board = useBoard();
+   const listRender = useListRender();
+   const { setAppState } = useDrawnix();
+@@ -89,6 +89,10 @@ export const OpenFile = () => {
+     <MenuItem
+       data-testid="open-button"
+       onSelect={() => {
++        if (onOpenFile) {
++          onOpenFile();
++          return;
++        }
+         loadFromJSON(board).then(({ data, fileHandle }) => {
+           clearAndLoad(data.elements, data.viewport, data.theme);
+           setAppState((currentAppState) => ({
 diff --git a/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx b/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
 --- a/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
 +++ b/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
-@@ -19,14 +19,11 @@
+@@ -19,14 +19,14 @@ import {
    SaveAsFile,
    SaveAsImage,
    SaveToFile,
@@ -53,46 +36,214 @@ diff --git a/packages/drawnix/src/components/toolbar/app-toolbar/app-toolbar.tsx
  import { useI18n } from '../../../i18n';
 
 -export const AppToolbar = () => {
-+export const AppToolbar = ({ onOpenFile }: { onOpenFile?: () => void }) => {
++export const AppToolbar = ({ onOpenFile, nativeToolbar = false }: {
++  onOpenFile?: () => void;
++  nativeToolbar?: boolean;
++}) => {
    const board = useBoard();
    const { t } = useI18n();
    const container = PlaitBoard.getBoardContainer(board);
-@@ -65,14 +62,11 @@
-                 setAppMenuOpen(false);
+@@ -35,71 +35,72 @@ export const AppToolbar = () => {
+   const isUndoDisabled = board.history.undos.length <= 0;
+   const isRedoDisabled = board.history.redos.length <= 0;
+   return (
+-    <Island padding={1} className={classNames('app-toolbar', ATTACHED_ELEMENT_CLASS_NAME)}>
++    <Island padding={1} className={classNames('app-toolbar', ATTACHED_ELEMENT_CLASS_NAME, { 'app-toolbar--native': nativeToolbar })}>
+       <Stack.Row gap={1}>
+-        <Popover
+-          key={0}
+-          sideOffset={12}
+-          open={appMenuOpen}
+-          onOpenChange={(open) => {
+-            setAppMenuOpen(open);
+-          }}
+-          placement="bottom-start"
+-        >
+-          <PopoverTrigger asChild>
++        {!nativeToolbar && (
++          <>
++            <Popover
++              key={0}
++              sideOffset={12}
++              open={appMenuOpen}
++              onOpenChange={(open) => {
++                setAppMenuOpen(open);
++              }}
++              placement="bottom-start"
++            >
++              <PopoverTrigger asChild>
++                <ToolButton
++                  type="icon"
++                  visible={true}
++                  selected={appMenuOpen}
++                  icon={MenuIcon}
++                  title={t('general.menu')}
++                  aria-label={t('general.menu')}
++                  onPointerDown={() => {
++                    setAppMenuOpen(!appMenuOpen);
++                  }}
++                />
++              </PopoverTrigger>
++              <PopoverContent container={container}>
++                <Menu
++                  onSelect={() => {
++                    setAppMenuOpen(false);
++                  }}
++                >
++                  <OpenFile onOpenFile={onOpenFile}></OpenFile>
++                  <SaveToFile></SaveToFile>
++                  <SaveAsFile></SaveAsFile>
++                  <SaveAsImage></SaveAsImage>
++                  <CleanBoard></CleanBoard>
++                </Menu>
++              </PopoverContent>
++            </Popover>
+             <ToolButton
++              key={1}
+               type="icon"
++              icon={UndoIcon}
+               visible={true}
+-              selected={appMenuOpen}
+-              icon={MenuIcon}
+-              title={t('general.menu')}
+-              aria-label={t('general.menu')}
+-              onPointerDown={() => {
+-                setAppMenuOpen(!appMenuOpen);
++              title={t('general.undo')}
++              aria-label={t('general.undo')}
++              onPointerUp={() => {
++                board.undo();
                }}
-             >
++              disabled={isUndoDisabled}
+             />
+-          </PopoverTrigger>
+-          <PopoverContent container={container}>
+-            <Menu
+-              onSelect={() => {
+-                setAppMenuOpen(false);
++            <ToolButton
++              key={2}
++              type="icon"
++              icon={RedoIcon}
++              visible={true}
++              title={t('general.redo')}
++              aria-label={t('general.redo')}
++              onPointerUp={() => {
++                board.redo();
+               }}
+-            >
 -              <OpenFile></OpenFile>
-+              <OpenFile onOpenFile={onOpenFile}></OpenFile>
-               <SaveToFile></SaveToFile>
-               <SaveAsFile></SaveAsFile>
-               <SaveAsImage></SaveAsImage>
-               <CleanBoard></CleanBoard>
+-              <SaveToFile></SaveToFile>
+-              <SaveAsFile></SaveAsFile>
+-              <SaveAsImage></SaveAsImage>
+-              <CleanBoard></CleanBoard>
 -              <MenuSeparator />
 -              <LanguageSwitcherMenu />
 -              <Socials />
-             </Menu>
-           </PopoverContent>
-         </Popover>
-diff --git a/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx b/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx
---- a/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx
-+++ b/packages/drawnix/src/components/toolbar/app-toolbar/app-menu-items.tsx
-@@ -67,7 +67,7 @@
- };
- SaveAsFile.displayName = 'SaveAsFile';
+-            </Menu>
+-          </PopoverContent>
+-        </Popover>
+-        <ToolButton
+-          key={1}
+-          type="icon"
+-          icon={UndoIcon}
+-          visible={true}
+-          title={t('general.undo')}
+-          aria-label={t('general.undo')}
+-          onPointerUp={() => {
+-            board.undo();
+-          }}
+-          disabled={isUndoDisabled}
+-        />
+-        <ToolButton
+-          key={2}
+-          type="icon"
+-          icon={RedoIcon}
+-          visible={true}
+-          title={t('general.redo')}
+-          aria-label={t('general.redo')}
+-          onPointerUp={() => {
+-            board.redo();
+-          }}
+-          disabled={isRedoDisabled}
+-        />
++              disabled={isRedoDisabled}
++            />
++          </>
++        )}
+         {selectedElements.length > 0 && (
+           <ToolButton
+             className="duplicate"
+diff --git a/packages/drawnix/src/drawnix.tsx b/packages/drawnix/src/drawnix.tsx
+--- a/packages/drawnix/src/drawnix.tsx
++++ b/packages/drawnix/src/drawnix.tsx
+@@ -69,6 +69,10 @@ export type DrawnixProps = {
+   }) => void;
+   onLanguageChange?: (language: Language) => void;
+   afterInit?: (board: PlaitBoard) => void;
++  onOpenFile?: () => void;
++  extraPlugins?: PlaitPlugin[];
++  creationToolbarContent?: React.ReactNode;
++  nativeToolbar?: boolean;
+   tutorial?: boolean;
+ } & React.HTMLAttributes<HTMLDivElement>;
 
--export const OpenFile = () => {
-+export const OpenFile = ({ onOpenFile }: { onOpenFile?: () => void }) => {
-   const board = useBoard();
-   const listRender = useListRender();
-   const { setAppState } = useDrawnix();
-@@ -89,6 +89,10 @@
-     <MenuItem
-       data-testid="open-button"
-       onSelect={() => {
-+        if (onOpenFile) {
-+          onOpenFile();
-+          return;
-+        }
-         loadFromJSON(board).then(({ data, fileHandle }) => {
-           clearAndLoad(data.elements, data.viewport, data.theme);
-           setAppState((currentAppState) => ({
+@@ -100,6 +104,10 @@ export const Drawnix: React.FC<DrawnixProps> = ({
+   onPreferenceChange,
+   onLanguageChange,
+   afterInit,
++  onOpenFile,
++  extraPlugins = [],
++  creationToolbarContent,
++  nativeToolbar,
+   tutorial = false,
+ }) => {
+   const options: PlaitBoardOptions = {
+@@ -208,6 +216,7 @@ export const Drawnix: React.FC<DrawnixProps> = ({
+     buildPencilPlugin(updateAppState),
+     buildTextLinkPlugin(updateAppState),
+     buildToolStateSyncPlugin(syncBoardPointerToToolState),
++    ...extraPlugins,
+   ];
+
+   const containerRef = useRef<HTMLDivElement>(null);
+@@ -258,8 +267,9 @@ export const Drawnix: React.FC<DrawnixProps> = ({
+             >
+               {tutorial && board && <Tutorial />}
+             </Board>
+-            <AppToolbar></AppToolbar>
++            <AppToolbar onOpenFile={onOpenFile} nativeToolbar={nativeToolbar} />
+             <CreationToolbar></CreationToolbar>
++            {creationToolbarContent}
+             <ZoomToolbar></ZoomToolbar>
+             <ThemeToolbar></ThemeToolbar>
+             <PopupToolbar></PopupToolbar>
+diff --git a/packages/drawnix/src/utils/image.ts b/packages/drawnix/src/utils/image.ts
+--- a/packages/drawnix/src/utils/image.ts
++++ b/packages/drawnix/src/utils/image.ts
+@@ -104,8 +104,10 @@ const getImageBlob = async (
+   return imageDataUrl ? base64ToBlob(imageDataUrl) : null;
+ };
+
+-export const saveAsSvg = (board: PlaitBoard) => {
+-  const exportTransparent = !!(board as DrawnixBoard).appState?.exportTransparent;
++export const saveAsSvg = (
++  board: PlaitBoard,
++  exportTransparent = !!(board as DrawnixBoard).appState?.exportTransparent
++) => {
+   const selectedElements = getSelectedElements(board);
+   return getSvgBlob(
+     board,
+@@ -117,8 +119,10 @@ export const saveAsSvg = (board: PlaitBoard) => {
+   });
+ };
+
+-export const saveAsPng = (board: PlaitBoard) => {
+-  const exportTransparent = !!(board as DrawnixBoard).appState?.exportTransparent;
++export const saveAsPng = (
++  board: PlaitBoard,
++  exportTransparent = !!(board as DrawnixBoard).appState?.exportTransparent
++) => {
+   const selectedElements = getSelectedElements(board);
+   getImageBlob(
+     board,

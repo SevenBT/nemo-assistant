@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QListWidgetItem,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -16,6 +17,7 @@ from qfluentwidgets import (
     LineEdit,
     ListWidget,
     PrimaryPushButton,
+    SearchLineEdit,
     SegmentedWidget,
     TransparentToolButton,
     ToolTipFilter,
@@ -23,6 +25,7 @@ from qfluentwidgets import (
     MessageBox,
 )
 from app.ui.components.context_menu import ContextMenu
+from app.ui.sidebar_metrics import LIST_SIDEBAR_MAX_WIDTH
 from app.i18n import t
 
 from app.models.session import (
@@ -47,7 +50,9 @@ class SessionPanel(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("sessionPanel")
-        self.setMinimumWidth(120)
+        self.setMinimumWidth(0)
+        self.setMaximumWidth(LIST_SIDEBAR_MAX_WIDTH)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self._sessions: list[Session] = []
         self._search_keyword = ""
         self._current_tab = SOURCE_MANUAL  # 当前 Tab 过滤的来源
@@ -69,7 +74,7 @@ class SessionPanel(QFrame):
 
     def _build(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 10, 8, 8)
+        layout.setContentsMargins(8, 0, 8, 8)
         layout.setSpacing(8)
 
         # header row
@@ -79,7 +84,21 @@ class SessionPanel(QFrame):
         title.setObjectName("panelTitle")
         title.setFont(QApplication.font())
         header.addWidget(title)
-        header.addStretch()
+
+        self._search = SearchLineEdit(self)
+        self._search.setObjectName("sessionPanelSearch")
+        self._search.setPlaceholderText(t("titlebar.searchSessions"))
+        self._search.setAccessibleName(t("titlebar.searchSessions"))
+        self._search.setFixedHeight(28)
+        self._search.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(250)
+        self._search_timer.timeout.connect(self._apply_search_from_field)
+        self._search.textChanged.connect(lambda _text: self._search_timer.start())
+        self._search.searchSignal.connect(lambda text: self._apply_search_now(text))
+        self._search.clearSignal.connect(lambda: self._apply_search_now(""))
+        header.addWidget(self._search, 1)
 
         new_btn = TransparentToolButton(FluentIcon.ADD)
         new_btn.setFixedSize(30, 30)
@@ -116,6 +135,13 @@ class SessionPanel(QFrame):
         layout.addWidget(self._list)
 
     # ------------------------------------------------------------------ search
+    def _apply_search_from_field(self) -> None:
+        self._apply_search_now(self._search.text())
+
+    def _apply_search_now(self, text: str) -> None:
+        self._search_timer.stop()
+        self.apply_search(text.strip())
+
     def apply_search(self, keyword: str):
         self._search_keyword = keyword
         self._reload_list()

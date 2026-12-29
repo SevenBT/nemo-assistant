@@ -1,10 +1,11 @@
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from app.storage.db_manager import DatabaseManager
-from app.storage.markdown_vault import MarkdownVault
+from app.storage.markdown_vault import MarkdownVault, VaultConflictError
 from app.storage.note_conversation_store import NoteConversationStore
 from app.storage.note_manager import NoteManager
 
@@ -25,6 +26,31 @@ def test_new_markdown_note_is_stored_in_a_file_not_the_notes_row(tmp_path):
         row = conn.execute("SELECT content,source_path FROM notes WHERE id=?", (note.id,)).fetchone()
     assert row["content"] == ""
     assert row["source_path"] == note.source_path
+
+
+def test_crud_search_and_todo_compatibility_apis_share_the_expected_storage(tmp_path):
+    db = DatabaseManager(tmp_path / "notes.db")
+    notes = NoteManager(db)
+
+    note = notes.create("Planning", "Initial body")
+    todo = notes.create("Ship feature", "Release body", note_type="todo")
+    updated = notes.update(note.id, "Planning", "Updated body", tags=["work"])
+
+    assert updated is not None
+    assert notes.get(note.id).content == "Updated body"
+    assert [item.id for item in notes.search_notes("updated", tags=["work"])] == [note.id]
+    assert [item.id for item in notes.get_notes_by_type("todo")] == [todo.id]
+
+    assert notes.toggle_todo_completed(todo.id) is True
+    assert notes.get(todo.id).is_completed is True
+    assert notes.vault.read(notes.note_file_path(todo.id)).is_completed is True
+
+    with db.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id,content FROM notes WHERE id IN (?,?) ORDER BY id",
+            (note.id, todo.id),
+        ).fetchall()
+    assert [row["content"] for row in rows] == ["", ""]
 
 
 def test_note_workspace_summaries_do_not_load_markdown_bodies(tmp_path, monkeypatch):
@@ -97,6 +123,31 @@ def test_external_markdown_files_are_indexed_and_moves_keep_ids(tmp_path):
     assert refreshed.content.replace("\r\n", "\n") == "# Imported\n\nFrom disk"
 
 
+def test_frontmatter_title_does_not_override_filename_in_index_or_reads(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    note = notes.create("Filename title", "Body")
+    path = notes.vault_dir / note.source_path
+    raw = path.read_text(encoding="utf-8")
+    path.write_text(
+        raw.replace("title: Filename title", "title: External title", 1),
+        encoding="utf-8",
+    )
+
+    notes.sync_vault()
+
+    summary = next(
+        item for item in notes.get_note_summaries(note_types=["note"])
+        if item.id == note.id
+    )
+    loaded = notes.get(note.id)
+    header = notes.vault.read_header(path, note_id=note.id)
+
+    assert notes.vault.read(path, note_id=note.id).title == "Filename title"
+    assert header.title == "Filename title"
+    assert summary.title == "Filename title"
+    assert loaded.title == "Filename title"
+
+
 def test_external_file_manager_move_rehomes_note_assets(tmp_path):
     notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
     note = notes.create("Move with image", "Body")
@@ -139,6 +190,93 @@ def test_file_updates_search_and_trash_do_not_copy_body_to_sqlite(tmp_path):
     notes.purge(note.id)
     assert notes.get(note.id) is None
     assert conversations.load(note.id) == []
+
+
+def test_trash_compatibility_api_counts_restores_and_purges_only_deleted_notes(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    active = notes.create("Keep", "Active content")
+    first = notes.create("First trash", "First body")
+    second = notes.create("Second trash", "Second body")
+    notes.delete(first.id)
+    notes.delete(second.id)
+
+    assert notes.trash_count() == 2
+    assert {note.id for note in notes.get_trash()} == {first.id, second.id}
+    assert notes.restore(first.id)
+    assert notes.trash_count() == 1
+
+    notes.purge_all()
+
+    assert notes.get(second.id) is None
+    assert notes.get(first.id).content == "First body"
+    assert notes.get(active.id).content == "Active content"
+    assert notes.trash_count() == 0
+
+
+def test_updating_markdown_note_preserves_embedded_html_and_newlines(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    note = notes.create("Markdown syntax test", "")
+    content = (
+        "---\n"
+        "title: Markdown syntax test\n"
+        "---\n\n"
+        "# Heading\n\n"
+        "- [ ] task item\n\n"
+        "<div align=\"center\">\n"
+        "  <strong>Centered</strong><br>\n"
+        "</div>\n\n"
+        "<details>\n"
+        "<summary>Expand</summary>\n\n"
+        "Body\n\n"
+        "</details>"
+    )
+
+    updated = notes.update(note.id, note.title, content)
+
+    assert updated is not None
+    assert updated.content == content
+    assert notes.vault.read(notes.note_file_path(note.id)).content == content
+
+
+def test_legacy_markdown_with_html_is_not_converted_during_migration(tmp_path):
+    db = DatabaseManager(tmp_path / "notes.db")
+    content = "# Heading\n\n<div>\n  Text<br>\n</div>\n\n- [ ] task"
+    with db.get_connection() as conn:
+        conn.execute(
+            """INSERT INTO notes(title,content,note_type,created_at,updated_at)
+               VALUES(?,?,?,?,?)""",
+            ("Markdown with HTML", content, "note", "2025-01-01", "2025-01-02"),
+        )
+        note_id = conn.execute("SELECT id FROM notes WHERE title='Markdown with HTML'").fetchone()[0]
+
+    notes = NoteManager(db)
+
+    migrated = notes.get(note_id)
+    assert migrated is not None
+    assert migrated.content == content
+
+
+def test_complete_legacy_html_note_still_migrates_to_markdown(tmp_path):
+    db = DatabaseManager(tmp_path / "notes.db")
+    content = (
+        '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0//EN" '
+        '"http://www.w3.org/TR/REC-html40/strict.dtd">\n'
+        '<html><head><meta name="qrichtext" content="1" /></head><body>\n'
+        "<h1>Legacy heading</h1><p>Legacy <strong>body</strong></p></body></html>"
+    )
+    with db.get_connection() as conn:
+        conn.execute(
+            """INSERT INTO notes(title,content,note_type,created_at,updated_at)
+               VALUES(?,?,?,?,?)""",
+            ("Legacy rich text", content, "note", "2025-01-01", "2025-01-02"),
+        )
+        note_id = conn.execute("SELECT id FROM notes WHERE title='Legacy rich text'").fetchone()[0]
+
+    notes = NoteManager(db)
+
+    migrated = notes.get(note_id)
+    assert migrated is not None
+    assert migrated.content == "# Legacy heading\n\nLegacy **body**"
 
 
 def test_regular_file_move_updates_folder_and_attachment_paths(tmp_path):
@@ -218,11 +356,37 @@ def test_folder_rename_and_delete_move_files_without_discarding_unmanaged_files(
     renamed = notes.get(note.id)
     assert renamed.source_path == "Renamed/Entry.md"
     assert (notes.vault_dir / "Renamed" / "keep.txt").read_text(encoding="utf-8") == "keep"
-
     notes.delete_folder(folder.id)
     moved = notes.get(note.id)
     assert moved.source_path == "Entry.md"
     assert (notes.vault_dir / "Renamed" / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_nested_folder_rename_updates_descendant_paths_and_note_sources(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    parent = notes.create_folder("Parent")
+    child = notes.create_folder("Child", parent.id)
+    note = notes.create("Entry", "Body", folder_id=child.id)
+
+    assert notes.rename_folder(parent.id, "Renamed")
+
+    folders = {folder.id: folder for folder in notes.get_folders()}
+    renamed_note = notes.get(note.id)
+    assert folders[parent.id].path == "Renamed"
+    assert folders[child.id].path == "Renamed/Child"
+    assert renamed_note.source_path == "Renamed/Child/Entry.md"
+    assert notes.note_file_path(note.id).is_file()
+
+
+def test_delete_folder_rejects_a_destination_inside_its_subtree(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    parent = notes.create_folder("Parent")
+    child = notes.create_folder("Child", parent.id)
+
+    with pytest.raises(ValueError, match="itself or one of its children"):
+        notes.delete_folder(parent.id, move_notes_to=child.id)
+
+    assert {folder.id for folder in notes.get_folders()} == {parent.id, child.id}
 
 
 def test_sync_recovers_note_files_left_in_vault_trash(tmp_path):
@@ -272,6 +436,9 @@ def test_note_move_and_rename_update_unique_wiki_and_relative_links(tmp_path):
 
     renamed = notes.update(moved.id, "New Idea", moved.content, tags=moved.tags)
     assert renamed.source_path == "Projects/New Idea.md"
+    renamed_file = notes.vault.read(notes.note_file_path(renamed.id))
+    assert renamed_file.title == "New Idea"
+    assert renamed_file.frontmatter["title"] == "New Idea"
     assert notes.get(reference.id).content == (
         "[[Projects/New Idea#Details|Open]] and [file](Projects/New%20Idea.md?mode=read#Details)"
     )
@@ -312,3 +479,55 @@ def test_note_move_reports_files_whose_links_could_not_be_updated(tmp_path, monk
     assert plan.failed_references == [reference_path]
     assert notes.get(source.id).source_path == "Projects/Idea.md"
     assert notes.get(reference.id).content == "[[Idea]]"
+
+
+def test_prepared_note_move_rejects_stale_link_plan_through_compatibility_api(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    source = notes.create("Idea", "# Idea")
+    reference = notes.create("Reference", "[[Idea]]")
+    folder = notes.create_folder("Projects")
+
+    link_plan = notes.preview_note_move(source.id, folder.id)
+    reference_path = notes.note_file_path(reference.id)
+    reference_file = notes.vault.read(reference_path)
+    notes.vault.write(replace(reference_file, content="Updated externally"))
+
+    with pytest.raises(VaultConflictError, match="changed while the move was being prepared"):
+        notes.move_note_to_folder(source.id, folder.id, link_plan=link_plan)
+
+    assert notes.get(source.id).source_path == "Idea.md"
+
+
+def test_folder_and_note_path_compatibility_apis_keep_vault_paths_consistent(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
+    note = notes.create("Entry", "Body")
+    folder = notes.create_folder("Projects")
+
+    source, destination = notes.note_move_paths(note.id, folder.id)
+    assert source == notes.note_file_path(note.id)
+    assert destination == notes.vault_dir / "Projects" / "Entry.md"
+    assert notes.preview_note_move(note.id, folder.id).source_path == source
+
+    notes.move_note_to_folder(note.id, folder.id)
+
+    moved = notes.get(note.id)
+    assert moved.folder_id == folder.id
+    assert moved.source_path == "Projects/Entry.md"
+    assert notes.note_file_path(note.id) == destination
+
+
+def test_switching_vault_rebuilds_the_markdown_index_from_the_target(tmp_path):
+    database = DatabaseManager(tmp_path / "notes.db")
+    notes = NoteManager(database, vault_dir=tmp_path / "original-vault")
+    notes.create("Original", "Only in the original vault")
+
+    target = tmp_path / "target-vault"
+    target_note = MarkdownVault(target).create(42, "Imported", "Loaded from the target vault")
+
+    notes.set_vault_dir(target)
+
+    imported = notes.get(target_note.id)
+    assert imported is not None
+    assert imported.title == "Imported"
+    assert imported.content == "Loaded from the target vault"
+    assert notes.get_notes() == [imported]

@@ -15,7 +15,10 @@
     "@lezer/highlight": "1.2.5",
     "codemirror": "6.0.2",
     "dompurify": "3.5.1",
-    "marked": "18.4.2"
+    "katex": "0.19.1",
+    "marked": "18.4.2",
+    "mermaid": "13.0.0",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "vite": "8.4.4"

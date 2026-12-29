@@ -1,3 +1,11 @@
+import os
+
+if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+    os.environ.setdefault(
+        "QTWEBENGINE_CHROMIUM_FLAGS",
+        "--disable-gpu --disable-gpu-compositing",
+    )
+
 import pytest
 from PyQt6.QtCore import QCoreApplication, QEvent, Qt
 from PyQt6.QtWidgets import QApplication
@@ -13,6 +21,15 @@ def finish_qt_deferred_deletes():
     yield
     if QCoreApplication.instance() is not None:
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture(autouse=True)
+def isolate_assistant_panel_preferences(monkeypatch, tmp_path):
+    from app.config.config import cfg
+
+    monkeypatch.setattr(cfg, "file", tmp_path / "app_config.json")
+    monkeypatch.setattr(cfg.canvasAiVisible, "value", True)
+    monkeypatch.setattr(cfg.notesAssistantVisible, "value", True)
 
 
 @pytest.fixture

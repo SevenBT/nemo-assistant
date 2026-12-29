@@ -106,7 +106,7 @@ def test_canvas_controls_follow_app_theme_with_dark_system_scheme(
             for widget in (main, library, editor, panel):
                 widget.layout().activate()
                 for button in buttons:
-                    if button.property("canvasFileAction"):
+                    if button.property("canvasFileAction") or button is library._new_button:
                         _assert_rendered_icon(button, style.get_theme(name), dark=dark)
                     else:
                         _assert_rendered_text(button, style.get_theme(name), dark=dark)

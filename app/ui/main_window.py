@@ -18,6 +18,7 @@ import threading
 from pathlib import Path
 
 from PyQt6.QtCore import QDeadlineTimer, QEvent, QRect, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -53,12 +54,20 @@ from app.ui.selection_controller import SelectionController
 from app.desktop.selection_monitor import SelectionMonitor
 from app.desktop.selection_scope import SelectionScope
 from app.ui.session_panel import SessionPanel
+from app.ui.sidebar_metrics import (
+    LIST_SIDEBAR_COLLAPSE_WIDTH,
+    LIST_SIDEBAR_DEFAULT_WIDTH,
+    LIST_SIDEBAR_MAX_WIDTH,
+    LIST_SIDEBAR_MIN_WIDTH,
+    normalize_sidebar_width,
+)
 from app.ui.settings_window import SettingsWindow
 from app.ui.sticky_note_controller import StickyNoteController
 from app.ui.style import (
     DEFAULT_THEME,
     THEMES,
     apply_theme,
+    get_current_theme,
     set_window_corner_preference,
 )
 from app.ui.message_boxes import ask_confirmation
@@ -122,6 +131,8 @@ class MainWindow(FluentWindow):
 
         self._build_window()
         self._canvas_library = None
+        self._active_canvas_editor = None
+        self._canvas_editor_listeners: set[int] = set()
         self._build_ui()
         self._screenshot_controller = ScreenshotController(
             self,
@@ -449,8 +460,6 @@ class MainWindow(FluentWindow):
         self.navigationInterface.displayModeChanged.connect(self._title_bar.raise_)
         # 调整内容区顶部边距以匹配自定义标题栏高度（默认为 48）
         self.widgetLayout.setContentsMargins(0, self._title_bar.height(), 0, 0)
-        # 移除 FluentStyleSheet 添加的 stackedWidget 边框/背景
-        self.stackedWidget.setStyleSheet("border: none; background: transparent;")
         self.stackedWidget.setAnimationEnabled(False)
 
         # ── page 0: chat view ─────────────────────────────────────────
@@ -462,9 +471,12 @@ class MainWindow(FluentWindow):
 
         self._chat_splitter = QSplitter(Qt.Orientation.Horizontal)
         self._chat_splitter.setHandleWidth(6)
-        # setChildrenCollapsible(False) + session_panel 的 minimumWidth 防止用户拖动
-        # 分割条把会话面板误折叠到 0 宽；程序化折叠在 _toggle_session_panel 内临时放开。
+        # The session panel keeps an explicit minimum width of 0 so dragging
+        # through the shared collapse threshold can hide it reliably.
         self._chat_splitter.setChildrenCollapsible(False)
+        self._saved_session_width = normalize_sidebar_width(
+            cfg.get(cfg.sessionPanelWidth), default=LIST_SIDEBAR_DEFAULT_WIDTH,
+        )
 
         self._session_panel = SessionPanel()
         self._session_panel.session_selected.connect(self._on_session_select)
@@ -505,6 +517,19 @@ class MainWindow(FluentWindow):
         self._chat_splitter.setStretchFactor(1, 1)  # 聊天区域：占据剩余空间
 
         self._chat_splitter.splitterMoved.connect(self._on_splitter_moved)
+        self._sidebar_dragging = False
+        self._sidebar_drag_collapsed = False
+        self._sidebar_drag_applying = False
+        self._sidebar_drag_start_x = 0.0
+        self._sidebar_drag_start_width = 0.0
+        self._sidebar_drag_timer = QTimer(self)
+        self._sidebar_drag_timer.setInterval(16)
+        self._sidebar_drag_timer.timeout.connect(self._poll_sidebar_drag)
+        self._chat_sidebar_handle = self._chat_splitter.handle(1)
+        self._chat_sidebar_handle.installEventFilter(self)
+        if QApplication.instance() is not None:
+            QApplication.instance().installEventFilter(self)
+        self._title_bar.set_chat_list_visible(True)
 
         page_layout.addWidget(self._chat_splitter)
 
@@ -530,10 +555,6 @@ class MainWindow(FluentWindow):
         # 保存页面引用供 _switch_view 使用
         self._pages = [chat_page, self._notes_page, self._canvas_page]
 
-        # 连接标题栏搜索框到各面板的过滤器
-        self._title_bar.session_search_changed.connect(self._session_panel.apply_search)
-        self._title_bar.notes_search_changed.connect(self._on_notes_search)
-        self._title_bar.canvas_search_changed.connect(self._on_canvas_search)
         self.setMinimumSize(320, 420)
         self.setMouseTracking(True)
 
@@ -637,8 +658,65 @@ class MainWindow(FluentWindow):
                 self._llm_gateway,
             )
             self._notes_workspace.note_updated.connect(self._on_note_updated)
+            self._notes_workspace.assistantVisibilityChanged.connect(
+                self._title_bar.set_notes_assistant_visible
+            )
+            self._notes_workspace.sidebarVisibilityChanged.connect(
+                self._title_bar.set_notes_list_visible
+            )
             self._notes_page.layout().addWidget(self._notes_workspace)
+        self._title_bar.set_notes_assistant_visible(
+            self._notes_workspace.is_assistant_visible()
+        )
+        self._title_bar.set_notes_list_visible(
+            self._notes_workspace.is_list_visible()
+        )
         return self._notes_workspace
+
+    def _toggle_notes_assistant(self) -> None:
+        workspace = getattr(self, "_notes_workspace", None)
+        if workspace is None:
+            return
+        workspace.toggle_assistant()
+        self._title_bar.set_notes_assistant_visible(workspace.is_assistant_visible())
+
+    def _toggle_canvas_ai(self) -> None:
+        editor = getattr(self, "_active_canvas_editor", None)
+        if editor is None:
+            library = getattr(self, "_canvas_library", None)
+            editor = library.current_editor() if library is not None else None
+        if editor is None:
+            return
+        toggle = getattr(editor, "toggle_ai_panel", None)
+        if callable(toggle):
+            toggle()
+        is_visible = getattr(editor, "is_ai_visible", None)
+        if callable(is_visible):
+            self._title_bar.set_canvas_ai_visible(bool(is_visible()))
+
+    def _on_canvas_editor_changed(self, editor) -> None:
+        self._active_canvas_editor = editor
+        if editor is None:
+            self._title_bar.set_canvas_ai_available(False)
+            return
+        marker = id(editor)
+        signal = getattr(editor, "aiVisibilityChanged", None)
+        listeners = getattr(self, "_canvas_editor_listeners", None)
+        if listeners is None:
+            listeners = self._canvas_editor_listeners = set()
+        if signal is not None and marker not in listeners:
+            listeners.add(marker)
+            signal.connect(
+                lambda visible, current=editor: self._on_canvas_ai_visibility(current, visible)
+            )
+        is_visible = getattr(editor, "is_ai_visible", None)
+        visible = bool(is_visible()) if callable(is_visible) else True
+        self._title_bar.set_canvas_ai_available(True)
+        self._title_bar.set_canvas_ai_visible(visible)
+
+    def _on_canvas_ai_visibility(self, editor, visible: bool) -> None:
+        if editor is self._active_canvas_editor:
+            self._title_bar.set_canvas_ai_visible(bool(visible))
 
     def _open_sticky_manager(self):
         if not self.isActiveWindow():
@@ -676,22 +754,52 @@ class MainWindow(FluentWindow):
         )
 
     def eventFilter(self, watched, event):
+        if getattr(self, "_sidebar_dragging", False):
+            if event.type() == QEvent.Type.MouseMove:
+                buttons = event.buttons() if hasattr(event, "buttons") else Qt.MouseButton.NoButton
+                if buttons & Qt.MouseButton.LeftButton:
+                    global_position = event.globalPosition()
+                    pointer_width = self._sidebar_drag_start_width + (
+                        global_position.x() - self._sidebar_drag_start_x
+                    )
+                    self._apply_session_sidebar_drag_width(pointer_width)
+                    # Keep QSplitter from applying its own clamped position
+                    # after the custom drag update above.
+                    return True
+            elif (
+                event.type() == QEvent.Type.MouseButtonRelease
+                and hasattr(event, "button")
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                self._sidebar_drag_timer.stop()
+                QTimer.singleShot(0, self._finish_session_sidebar_drag)
+                # Let QSplitterHandle receive release so it releases mouse capture.
+                return False
         if event.type() == QEvent.Type.Resize and watched is getattr(self, "stackedWidget", None):
             if self._sticky_drawer is not None:
                 self._position_sticky_drawer()
+        elif watched is getattr(self, "_chat_sidebar_handle", None):
+            if event.type() in (QEvent.Type.Enter, QEvent.Type.HoverEnter):
+                if not self._sidebar_dragging:
+                    self._chat_sidebar_handle.setCursor(Qt.CursorShape.SplitHCursor)
+            elif event.type() == QEvent.Type.MouseButtonPress:
+                self._sidebar_dragging = True
+                self._chat_sidebar_handle.setCursor(Qt.CursorShape.SplitHCursor)
+                sizes = self._chat_splitter.sizes()
+                self._sidebar_drag_start_width = float(sizes[0]) if sizes else 0.0
+                self._sidebar_drag_start_x = (
+                    event.globalPosition().x()
+                    if hasattr(event, "globalPosition")
+                    else QCursor.pos().x()
+                )
+            elif event.type() == QEvent.Type.MouseButtonRelease:
+                self._sidebar_drag_timer.stop()
+                QTimer.singleShot(0, self._finish_session_sidebar_drag)
         return super().eventFilter(watched, event)
-
-    def _on_notes_search(self, keyword: str):
-        if self._notes_workspace is not None:
-            self._notes_workspace.apply_search(keyword)
 
     def _toggle_notes_list(self):
         if self._notes_workspace is not None:
             self._notes_workspace.toggle_list()
-
-    def _on_canvas_search(self, keyword: str) -> None:
-        if self._canvas_library is not None:
-            self._canvas_library.set_search_text(keyword)
 
     def _toggle_canvas_list(self) -> None:
         if self._canvas_library is not None:
@@ -888,6 +996,19 @@ class MainWindow(FluentWindow):
         custom_qss = apply_theme(theme_name)
         self._applied_theme = theme_name
         self.setStyleSheet(custom_qss)
+        # FluentWindow restores its own StackedWidget border during theme
+        # updates; clear it after the window stylesheet is applied.
+        self.stackedWidget.setStyleSheet(
+            "StackedWidget { border: none; background: transparent; }"
+        )
+        theme = get_current_theme()
+        for page, name in zip(
+            getattr(self, "_pages", ()),
+            ("chatInterface", "notesInterface", "canvasInterface"),
+        ):
+            page.setStyleSheet(
+                f"#{name} {{ background: {theme['surface_raised']}; }}"
+            )
         for window in self._sticky_note_controller._windows:
             window._save_position()
             window._apply_settings()
@@ -898,24 +1019,31 @@ class MainWindow(FluentWindow):
     def _switch_view(self, index: int):
         if not 0 <= index < len(self._pages):
             return
-        canvas_library = getattr(self, "_canvas_library", None)
-        if index != _CANVAS_VIEW_INDEX and canvas_library is not None:
-            canvas_library.show_library()
         page = self._pages[index]
         if index == _NOTES_VIEW_INDEX:
             self._ensure_notes_workspace()
-            self._on_notes_search(self._title_bar.notes_search_text())
+            self._title_bar.set_notes_assistant_visible(
+                self._notes_workspace.is_assistant_visible()
+            )
         if index == _CANVAS_VIEW_INDEX and self._canvas_library is None:
             from app.ui.canvas_library import CanvasLibrary
 
             self._canvas_library = CanvasLibrary(
                 store=getattr(self, "_canvas_store", None), llm_gateway=self._llm_gateway, parent=page,
             )
-            self._canvas_library.search_changed.connect(self._title_bar.set_canvas_search_text)
-            self._canvas_library.set_search_text(self._title_bar.canvas_search_text())
+            self._canvas_library.currentEditorChanged.connect(self._on_canvas_editor_changed)
+            self._canvas_library.sidebarVisibilityChanged.connect(
+                self._title_bar.set_canvas_list_visible
+            )
+            self._title_bar.set_canvas_list_visible(
+                self._canvas_library.is_sidebar_visible()
+            )
             page.layout().addWidget(self._canvas_library)
         self.switchTo(page)
         self._title_bar.set_active_view(index)
+        if index == _CANVAS_VIEW_INDEX:
+            editor = self._canvas_library.current_editor() if self._canvas_library is not None else None
+            self._on_canvas_editor_changed(editor)
 
     def _open_chat_canvas(self, document_id: str):
         self._switch_view(_CANVAS_VIEW_INDEX)
@@ -931,10 +1059,14 @@ class MainWindow(FluentWindow):
         self._sync_window_corner_preference()
         if not getattr(self, '_splitter_restored', False):
             self._splitter_restored = True
-            session_width = cfg.get(cfg.sessionPanelWidth)
+            session_width = normalize_sidebar_width(
+                cfg.get(cfg.sessionPanelWidth), default=LIST_SIDEBAR_DEFAULT_WIDTH,
+            )
+            self._saved_session_width = session_width
             total = self._chat_splitter.width()
             if total > session_width:
                 self._chat_splitter.setSizes([session_width, total - session_width])
+            self._sync_session_panel_state()
             # Register desktop entry points when the main window becomes usable.
             self._setup_tray()
             self._setup_hotkeys()
@@ -1040,29 +1172,173 @@ class MainWindow(FluentWindow):
         if getattr(self, '_snap_mgr', None) is not None:
             self._snap_mgr.on_leave()
 
+    def _is_session_panel_visible(self) -> bool:
+        sizes = self._chat_splitter.sizes()
+        return bool(
+            sizes and sizes[0] > 0 and not self._session_panel.isHidden()
+        )
+
+    def _sync_session_panel_state(self) -> None:
+        self._title_bar.set_chat_list_visible(self._is_session_panel_visible())
+
     def _on_splitter_moved(self, pos, index):
         sizes = self._chat_splitter.sizes()
-        if sizes[0] > 0:
-            cfg.set(cfg.sessionPanelWidth, max(sizes[0], 120))
+        if not sizes:
+            return
+        if sizes[0] > LIST_SIDEBAR_MAX_WIDTH:
+            total = sum(sizes)
+            self._set_sidebar_drag_sizes([
+                LIST_SIDEBAR_MAX_WIDTH, max(0, total - LIST_SIDEBAR_MAX_WIDTH),
+            ])
+            sizes = self._chat_splitter.sizes()
+        session_width = sizes[0]
+        if self._sidebar_dragging:
+            if self._sidebar_drag_applying:
+                return
+            self._apply_session_sidebar_drag_width(float(pos))
+            return
+        if session_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            self._collapse_session_panel(remember=False)
+            return
+        if session_width > 0:
+            self._saved_session_width = normalize_sidebar_width(
+                session_width, default=self._saved_session_width,
+            )
+            cfg.set(cfg.sessionPanelWidth, self._saved_session_width)
             cfg.save()
+        self._sync_session_panel_state()
+
+    def _apply_session_sidebar_drag_width(self, pointer_width: float) -> None:
+        sizes = self._chat_splitter.sizes()
+        if not sizes:
+            return
+        if pointer_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            if not self._sidebar_drag_collapsed:
+                self._sidebar_drag_collapsed = True
+                total = sum(sizes)
+                self._chat_splitter.setChildrenCollapsible(True)
+                self._set_sidebar_drag_sizes([0, total])
+                self._sync_session_panel_state()
+            return
+        target = int(round(min(
+            LIST_SIDEBAR_MAX_WIDTH,
+            max(LIST_SIDEBAR_MIN_WIDTH, pointer_width),
+        )))
+        session_width = sizes[0]
+        was_collapsed = self._sidebar_drag_collapsed
+        if was_collapsed:
+            self._sidebar_drag_collapsed = False
+        if pointer_width <= LIST_SIDEBAR_MIN_WIDTH:
+            if was_collapsed or abs(session_width - target) > 2:
+                adjusted = list(sizes)
+                delta = target - adjusted[0]
+                adjusted[0] = target
+                adjusted[1] = max(0, adjusted[1] - delta)
+                self._set_sidebar_drag_sizes(adjusted)
+            self._saved_session_width = LIST_SIDEBAR_MIN_WIDTH
+            cfg.set(cfg.sessionPanelWidth, LIST_SIDEBAR_MIN_WIDTH)
+            cfg.save()
+            self._sync_session_panel_state()
+            return
+        if was_collapsed or abs(session_width - target) > 2:
+            adjusted = list(sizes)
+            delta = target - adjusted[0]
+            adjusted[0] = target
+            adjusted[1] = max(0, adjusted[1] - delta)
+            self._set_sidebar_drag_sizes(adjusted)
+            sizes = self._chat_splitter.sizes()
+            session_width = sizes[0]
+        if session_width > 0:
+            self._saved_session_width = normalize_sidebar_width(
+                session_width, default=self._saved_session_width,
+            )
+            cfg.set(cfg.sessionPanelWidth, self._saved_session_width)
+            cfg.save()
+        self._sync_session_panel_state()
+
+    def _set_sidebar_drag_sizes(self, sizes: list[int]) -> None:
+        self._sidebar_drag_applying = True
+        try:
+            self._chat_splitter.setSizes(sizes)
+        finally:
+            self._sidebar_drag_applying = False
+
+    def _poll_sidebar_drag(self) -> None:
+        if not self._sidebar_dragging:
+            self._sidebar_drag_timer.stop()
+            return
+        pointer_width = self._sidebar_drag_start_width + (
+            QCursor.pos().x() - self._sidebar_drag_start_x
+        )
+        sizes = self._chat_splitter.sizes()
+        current_width = sizes[0] if sizes else 0
+        collapsed_target = pointer_width <= LIST_SIDEBAR_COLLAPSE_WIDTH
+        target = 0 if collapsed_target else int(round(min(
+            LIST_SIDEBAR_MAX_WIDTH,
+            max(LIST_SIDEBAR_MIN_WIDTH, pointer_width),
+        )))
+        if (
+            self._sidebar_drag_collapsed != collapsed_target
+            or abs(current_width - target) > 2
+        ):
+            self._apply_session_sidebar_drag_width(pointer_width)
+
+    def _finish_session_sidebar_drag(self) -> None:
+        self._sidebar_dragging = False
+        self._sidebar_drag_timer.stop()
+        self._chat_sidebar_handle.setCursor(Qt.CursorShape.ArrowCursor)
+        if self._session_panel.isHidden():
+            self._sidebar_drag_collapsed = False
+            return
+        sizes = self._chat_splitter.sizes()
+        if not sizes:
+            return
+        session_width = sizes[0]
+        if self._sidebar_drag_collapsed or session_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            self._sidebar_drag_collapsed = False
+            self._collapse_session_panel(remember=False)
+            return
+        self._chat_splitter.setChildrenCollapsible(False)
+        if session_width < LIST_SIDEBAR_MIN_WIDTH:
+            total = sum(sizes)
+            self._chat_splitter.setSizes([
+                LIST_SIDEBAR_MIN_WIDTH,
+                max(0, total - LIST_SIDEBAR_MIN_WIDTH),
+            ])
+            self._saved_session_width = LIST_SIDEBAR_MIN_WIDTH
+            cfg.set(cfg.sessionPanelWidth, LIST_SIDEBAR_MIN_WIDTH)
+            cfg.save()
+            self._sync_session_panel_state()
+
+    def _collapse_session_panel(self, *, remember: bool = True) -> None:
+        sizes = self._chat_splitter.sizes()
+        total = max(sum(sizes), self._chat_splitter.width())
+        session_width = sizes[0] if sizes else 0
+        if remember and session_width > 0:
+            self._saved_session_width = normalize_sidebar_width(
+                session_width, default=self._saved_session_width,
+            )
+        self._chat_splitter.setChildrenCollapsible(True)
+        self._chat_splitter.setSizes([0, total])
+        self._session_panel.setVisible(False)
+        self._sync_session_panel_state()
+
+    def _expand_session_panel(self) -> None:
+        sizes = self._chat_splitter.sizes()
+        total = max(sum(sizes), self._chat_splitter.width())
+        session_width = normalize_sidebar_width(
+            self._saved_session_width, default=cfg.get(cfg.sessionPanelWidth),
+        )
+        self._chat_splitter.setChildrenCollapsible(False)
+        self._session_panel.setVisible(True)
+        self._chat_splitter.setSizes([session_width, max(0, total - session_width)])
+        self._sync_session_panel_state()
 
     def _toggle_session_panel(self):
-        sizes = self._chat_splitter.sizes()
-        total = sum(sizes)
-        session_width = sizes[0]
-
-        if session_width > 0:
-            self._saved_session_width = session_width
-            # setChildrenCollapsible(False) + minimumWidth 会把 setSizes([0,…]) 夹回
-            # 最小宽，程序化折叠时临时放开约束，展开后恢复。
-            self._session_panel.setMinimumWidth(0)
-            self._chat_splitter.setChildrenCollapsible(True)
-            self._chat_splitter.setSizes([0, total])
+        if self._is_session_panel_visible():
+            self._collapse_session_panel()
         else:
-            self._session_panel.setMinimumWidth(120)
-            self._chat_splitter.setChildrenCollapsible(False)
-            width = getattr(self, '_saved_session_width', None) or cfg.get(cfg.sessionPanelWidth)
-            self._chat_splitter.setSizes([width, total - width])
+            self._expand_session_panel()
 
     def _persist_layout(self):
         """保存窗口尺寸与分栏宽度。
@@ -1071,13 +1347,16 @@ class MainWindow(FluentWindow):
         否则下次启动会以全屏高度还原。这两种状态下保存还原后的"正常"尺寸。
         """
         sizes = self._chat_splitter.sizes()
-        session_width = sizes[0] if sizes[0] > 0 else getattr(self, '_saved_session_width', 180)
+        session_width = (
+            sizes[0] if sizes[0] > 0
+            else getattr(self, '_saved_session_width', LIST_SIDEBAR_DEFAULT_WIDTH)
+        )
 
         normal_geo = self._normal_geometry()
         cfg.set(cfg.windowWidth, normal_geo.width())
         cfg.set(cfg.windowHeight, normal_geo.height())
         cfg.set(cfg.windowMaximized, self.is_maximized)
-        cfg.set(cfg.sessionPanelWidth, max(session_width, 120))
+        cfg.set(cfg.sessionPanelWidth, normalize_sidebar_width(session_width))
 
     def _normal_geometry(self):
         """当前的"正常"几何：剔除最大化 / 边缘吸附带来的非常规尺寸。"""

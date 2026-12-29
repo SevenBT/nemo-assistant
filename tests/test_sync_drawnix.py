@@ -35,6 +35,20 @@ def test_sanitize_index_requires_the_expected_upstream_script():
         sanitize_index_html("<html><head></head></html>")
 
 
+def test_canvas_library_toolbar_styles_are_bundled():
+    root = SCRIPT_PATH.parents[1]
+    stylesheet = (root / "resources" / "drawnix-adapter" / "nemo-library.css").read_text(
+        encoding="utf-8"
+    )
+    bundled_styles = "".join(
+        path.read_text(encoding="utf-8") for path in (root / "drawnix" / "assets").glob("*.css")
+    )
+
+    embedded_position = ".nemo-embedded-canvas .nemo-library {\n  top: 36px;\n  left: 36px;\n}"
+    assert embedded_position in stylesheet
+    assert ".nemo-embedded-canvas .nemo-library{top:36px;left:36px}" in bundled_styles
+
+
 def test_sync_copies_runtime_resources_and_writes_pinned_metadata(tmp_path):
     source = tmp_path / "build"
     destination = tmp_path / "bundle" / "drawnix"

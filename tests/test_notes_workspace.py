@@ -1,15 +1,20 @@
 import base64
+import math
 import threading
 from unittest.mock import Mock
 
 from PyQt6.QtCore import QPoint, Qt, QTimer
 from PyQt6.QtGui import QContextMenuEvent
 from PyQt6.QtQuickWidgets import QQuickWidget
-from PyQt6.QtWidgets import QApplication, QMenu, QStackedWidget, QStyle, QWidget
+from PyQt6.QtWidgets import (
+    QApplication, QMenu, QPushButton, QStackedWidget, QStyle, QStyleOptionTab, QWidget,
+)
 
 from app.storage.db_manager import DatabaseManager
 from app.storage.note_manager import NoteManager
+from app.ui.note_ai_panel import NoteAIPanel
 from app.ui.notes_workspace import NotesWorkspace, _EditRequest
+from app.ui.style import THEMES, _build_custom_qss
 
 
 def test_empty_vault_disables_note_input_until_creating_a_note(qtbot, notes):
@@ -17,6 +22,9 @@ def test_empty_vault_disables_note_input_until_creating_a_note(qtbot, notes):
     qtbot.addWidget(workspace)
     workspace.resize(950, 550)
     workspace.show()
+
+    assert workspace._navigation.tabBar().isHidden()
+    assert workspace._navigation.currentWidget() is workspace._note_list
 
     assert workspace._placeholder.isVisible()
     assert not hasattr(workspace, "_title")
@@ -34,6 +42,122 @@ def test_empty_vault_disables_note_input_until_creating_a_note(qtbot, notes):
     assert len(notes.get_notes()) == 1
 
 
+def test_note_chat_bubbles_stay_inside_the_panel_window(qtbot):
+    panel = NoteAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    panel.append_message("user", "Can you operate my desktop files?")
+    panel.append_message("assistant", "I can help you inspect a note.")
+    qtbot.wait(50)
+
+    assert panel._history.window() is panel.window()
+    assert all(child.window() is panel.window() for child in panel._history.findChildren(QWidget))
+
+
+def test_note_panel_header_has_only_the_conversation_button(qtbot):
+    panel = NoteAIPanel()
+    qtbot.addWidget(panel)
+
+    assert panel.findChild(QPushButton, "noteAICollapse") is None
+    assert not hasattr(panel, "_collapse")
+    assert [
+        button.objectName()
+        for button in panel._header.findChildren(QPushButton)
+    ] == ["noteAIConversationListButton"]
+
+
+def test_note_chat_bubbles_use_tight_text_height_with_symmetric_padding(qtbot):
+    panel = NoteAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    panel.append_message("user", "你是谁")
+    panel.append_message("assistant", "第一段\n\n- 第一项\n- 第二项")
+    qtbot.wait(60)
+
+    user, assistant = panel._history._visual_messages
+    margins = user._bubble.layout().contentsMargins()
+    document = user._content.document()
+    bottom = 0.0
+    block = document.begin()
+    while block.isValid():
+        bottom = max(
+            bottom,
+            document.documentLayout().blockBoundingRect(block).bottom(),
+        )
+        block = block.next()
+    expected_height = math.ceil(bottom + document.documentMargin())
+    assert user._content.height() == expected_height
+    assert user._content.height() < int(document.size().height())
+    assert margins.top() == margins.bottom() == 10
+    assert user._bubble.height() == expected_height + margins.top() + margins.bottom()
+
+    # Multi-block assistant replies must keep their full height and stay visible
+    # after the tight content measurement is applied.
+    assert assistant.height() >= assistant._content.height() > 20
+    assert assistant._bubble.height() >= assistant._content.height()
+    assert "第一项" in assistant._content.toPlainText()
+
+
+def test_note_chat_stream_updates_only_the_last_bubble(qtbot):
+    panel = NoteAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    panel.append_message("user", "Summarize this note")
+    panel.append_delta("The note starts with")
+    qtbot.wait(60)
+    first_messages = list(panel._history._visual_messages)
+
+    panel.append_delta(" a short introduction")
+    qtbot.wait(60)
+
+    assert panel._history._visual_messages == first_messages
+    assert len(panel._history._visual_messages) == 2
+
+
+def test_note_conversation_list_stays_inside_assistant_and_closes_outside(qtbot, notes):
+    note = notes.create("Conversation note", "Body")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._note_summaries = {note.id: note}
+    workspace._conversation_store.save(note.id, [
+        {"role": "user", "content": "Summarize this note"},
+        {"role": "assistant", "content": "A summary"},
+    ])
+    workspace.resize(900, 600)
+    workspace.show()
+    assert not workspace._assistant._conversation_selector.text()
+    workspace._show_note_conversations()
+
+    assistant = workspace._assistant
+    panel = assistant._conversation_panel
+    qtbot.waitUntil(panel.isVisible)
+    assistant_rect = assistant.rect()
+    assert panel.window() is workspace.window()
+    assert not panel.isWindow()
+    assert assistant_rect.contains(panel.geometry())
+    assert panel.width() < assistant.width()
+    assert panel.width() >= 160
+    assert assistant._conversation_list.item(0).text() == "Summarize this note"
+    assert assistant._conversation_list.item(0).toolTip() == "Conversation note"
+
+    workspace.resize(760, 520)
+    qtbot.waitUntil(panel.isVisible)
+    assert assistant.rect().contains(panel.geometry())
+    assert panel.width() < assistant.width()
+
+    qtbot.mouseClick(assistant._history, Qt.MouseButton.LeftButton, pos=QPoint(20, 20))
+    qtbot.waitUntil(panel.isHidden)
+
+    qtbot.mouseClick(assistant._conversation_selector, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(panel.isVisible)
+    qtbot.mouseClick(assistant._conversation_selector, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(panel.isHidden)
+    workspace.close()
+
+
 def test_editor_preload_does_not_scan_vault_and_first_show_reads_note_once(qtbot, notes, monkeypatch):
     note = notes.create("Workspace", "Original text")
     note_path = notes.note_file_path(note.id)
@@ -48,10 +172,8 @@ def test_editor_preload_does_not_scan_vault_and_first_show_reads_note_once(qtbot
     with qtbot.waitSignal(workspace.editor_startup_finished, timeout=15_000) as startup:
         workspace.start_editor_loading()
         if QApplication.platformName() == "windows":
-            preview = workspace._editor._pre_render_window
-            assert preview is not None
-            assert preview.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
-            assert view.window() is preview
+            assert workspace._editor._pre_render_window is None
+            assert view.parentWidget() is workspace._editor
     assert startup.args == [True]
     assert not workspace.isVisible()
     assert workspace._editor._pre_render_window is None
@@ -74,7 +196,7 @@ def test_editor_preload_does_not_scan_vault_and_first_show_reads_note_once(qtbot
     workspace.show()
     qtbot.waitUntil(lambda: workspace._draft_content == "Changed outside Nemo")
     get_note.assert_called_once_with(note.id)
-    assert sum(call.kwargs.get("force", True) for call in sync_vault.call_args_list) == 1
+    assert sync_vault.call_args_list[-1].kwargs == {"force": False}
     workspace.close()
 
 
@@ -178,10 +300,11 @@ def test_live_preview_task_checkbox_toggles_and_saves_markdown(qtbot, notes):
             const rect = document.querySelector('input.md-task-checkbox').getBoundingClientRect();
             return [Math.round(rect.left + rect.width / 2), Math.round(rect.top + rect.height / 2)];
         })()""")
-        qtbot.mouseClick(target, Qt.MouseButton.LeftButton, pos=QPoint(*point))
-        decoration = "line-through" if checked else "none"
-        qtbot.waitUntil(lambda: task_state() == [checked, decoration])
-        qtbot.waitUntil(lambda: notes.vault.read(note_path).content == expected, timeout=5_000)
+        with qtbot.waitSignal(workspace._autosave_finished, timeout=5_000):
+            qtbot.mouseClick(target, Qt.MouseButton.LeftButton, pos=QPoint(*point))
+            decoration = "line-through" if checked else "none"
+            qtbot.waitUntil(lambda: task_state() == [checked, decoration])
+        assert notes.vault.read(note_path).content == expected
 
     workspace.close()
 
@@ -222,19 +345,20 @@ def test_external_file_conflict_can_be_reloaded_or_explicitly_overwritten(qtbot,
     workspace.show()
     qtbot.waitUntil(lambda: workspace._editor._view is not None and workspace._editor._view.url().path() == "/index.html", timeout=15000)
     workspace._load_note(note.id)
+    qtbot.waitUntil(lambda: workspace._loaded_content == "Original")
 
-    workspace._on_editor_content_changed("My draft", 1)
+    workspace._on_editor_content_changed("My draft", workspace._editor_revision + 1)
     notes.update(note.id, note.title, "Changed on disk")
-    workspace._check_external_changes()
+    assert not workspace._save_current()
     qtbot.waitUntil(lambda: workspace._external_conflict)
     assert workspace._conflict_bar.isVisible()
 
     workspace._reload_external_note()
-    assert workspace._draft_content == "Changed on disk"
+    qtbot.waitUntil(lambda: workspace._draft_content == "Changed on disk")
 
-    workspace._on_editor_content_changed("My chosen version", 2)
+    workspace._on_editor_content_changed("My chosen version", workspace._editor_revision + 1)
     notes.update(note.id, note.title, "Another external edit")
-    workspace._check_external_changes()
+    assert not workspace._save_current()
     qtbot.waitUntil(lambda: workspace._external_conflict)
     workspace._overwrite_external_note()
     assert notes.get(note.id).content == "My chosen version"
@@ -274,6 +398,25 @@ def test_workspace_tabs_save_latest_snapshot_and_ignore_old_document_events(qtbo
 
     workspace._close_tab(workspace._tab_index(first.id))
     assert workspace._open_note_ids == [second.id]
+    workspace.shutdown()
+    workspace.close()
+
+
+def test_workspace_ignores_a_stale_async_note_load_result(qtbot, notes):
+    first = notes.create("First", "Saved first")
+    second = notes.create("Second", "Saved second")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+
+    workspace._request_open_note(first.id, new_tab=True)
+    qtbot.waitUntil(lambda: workspace._current_note_id == first.id)
+    stale_request_id = workspace._note_load_request_id
+    workspace._note_load_request_id += 1
+
+    workspace._finish_note_load(stale_request_id, "new", None, second)
+
+    assert workspace._current_note_id == first.id
+    assert workspace._draft_content == "Saved first"
     workspace.shutdown()
     workspace.close()
 
@@ -496,19 +639,40 @@ def test_workspace_restores_tabs_and_presents_favorites_and_outline(qtbot, notes
     workspace.close()
 
 
-def test_long_note_titles_do_not_expand_tabs_to_fill_the_editor(qtbot, notes):
-    note = notes.create("A very long note title " * 12, "Body")
+def test_note_tabs_keep_equal_width_and_elide_long_titles(qtbot, notes):
+    long_note = notes.create("A very long note title " * 12, "Body")
+    short_note = notes.create("Short", "Body")
     workspace = NotesWorkspace(None, notes, llm_gateway=None)
     qtbot.addWidget(workspace)
+    workspace.setStyleSheet(_build_custom_qss(THEMES["pure_white"]))
     workspace.resize(1100, 700)
     workspace.show()
     workspace._refresh_notes()
+    workspace._request_open_note(long_note.id, new_tab=True)
+    qtbot.waitUntil(lambda: workspace._current_note_id == long_note.id)
+    workspace._request_open_note(short_note.id, new_tab=True)
+    qtbot.waitUntil(lambda: workspace._current_note_id == short_note.id)
 
-    index = workspace._tab_index(note.id)
-    assert index >= 0
-    assert not workspace._note_tabs.expanding()
-    assert workspace._note_tabs.tabSizeHint(index).width() <= 280
-    assert workspace._note_tabs.tabToolTip(index) == note.source_path
+    tabs = workspace._note_tabs
+    long_index = workspace._tab_index(long_note.id)
+    short_index = workspace._tab_index(short_note.id)
+    assert not tabs.expanding()
+    assert tabs.font().pixelSize() == 14
+    assert tabs.tabRect(long_index).size() == tabs.tabRect(short_index).size()
+    assert tabs.tabRect(long_index).width() == 200
+    assert tabs.tabToolTip(long_index) == long_note.source_path
+
+    for active_note in (long_note, short_note):
+        workspace._request_open_note(active_note.id)
+        qtbot.waitUntil(lambda: workspace._current_note_id == active_note.id)
+        option = QStyleOptionTab()
+        tabs.initStyleOption(option, long_index)
+        assert option.text.endswith("…")
+        assert tabs.tabText(long_index) == long_note.title
+        tabs.initStyleOption(option, short_index)
+        assert option.text == short_note.title
+        assert tabs.tabRect(long_index).width() == tabs.tabRect(short_index).width() == 200
+
     assert not hasattr(workspace, "_title")
     assert not hasattr(workspace, "_path_label")
     workspace.shutdown()

@@ -893,7 +893,7 @@ def test_bundled_drawnix_loads_and_connects_native_channel(qapp, qtbot, tmp_path
     window.centralWidget().focus_composer()
     prompt = window._ai_panel._prompt
     prompt.setPlainText("Move and recolor the selected rectangle")
-    qtbot.keyClick(prompt, Qt.Key.Key_Return, modifier=Qt.KeyboardModifier.ControlModifier)
+    qtbot.keyClick(prompt, Qt.Key.Key_Return)
     qtbot.waitUntil(lambda: window._ai_worker is None, timeout=5000)
     qtbot.waitUntil(
         lambda: (

@@ -55,10 +55,32 @@ def test_write_preserves_unknown_frontmatter_fields(tmp_path):
 
     saved = vault.write(replace(created, title="Updated research"))
 
-    assert saved.title == "Updated research"
+    assert saved.title == "Research"
     assert saved.frontmatter["aliases"] == ["Paper notes", "资料"]
     assert saved.frontmatter["custom"] == {"reviewed": True, "rank": 4}
     assert saved.frontmatter["nemo_id"] == 3
+    assert saved.frontmatter["title"] == "Research"
+
+
+@pytest.mark.parametrize(
+    "frontmatter_title",
+    ["title: Another title\n", "title: '   '\n", "title: 7\n", ""],
+)
+def test_read_and_read_header_use_filename_stem_as_title(
+    tmp_path, frontmatter_title
+):
+    vault = MarkdownVault(tmp_path / "vault")
+    path = vault.root / "Filename title.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        f"---\n{frontmatter_title}---\nBody", encoding="utf-8"
+    )
+
+    loaded = vault.read(path)
+    header = vault.read_header(path)
+
+    assert loaded.title == "Filename title"
+    assert header.title == "Filename title"
 
 
 def test_read_imports_markdown_without_frontmatter_or_id(tmp_path):

@@ -1109,6 +1109,12 @@ def _build_custom_qss(theme: dict) -> str:
     accent_subtle = theme["accent_subtle"]
 
     surface = theme["surface_solid"]
+    shell_bg = theme["surface_raised"]
+    if dark:
+        chat_content_bg = _blend(shell_bg, theme["text"], 0.05)
+    else:
+        chat_content_bg = _blend(surface, shell_bg, 0.55)
+    frame_border = _blend(theme["text"], shell_bg, 0.94)
 
     user_bg = theme["user_bubble"]
 
@@ -1134,9 +1140,6 @@ QLabel[themeTextRole="warning"] {{ color: {theme_text_color('warning', theme)}; 
 /* ═══════════════════════════════════════════════════════════════════
    Primary Tab Canvas
    ═══════════════════════════════════════════════════════════════════ */
-#chatInterface,
-#notesInterface,
-#chatArea,
 #noteEditorPanel,
 #sessionPanel,
 #noteListPanel {{
@@ -1151,18 +1154,27 @@ QLabel[themeTextRole="warning"] {{ color: {theme_text_color('warning', theme)}; 
    Chat Area
    ═══════════════════════════════════════════════════════════════════ */
 #chatArea {{
+    background: {chat_content_bg};
     border: none;
+    border-top: 1px solid {frame_border};
+    border-left: 1px solid {frame_border};
+    border-top-left-radius: 10px;
 }}
 #sessionPanel,
 #noteListPanel {{
-    background: {theme["surface_raised"]};
+    background: {shell_bg};
+}}
+#chatInterface,
+#notesInterface,
+#canvasInterface {{
+    background: {shell_bg};
 }}
 
 /* ═══════════════════════════════════════════════════════════════════
-   Title Bar — two-row layout
+   Title Bar — single-row layout
    ═══════════════════════════════════════════════════════════════════ */
 #titleBar {{
-    background: {surface};
+    background: {shell_bg};
 }}
 #titleBarTop {{
     background: transparent;
@@ -1184,14 +1196,24 @@ QLabel[themeTextRole="warning"] {{ color: {theme_text_color('warning', theme)}; 
 }}
 #titleBarNav {{
     background: transparent;
-    border-top: 1px solid {theme["border"]};
+    border-bottom: none;
+}}
+#moduleNav {{
+    background: {theme["surface_raised"]};
+    border: 1px solid {theme["border_solid"]};
+    border-radius: 18px;
+}}
+#titleUtilityCapsule {{
+    background: {theme["surface_solid"]};
+    border: 1px solid {theme["border_solid"]};
+    border-radius: 18px;
 }}
 #titleBarNav QToolButton[mainModule="true"] {{
     background: transparent;
     color: {theme_text_color("text_secondary", theme)};
     border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 0;
+    border-radius: 14px;
+    padding: 0 6px;
     font-weight: 700;
 }}
 #titleBarNav QToolButton[mainModule="true"]:hover {{
@@ -1201,16 +1223,11 @@ QLabel[themeTextRole="warning"] {{ color: {theme_text_color('warning', theme)}; 
 #titleBarNav QToolButton[mainModule="true"]:checked {{
     background: {nav_selected};
     color: {nav_selected_ink};
+    border-radius: 14px;
 }}
 #titleBarNav QToolButton[mainModule="true"]:checked:pressed {{
     background: {nav_pressed};
     color: {contrasting_text(nav_pressed)};
-}}
-#titleBarNav QToolButton[mainModule="true"]:focus {{
-    border-color: {accent_ink};
-}}
-#titleBarNav QToolButton[mainModule="true"]:checked:focus {{
-    border-color: {nav_selected_ink};
 }}
 #titleBarNav QToolButton[mainModule="true"]:disabled {{
     background: {theme["surface_raised"]};
@@ -1221,7 +1238,7 @@ QLabel[themeTextRole="warning"] {{ color: {theme_text_color('warning', theme)}; 
    Session Panel — accent left stripe on selected item
    ═══════════════════════════════════════════════════════════════════ */
 #sessionPanel {{
-    border-right: 1px solid {theme["border"]};
+    border-right: none;
 }}
 #panelTitle {{
     font-size: 13px; font-weight: 700; color: {accent_ink};
@@ -1362,15 +1379,58 @@ QSplitter::handle:hover {{ background: {accent}; }}
 /* ═══════════════════════════════════════════════════════════════════
    Notes Panel
    ═══════════════════════════════════════════════════════════════════ */
-#notesWorkspace,
-#notesWorkspaceEditor {{
-    background: {surface};
+#notesWorkspace {{
+    background: {shell_bg};
+}}
+#notesWorkspaceEditor,
+#canvasLibraryDetails {{
+    background: {chat_content_bg};
+    border: none;
+    border-top: 1px solid {frame_border};
+    border-left: 1px solid {frame_border};
+    border-top-left-radius: 10px;
 }}
 #notesWorkspaceSidebar {{
-    background: {theme["surface_raised"]};
+    background: {shell_bg};
 }}
 #notesWorkspaceToolbar {{
     border-bottom: 1px solid {theme["border"]};
+}}
+#notesWorkspaceTabs {{
+    background: {theme["surface_raised"]};
+    font-size: 14px;
+    font-weight: 400;
+}}
+#notesWorkspaceTabs::base {{
+    border-bottom: 1px solid {theme["border_solid"]};
+}}
+#notesWorkspaceTabs::tab {{
+    min-width: 180px;
+    max-width: 180px;
+    min-height: 22px;
+    padding: 5px 9px;
+    border: 1px solid transparent;
+    border-bottom-color: {theme["border_solid"]};
+    background: {theme["surface_raised"]};
+    color: {theme_text_color("text_secondary", theme, background=theme["surface_raised"])};
+}}
+#notesWorkspaceTabs::tab:!selected {{
+    border-right-color: {theme["border_solid"]};
+}}
+#notesWorkspaceTabs::tab:!selected:next-selected {{
+    border-right-color: transparent;
+}}
+#notesWorkspaceTabs::tab:!selected:hover {{
+    background: {theme["bg_solid"]};
+    color: {theme_text_color("text", theme, background=theme["bg_solid"])};
+}}
+#notesWorkspaceTabs::tab:selected {{
+    border-color: {theme["border_solid"]};
+    border-bottom-color: {chat_content_bg};
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+    background: {chat_content_bg};
+    color: {theme_text_color("text", theme)};
 }}
 #notesWorkspaceList {{
     background: transparent;
@@ -1396,7 +1456,7 @@ QSplitter::handle:hover {{ background: {accent}; }}
     color: {theme_text_color("text_secondary", theme)};
 }}
 #notesWorkspace > QSplitter::handle {{
-    background: {theme["border"]};
+    background: transparent;
 }}
 #notesWorkspace > QSplitter::handle:hover {{
     background: {accent};

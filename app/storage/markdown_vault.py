@@ -40,6 +40,9 @@ class VaultFrontmatterError(VaultError):
 class VaultNote:
     """A Markdown file and its parsed Nemo metadata.
 
+    ``title`` is derived from the file name. A frontmatter ``title`` is kept as
+    a compatibility mirror when writing, but does not override the file name.
+
     ``id`` is ``None`` for an ordinary Markdown file that has not yet been
     registered in the application's integer ID index. The file store never
     invents IDs. The caller assigns an ID, then writes the note again.
@@ -139,9 +142,7 @@ class MarkdownVault:
                 )
             stored_id = note_id
 
-        title = metadata.get("title")
-        if not isinstance(title, str) or not title.strip():
-            title = note_path.stem
+        title = note_path.stem
 
         tags_value = metadata.get("tags", [])
         if isinstance(tags_value, str):
@@ -183,9 +184,7 @@ class MarkdownVault:
                     f"Frontmatter nemo_id {stored_id} does not match supplied ID {note_id}"
                 )
             stored_id = note_id
-        title = metadata.get("title")
-        if not isinstance(title, str) or not title.strip():
-            title = note_path.stem
+        title = note_path.stem
         tags_value = metadata.get("tags", [])
         if isinstance(tags_value, str):
             tags = [tags_value]
@@ -233,7 +232,7 @@ class MarkdownVault:
                 metadata, _ = _read_file_parts(note_path)
             metadata.update(note.frontmatter)
             metadata["nemo_id"] = note.id
-            metadata["title"] = note.title.strip() or note_path.stem
+            metadata["title"] = note_path.stem
             metadata["tags"] = list(dict.fromkeys(tag.strip() for tag in note.tags if tag.strip()))
             metadata["note_type"] = note.note_type
             metadata["created"] = note.created_at or _metadata_text(metadata.get("created")) or _now()

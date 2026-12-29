@@ -283,6 +283,10 @@ class AppConfig(QConfig):
     settingsPage = ConfigItem("Layout", "SettingsPage", 0)
     canvasEditorGeometry = ConfigItem("Layout", "CanvasEditorGeometry", "")
     notesWorkspaceSplitter = ConfigItem("Layout", "NotesWorkspaceSplitter", [260, 800, 340])
+    notesAssistantVisible = ConfigItem(
+        "Layout", "NotesAssistantVisible", True, BoolValidator()
+    )
+    canvasAiVisible = ConfigItem("Layout", "CanvasAiVisible", True, BoolValidator())
     notesWorkspaceState = ConfigItem("Notes", "WorkspaceState", {})
 
     def save(self):

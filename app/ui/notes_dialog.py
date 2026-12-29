@@ -978,7 +978,8 @@ class NotesPanel(QWidget):
             note = self._mgr.create(title=t("notes.defaultSticky"), content="", note_type="sticky")
             target_tab = _TAB_STICKY
         else:
-            note = self._mgr.create(title=t("notes.defaultNote"), content="", note_type="note")
+            title = self._mgr.suggest_untitled_title(t("notes.untitled"), folder_id=None)
+            note = self._mgr.create(title=title, content="", note_type="note")
             target_tab = _TAB_NOTE
 
         # Keep the list on the tab matching the new item so it stays visible

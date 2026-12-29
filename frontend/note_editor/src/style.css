@@ -10,12 +10,13 @@
   --note-accent-contrast: #1a1a1a;
   --note-code-ink: #7b5134;
   --note-selection: #ebddce;
-  --note-active: rgba(176, 125, 86, 0.09);
+  --quote-paragraph-gap: 0.45em;
+  --code-fence-height: 1.25em;
   --note-scrollbar: rgba(74, 63, 53, 0.24);
   font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
   color: var(--note-text);
   background: var(--note-surface);
-  font-synthesis: none;
+  font-synthesis: weight style;
   text-rendering: optimizeLegibility;
 }
 
@@ -39,11 +40,13 @@ body,
 }
 
 #editor-root .cm-editor {
+  --note-editor-font-size: 17px;
+  --note-heading-padding: calc(0.28 * var(--note-editor-font-size)) calc(0.14 * var(--note-editor-font-size));
   min-height: 100%;
   color: var(--note-text);
   background: var(--note-surface);
   font-family: inherit;
-  font-size: 17px;
+  font-size: var(--note-editor-font-size);
 }
 
 #editor-root .cm-editor.cm-focused {
@@ -66,8 +69,9 @@ body,
   padding: 0;
 }
 
-#editor-root .cm-activeLine {
-  background: var(--note-active);
+#editor-root .cm-activeLine,
+#editor-root .cm-selectionMatch {
+  background: transparent;
 }
 
 #editor-root .cm-cursor,
@@ -76,9 +80,21 @@ body,
 }
 
 #editor-root .cm-selectionBackground,
-#editor-root .cm-editor ::selection,
-#editor-root .cm-selectionMatch {
+#editor-root .cm-editor ::selection {
   background: var(--note-selection);
+}
+
+@supports selector(::highlight(note-selection)) {
+  #editor-root .cm-selectionBackground,
+  #editor-root .cm-content::selection,
+  #editor-root .cm-content ::selection {
+    background: transparent;
+  }
+
+  #editor-root .cm-content :is(input, textarea)::selection,
+  #editor-root ::highlight(note-selection) {
+    background-color: var(--note-selection);
+  }
 }
 
 #editor-root .cm-gutters {
@@ -93,11 +109,19 @@ body,
   background: var(--note-raised);
 }
 
+.md-rendered-line,
+.md-rendered-block {
+  white-space: normal;
+  cursor: text;
+}
+
 .md-rendered-line {
   min-height: 1.7em;
   margin: 0;
-  white-space: normal;
-  cursor: text;
+}
+
+.md-rendered-block pre {
+  white-space: pre;
 }
 
 .md-paragraph-line {
@@ -107,32 +131,66 @@ body,
 
 .md-heading-line {
   min-height: auto;
-  padding: 0.28em 0 0.14em;
+  padding-block: var(--note-heading-padding);
 }
 
-.md-heading-line h1,
-.md-heading-line h2,
-.md-heading-line h3,
-.md-heading-line h4,
-.md-heading-line h5,
-.md-heading-line h6 {
+.md-heading-line :is(h1, h2, h3, h4, h5, h6),
+.md-rendered-setext > :is(h1, h2),
+.md-edit-heading {
   margin: 0;
   color: var(--note-text);
   font-weight: 650;
   line-height: 1.28;
 }
 
-.md-heading-line h1 { font-size: 2.05em; }
-.md-heading-line h2 { font-size: 1.7em; }
-.md-heading-line h3 { font-size: 1.42em; }
-.md-heading-line h4 { font-size: 1.22em; }
-.md-heading-line h5 { font-size: 1.08em; }
-.md-heading-line h6 { font-size: 1em; color: var(--note-secondary); }
+.md-heading-line h1, .md-rendered-setext > h1, .md-edit-heading-1 { font-size: 2.05em; }
+.md-heading-line h2, .md-rendered-setext > h2, .md-edit-heading-2 { font-size: 1.7em; }
+.md-heading-line h3, .md-edit-heading-3 { font-size: 1.42em; }
+.md-heading-line h4, .md-edit-heading-4 { font-size: 1.22em; }
+.md-heading-line h5, .md-edit-heading-5 { font-size: 1.08em; }
+.md-heading-line h6, .md-edit-heading-6 { font-size: 1em; color: var(--note-secondary); }
+
+.md-rendered-setext > :is(h1, h2),
+#editor-root .cm-line.md-edit-heading {
+  padding-block: var(--note-heading-padding);
+  background: transparent;
+}
+
+.md-setext-underline {
+  block-size: 1.25em;
+  color: var(--note-secondary);
+  font-family: "Cascadia Code", Consolas, monospace;
+  line-height: 1.25;
+}
+
+#editor-root .cm-line.md-setext-underline {
+  background: transparent;
+}
+
+.md-edit-heading > span {
+  font-weight: inherit;
+}
+
+.md-edit-marker {
+  color: var(--note-secondary);
+  text-decoration: none;
+}
 
 .md-paragraph-line strong,
 .md-list-text strong,
-.md-quote-line strong {
+.md-quote-line strong,
+.md-edit-heading .md-edit-strong,
+.md-edit-strong {
   font-weight: 650;
+}
+
+.md-edit-emphasis {
+  font-style: italic;
+}
+
+.md-edit-strike {
+  color: var(--note-secondary);
+  text-decoration: line-through;
 }
 
 .md-paragraph-line del,
@@ -142,7 +200,8 @@ body,
 
 .md-paragraph-line code,
 .md-list-text code,
-.md-quote-line code {
+.md-quote-line code,
+.md-edit-inline-code {
   padding: 0.04em 0.3em;
   border: 1px solid var(--note-border);
   border-radius: 4px;
@@ -155,6 +214,7 @@ body,
 .md-paragraph-line a,
 .md-list-text a,
 .md-quote-line a,
+.md-edit-link,
 .wiki-link {
   color: var(--note-accent-ink);
   text-decoration: underline;
@@ -179,6 +239,28 @@ body,
   justify-content: center;
   color: var(--note-secondary);
   font-size: 0.88em;
+}
+
+#editor-root .cm-line.md-edit-list {
+  --list-indent: calc((var(--list-depth) - 1) * 1.65em + var(--list-marker-width));
+  padding-inline-start: calc(var(--quote-depth, 0) * 1em + var(--list-indent));
+}
+
+.md-edit-list-start {
+  text-indent: calc(-1 * var(--list-marker-width));
+}
+
+.md-edit-list-marker {
+  display: inline-block;
+  width: var(--list-marker-width);
+  color: var(--note-secondary);
+  text-align: center;
+  text-indent: 0;
+}
+
+.md-edit-task-completed {
+  color: var(--note-secondary);
+  text-decoration: line-through;
 }
 
 .md-task-checkbox {
@@ -226,21 +308,526 @@ body,
   text-decoration: line-through;
 }
 
-.md-quote-line blockquote {
+.md-quote-line blockquote,
+.md-rendered-quote:not(.md-alert) blockquote {
   margin: 0;
-  padding: 0.04em 0 0.04em 1.1em;
-  border-left: 2px solid var(--note-border);
+  padding-inline-start: 1em;
+  border-inline-start: 2px solid var(--note-accent);
+}
+
+#editor-root .cm-line.md-edit-quote {
+  padding-inline-start: calc(var(--quote-depth) * 1em + var(--list-indent, 0px));
+  border-inline-start: 2px solid var(--note-accent);
+}
+
+.md-edit-quote-marker {
+  display: inline-block;
+  width: var(--quote-marker-width);
+  margin-inline-start: calc(-1 * var(--quote-marker-width));
+  text-indent: 0;
+  text-align: center;
+}
+
+.md-edit-quote-gap {
+  block-size: var(--quote-paragraph-gap);
+  line-height: var(--quote-paragraph-gap);
+}
+
+.md-edit-quote-gap-empty {
+  block-size: 0;
+  line-height: 0;
+}
+
+.md-reference-definition-line {
   color: var(--note-secondary);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+.md-reference-definition-key {
+  font-weight: 650;
+}
+
+.md-footnote-definition-line {
+  color: var(--note-secondary);
+  font-size: 0.9em;
+}
+
+.md-footnote-definition,
+.md-footnote-ref {
+  margin-right: 0.18em;
+  color: var(--note-accent-ink);
+}
+
+.md-footnote-ref a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.md-source-surface {
+  position: relative;
+}
+
+.md-inline-source {
+  display: inline-block;
+}
+
+.md-rendered-indented-code code.md-source-surface {
+  display: block;
+  font: inherit;
+}
+
+.md-rendered-indented-code .md-source-preview {
+  display: block;
+}
+
+.md-image-source:has(img) {
+  display: flow-root;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 1lh;
+}
+
+.md-image-source:has(img) > .md-source-preview {
+  display: block;
+}
+
+.md-property dd.md-source-surface,
+.md-alert-body.md-source-surface {
+  min-height: 1lh;
+}
+
+.md-editable-object,
+.md-editable-cell {
+  cursor: text;
+}
+
+.md-source-trigger {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 0.1em;
+  inset-inline-end: 0.2em;
+  width: 1.45em;
+  height: 1.45em;
+  padding: 0;
+  border: 1px solid var(--note-border);
+  border-radius: 4px;
+  background: var(--note-surface);
+  color: var(--note-secondary);
+  font: inherit;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+}
+
+.md-source-trigger::before {
+  content: "✎";
+}
+
+.md-mermaid-source-trigger::before {
+  content: "</>";
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 0.75em;
+}
+
+.md-source-surface:hover > .md-source-trigger,
+.md-source-trigger:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.md-inline-source > .md-source-trigger {
+  inset-inline-end: auto;
+  inset-inline-start: 100%;
+}
+
+.md-source-surface:has(> .md-source-field):not(.md-image-source:has(img)) > .md-source-preview {
+  /* The rendered content continues to define the original footprint. */
+  visibility: hidden;
+}
+
+.md-source-field,
+.md-table-cell-input {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  scrollbar-width: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+}
+
+.md-inline-source > .md-source-field {
+  z-index: 2;
+  min-width: min(10ch, 40vw);
+  background: var(--note-surface);
+}
+
+.md-image-source:has(img) > .md-source-field {
+  inset-block-start: auto;
+  height: 1lh;
+}
+
+.md-source-field[aria-invalid="true"] {
+  outline: 1px solid var(--note-accent-ink);
+  outline-offset: -1px;
+}
+
+.md-math-inline,
+.md-math-block {
+  color: var(--note-code-ink);
+}
+
+.md-math-invalid,
+.md-math-block .md-source-field {
+  font-family: "Cambria Math", "STIX Two Math", "Cascadia Code", Consolas, monospace;
+}
+
+.md-math-inline {
+  padding: 0 0.12em;
+}
+
+.md-rendered-math {
+  overflow: auto;
+  padding: 0.45em 0.8em;
+  border-left: 2px solid var(--note-accent);
+  background: var(--note-raised);
+}
+
+.md-math-invalid {
+  white-space: pre-wrap;
+}
+
+.md-math-block {
+  min-height: 1lh;
+  text-align: center;
+}
+
+.md-horizontal-rule-line,
+.md-edit-horizontal-rule {
+  block-size: 1lh;
+}
+
+.md-horizontal-rule-line {
+  display: grid;
+  align-items: center;
 }
 
 .md-horizontal-rule-line hr {
   width: 100%;
-  margin: 0.65em 0;
+  margin: 0;
   border: 0;
   border-top: 1px solid var(--note-border);
 }
 
-.md-rendered-code pre {
+.md-rendered-code pre,
+.md-rendered-mermaid pre,
+.md-rendered-markdown-quote pre,
+.md-edit-code {
+  color: var(--note-text);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 0.88em;
+  line-height: 1.55;
+  tab-size: 4;
+}
+
+.md-rendered-code pre,
+.md-rendered-mermaid pre,
+.md-rendered-markdown-quote pre {
+  overflow: auto;
+  margin: 0;
+  padding: var(--code-fence-height) 1em;
+  border: 1px solid var(--note-border);
+  border-radius: 7px;
+  background: var(--note-raised);
+}
+
+.md-rendered-mermaid pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.md-rendered-mermaid > .md-source-preview {
+  min-height: 1lh;
+}
+
+.md-rendered-mermaid .md-mermaid-diagram {
+  box-sizing: border-box;
+  height: auto;
+  max-width: 100%;
+  max-height: none;
+  margin: 0 auto;
+  padding: 0.6em;
+  background: #fff;
+  border: 1px solid var(--note-border);
+}
+
+.md-rendered-code pre > code {
+  display: block;
+  font: inherit;
+  white-space: normal;
+}
+
+#editor-root .cm-line.md-edit-code {
+  padding-inline: 1em;
+  padding-inline-start: calc(1em + var(--list-indent, 0px) + var(--quote-depth, 0) * 1em);
+  border-inline: 1px solid var(--note-border);
+  background: var(--note-raised);
+}
+
+.md-edit-code-start {
+  border-top: 1px solid var(--note-border);
+  border-radius: 7px 7px 0 0;
+}
+
+.md-edit-code-end {
+  border-bottom: 1px solid var(--note-border);
+  border-end-start-radius: 7px;
+  border-end-end-radius: 7px;
+}
+
+.md-edit-code-fence {
+  box-sizing: content-box;
+  block-size: var(--code-fence-height);
+  line-height: var(--code-fence-height);
+}
+
+.md-edit-code-fence.md-edit-code-start.md-edit-code-end {
+  block-size: calc(2 * var(--code-fence-height));
+}
+
+#editor-root .cm-line.md-edit-code-end:not(.md-edit-code-fence) {
+  padding-block-end: var(--code-fence-height);
+}
+
+.md-edit-code-fence .md-edit-marker {
+  white-space: pre;
+}
+
+.md-rendered-paragraph p {
+  margin: 0.45em 0;
+}
+
+.md-rendered-quote p {
+  margin: var(--quote-paragraph-gap) 0;
+}
+
+.md-rendered-markdown-quote pre {
+  padding-block: calc(var(--code-fence-height) - 0.15em);
+}
+
+.md-rendered-frontmatter {
+  margin: 0.2em 0 1em;
+  font-size: 0.93em;
+  line-height: 1.55;
+}
+
+.md-properties-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75em;
+  margin-bottom: 0.45em;
+  font-weight: 600;
+}
+
+.md-properties {
+  margin: 0;
+}
+
+.md-property {
+  display: grid;
+  grid-template-columns: minmax(0, min(27%, 12em)) minmax(0, 1fr);
+  gap: 0.6em;
+  padding: 0.22em 0.35em;
+  border-radius: 5px;
+}
+
+.md-property:hover,
+.md-property:focus-within {
+  box-shadow: inset 0 0 0 1px var(--note-border);
+}
+
+.md-property dt,
+.md-property dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.md-property dt {
+  color: var(--note-secondary);
+}
+
+.md-property-icon {
+  display: inline-block;
+  width: 1.4em;
+}
+
+.md-property-tag-icon::before {
+  display: inline-block;
+  width: 0.62em;
+  height: 0.62em;
+  border: 1px solid currentColor;
+  border-radius: 0.17em 0.22em 0.22em 0.17em;
+  background: radial-gradient(circle at 72% 30%, currentColor 0 1px, transparent 1.4px);
+  content: "";
+  transform: rotate(45deg);
+}
+
+.md-property dd {
+  white-space: pre-wrap;
+}
+
+.md-property-text,
+.md-property-tag-input,
+.md-property-name {
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--note-text);
+  font: inherit;
+}
+
+.md-property-text {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  resize: none;
+  overflow-wrap: anywhere;
+}
+
+.md-property-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25em;
+}
+
+.md-property-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.2em;
+  min-width: 0;
+  padding: 0 0.55em;
+  border-radius: 1em;
+  color: var(--note-accent-ink);
+  background: color-mix(in srgb, var(--note-accent) 13%, var(--note-surface));
+}
+
+.md-property-action,
+.md-property-remove {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--note-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.md-property-remove {
+  flex: none;
+  color: inherit;
+}
+
+.md-property-action:hover,
+.md-property-remove:hover {
+  color: var(--note-accent-ink);
+}
+
+.md-property-action:focus-visible,
+.md-property-remove:focus-visible,
+.md-property-name:focus-visible,
+.md-property-tag-input:focus-visible {
+  outline: 1px solid var(--note-accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.md-property-source {
+  font-size: 0.8em;
+}
+
+.md-property-add,
+.md-property-name {
+  margin: 0.5em 0.35em 0;
+}
+
+.md-property-tag-input {
+  field-sizing: content;
+  min-width: 1.2em;
+  max-width: 100%;
+}
+
+.md-rendered-quote.md-alert {
+  padding: 0.75em 1em;
+  border: 1px solid var(--note-border);
+  border-left: 4px solid var(--note-accent);
+  border-radius: 7px;
+  background: var(--note-raised);
+}
+
+.md-alert-title {
+  margin-bottom: 0.3em;
+  color: var(--note-accent-ink);
+  font-weight: 650;
+  text-transform: capitalize;
+}
+
+.md-alert-warning,
+.md-alert-caution {
+  border-left-color: #c88726;
+}
+
+.md-alert-important {
+  border-left-color: #8957c5;
+}
+
+.md-markdown-highlight {
+  padding: 0.02em 0.2em;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--note-accent) 28%, transparent);
+  color: inherit;
+}
+
+.md-rendered-paragraph > p:first-child,
+.md-rendered-quote > blockquote > p:first-child,
+.md-alert-body > .md-source-preview > p:first-child {
+  margin-top: 0;
+}
+
+.md-rendered-paragraph > p:last-child,
+.md-rendered-quote > blockquote > p:last-child,
+.md-alert-body > .md-source-preview > p:last-child {
+  margin-bottom: 0;
+}
+
+.md-rendered-list :is(ul, ol) {
+  margin-block: 0;
+  padding-inline-start: 1.65em;
+}
+
+.md-rendered-list li + li {
+  margin-top: 0.16em;
+}
+
+.md-rendered-list a,
+.md-rendered-paragraph a,
+.md-rendered-quote a {
+  color: var(--note-accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.md-rendered-indented-code pre {
   overflow: auto;
   margin: 0;
   padding: 0.85em 1em;
@@ -251,19 +838,23 @@ body,
   font-family: "Cascadia Code", Consolas, monospace;
   font-size: 0.88em;
   line-height: 1.55;
-  white-space: pre;
 }
 
 .md-code-line {
-  display: inline;
+  display: block;
+  white-space: break-spaces;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
-.md-rendered-table {
+.md-rendered-table,
+.md-rendered-html {
   overflow: auto;
   margin: 0.2em 0 0.75em;
 }
 
-.md-rendered-table table {
+.md-rendered-table table,
+.md-rendered-html table {
   width: max-content;
   max-width: 100%;
   border-collapse: collapse;
@@ -272,18 +863,37 @@ body,
 }
 
 .md-rendered-table th,
-.md-rendered-table td {
+.md-rendered-table td,
+.md-rendered-html th,
+.md-rendered-html td {
   padding: 0.38em 0.72em;
   border: 1px solid var(--note-border);
   text-align: left;
 }
 
-.md-rendered-table th {
+.md-rendered-table th,
+.md-rendered-html th {
   background: var(--note-raised);
   font-weight: 600;
 }
 
-.md-rendered-line img {
+.md-table-cell-content {
+  position: relative;
+  min-height: 1lh;
+}
+
+.md-table-cell-content:has(> .md-table-cell-input) > .md-table-cell-value {
+  /* Keep the rendered content in flow so it still determines row and column sizes. */
+  visibility: hidden;
+}
+
+.md-editable-cell:focus-within {
+  box-shadow: inset 0 0 0 1px var(--note-border);
+}
+
+.md-rendered-line img,
+.md-rendered-block img,
+.md-edit-inline-preview img {
   display: block;
   max-width: min(100%, 760px);
   max-height: 60vh;
