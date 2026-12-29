@@ -12,33 +12,27 @@ import importlib.util
 import traceback
 import logging
 from logging.handlers import RotatingFileHandler
-from pathlib import Path
+
+from app.config.runtime_paths import CRASH_LOG_PATH, LOGS_DIR, migrate_legacy_runtime_data
 
 # PyInstaller onefile guard: a frozen child process re-executes this exe.
 # freeze_support() makes multiprocessing children exit cleanly here instead of
 # falling through and launching another full app instance.
 import multiprocessing
 multiprocessing.freeze_support()
+migrate_legacy_runtime_data()
 
 # ── 日志配置（在任何其他导入前完成）──────────────────────────────────────
 def _setup_logging():
     """Configure application-wide logging before any module imports."""
-    # 确定日志目录
-    if getattr(sys, "frozen", False):
-        # 打包后放在 exe 同级目录
-        log_dir = Path(sys.executable).parent / "logs"
-    else:
-        # 开发环境放在项目根目录
-        log_dir = Path(__file__).parent / "logs"
-
-    log_dir.mkdir(parents=True, exist_ok=True)
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
     logging.basicConfig(
         level=logging.INFO,
         format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
         handlers=[
             RotatingFileHandler(
-                log_dir / "nemo.log",
+                LOGS_DIR / "nemo.log",
                 maxBytes=10*1024*1024,  # 10MB
                 backupCount=3,
                 encoding='utf-8'
@@ -90,14 +84,9 @@ _ensure_deps()
 
 def _setup_crash_log():
     """将未捕获异常写入 crash.log（打包后 console=False 时看不到终端）。"""
-    if getattr(sys, "frozen", False):
-        log_path = Path(sys.executable).parent / "crash.log"
-    else:
-        log_path = Path(__file__).parent / "crash.log"
-
     def excepthook(exc_type, exc_value, exc_tb):
         msg = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
-        log_path.write_text(msg, encoding="utf-8")
+        CRASH_LOG_PATH.write_text(msg, encoding="utf-8")
         # 弹窗提示（在有 QApplication 之前可能失败，所以用 try）
         try:
             from PyQt6.QtWidgets import QApplication, QMessageBox

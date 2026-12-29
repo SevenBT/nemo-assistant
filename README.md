@@ -127,7 +127,7 @@ Web search tools can use DuckDuckGo without an API key. Bing, Tavily, Brave, and
   <img src="assets/screenshots/api.png" alt="API and model settings" width="760">
 </p>
 
-> App configuration is stored in `config/app_config.json` and is not committed. It is generated automatically on first launch; see [`config/app_config.example.json`](config/app_config.example.json) for an example.
+> App configuration is stored in `config/app_config.json` during source development. Windows packaged builds store it and other writable runtime state under `%LOCALAPPDATA%\\Nemo Assistant`. The file is generated automatically on first launch; see [`config/app_config.example.json`](config/app_config.example.json) for an example.
 
 ---
 
