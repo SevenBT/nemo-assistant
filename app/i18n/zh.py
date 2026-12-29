@@ -524,6 +524,7 @@ ZH: dict[str, str] = {
     "settings.tools.execModeRestricted": "受限模式",
     "settings.tools.execModeLocal": "本机模式",
     "settings.tools.execModeHint": "受限模式只允许白名单程序，禁止 PowerShell、管道和工作区外路径。本机模式保留完整 shell 能力，每次执行都需要确认。",
+    "settings.tools.execRequireConfirmation": "本机模式执行前确认",
     "settings.tools.chooseSaveDir": "选择文件保存目录",
 
     # ── 设置：归档会话页 ──

@@ -96,6 +96,12 @@ class ExecToolValidationTest(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertIn("hello", result["data"]["stdout"])
 
+    def test_local_mode_can_skip_confirmation(self):
+        tool = ExecTool(workspace=self.ws, exec_mode="local", exec_require_confirmation=False)
+        result = tool.execute({"command": "echo hello"})
+        self.assertEqual(result["status"], "success")
+        self.assertIn("hello", result["data"]["stdout"])
+
     def test_restricted_mode_times_out_a_workspace_process(self):
         script = self.ws / "slow.py"
         script.write_text("import time\ntime.sleep(2)\n", encoding="utf-8")

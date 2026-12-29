@@ -232,6 +232,7 @@ class MainWindow(FluentWindow):
             ),
             confirm_action=self._confirm_action,
             exec_mode=cfg.get(cfg.execMode),
+            exec_require_confirmation=cfg.get(cfg.execRequireConfirmation),
             extra={"memory_mgr": self._memory_mgr},
         )
         load_builtin_tools(ctx, self._registry)

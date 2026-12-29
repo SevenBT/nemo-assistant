@@ -48,6 +48,7 @@ class ToolContext:
       proxy:           HTTP 代理地址（预留）
       confirm_action:  危险操作确认回调，(title, message) -> bool
       exec_mode:       命令工具模式，restricted 或 local
+      exec_require_confirmation: 本机模式是否在执行前请求确认
       extra:           扩展字典，用于传递非标准依赖
     """
     config: Any  # AppConfig 实例（避免循环导入，用 Any）
@@ -63,5 +64,6 @@ class ToolContext:
     proxy: str | None = None
     confirm_action: Callable[[str, str], bool] | None = None
     exec_mode: str = "restricted"
+    exec_require_confirmation: bool = True
 
     extra: dict[str, Any] = field(default_factory=dict)

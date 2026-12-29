@@ -4,6 +4,7 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QComboBox,
+    QCheckBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -110,6 +111,14 @@ class ToolsPage(QScrollArea):
         mode_hint = QLabel(t("settings.tools.execModeHint"))
         mode_hint.setWordWrap(True)
         form.addRow("", mode_hint)
+        self._exec_confirmation_config = getattr(cfg, "execRequireConfirmation", None)
+        self._exec_confirmation = QCheckBox(t("settings.tools.execRequireConfirmation"))
+        self._exec_confirmation.setChecked(
+            bool(cfg.get(self._exec_confirmation_config))
+            if self._exec_confirmation_config is not None else True
+        )
+        self._exec_confirmation.stateChanged.connect(self._save_exec_confirmation)
+        form.addRow("", self._exec_confirmation)
 
         layout.addLayout(form)
 
@@ -206,6 +215,10 @@ class ToolsPage(QScrollArea):
     def _save_exec_mode(self, index: int):
         if self._exec_mode_config is not None:
             cfg.set(self._exec_mode_config, self._exec_mode.itemData(index))
+
+    def _save_exec_confirmation(self, state: int):
+        if self._exec_confirmation_config is not None:
+            cfg.set(self._exec_confirmation_config, bool(state))
 
     def _browse_save_dir(self):
         current = self._save_dir.text().strip() or str(Path.home() / "Downloads")

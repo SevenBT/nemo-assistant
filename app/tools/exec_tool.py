@@ -37,10 +37,12 @@ class ExecTool(BuiltinTool):
         workspace: Path,
         confirm_action: Callable[[str, str], bool] | None = None,
         exec_mode: str = "restricted",
+        exec_require_confirmation: bool = True,
     ):
         self._workspace = workspace.resolve()
         self._confirm_action = confirm_action
         self._exec_mode = normalize_exec_mode(exec_mode)
+        self._exec_require_confirmation = exec_require_confirmation
 
     @classmethod
     def create(cls, ctx: "ToolContext") -> "ExecTool":
@@ -48,6 +50,7 @@ class ExecTool(BuiltinTool):
             workspace=ctx.workspace,
             confirm_action=getattr(ctx, "confirm_action", None),
             exec_mode=getattr(ctx, "exec_mode", "restricted"),
+            exec_require_confirmation=getattr(ctx, "exec_require_confirmation", True),
         )
 
     @property
@@ -99,13 +102,14 @@ class ExecTool(BuiltinTool):
 
         restricted_args = None
         if self._exec_mode == LOCAL_MODE:
-            if not self._confirm_action:
-                return {"status": "error", "data": {"message": t("tool.exec.msg.local_mode_disabled")}}
-            if not self._confirm_action(
-                t("tool.exec.msg.confirm_title"),
-                t("tool.exec.msg.local_mode_confirm_body", command=command),
-            ):
-                return {"status": "error", "data": {"message": t("tool.exec.msg.user_cancelled")}}
+            if self._exec_require_confirmation:
+                if not self._confirm_action:
+                    return {"status": "error", "data": {"message": t("tool.exec.msg.local_mode_disabled")}}
+                if not self._confirm_action(
+                    t("tool.exec.msg.confirm_title"),
+                    t("tool.exec.msg.local_mode_confirm_body", command=command),
+                ):
+                    return {"status": "error", "data": {"message": t("tool.exec.msg.user_cancelled")}}
         else:
             try:
                 restricted_args = build_restricted_argv(command, cwd)

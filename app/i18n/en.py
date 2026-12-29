@@ -524,6 +524,7 @@ EN: dict[str, str] = {
     "settings.tools.execModeRestricted": "Restricted mode",
     "settings.tools.execModeLocal": "Local mode",
     "settings.tools.execModeHint": "Restricted mode allows approved programs only, and blocks PowerShell, pipelines, and paths outside the workspace. Local mode keeps full shell access and asks for confirmation every time.",
+    "settings.tools.execRequireConfirmation": "Confirm before local-mode execution",
     "settings.tools.chooseSaveDir": "Choose file save directory",
 
     # ── Settings: Archived page ──

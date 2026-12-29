@@ -215,6 +215,9 @@ class AppConfig(QConfig):
     execMode = OptionsConfigItem(
         "Tools", "ExecMode", "restricted", OptionsValidator(["restricted", "local"]),
     )
+    execRequireConfirmation = ConfigItem(
+        "Tools", "ExecRequireConfirmation", True, BoolValidator(),
+    )
     saveDir = ConfigItem("Tools", "SaveDir", "")
     toolStates = ConfigItem("Tools", "ToolStates", {})
     # 是否已对全新用户播种过高风险工具的默认关闭状态（只播种一次，之后尊重用户选择）。
