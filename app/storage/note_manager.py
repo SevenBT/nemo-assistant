@@ -26,6 +26,7 @@ from app.storage.note_tag_operations import NoteTagOperations
 from app.storage.note_trash_operations import NoteTrashOperations
 from app.storage.note_vault_sync import NoteVaultSync
 from app.storage.note_content_operations import NoteContentOperations
+from app.storage.note_operation_journal import NoteOperationJournal
 from app.storage.sticky_store import StickyStore
 from app.config.config import DATA_DIR, NOTES_IMAGES_DIR, NOTES_VAULT_DIR, cfg
 
@@ -61,6 +62,8 @@ class NoteManager(StickyStore):
             configured = cfg.get(cfg.noteVaultPath) if self._uses_app_vault else None
             vault_dir = configured or (NOTES_VAULT_DIR if self._uses_app_vault else self.db.db_path.parent / "vault")
         self.vault = MarkdownVault(vault_dir)
+        self._operation_journal = NoteOperationJournal(Path(self.db.db_path).parent)
+        self._unresolved_operation_ids: set[str] = set()
         self._legacy_images_dir = NOTES_IMAGES_DIR
         self._vault_syncing = False
         self._last_vault_sync = 0.0
@@ -70,6 +73,7 @@ class NoteManager(StickyStore):
         self._trash_operations = NoteTrashOperations(self)
         self._vault_sync = NoteVaultSync(self)
         self._content_operations = NoteContentOperations(self)
+        self._recover_pending_operations()
         self._backup_legacy_note_bodies()
         self.migrate_html_to_markdown()
         self._prepare_legacy_folders()
@@ -227,9 +231,44 @@ class NoteManager(StickyStore):
     def migrate_html_to_markdown(self):
         return self._vault_sync.migrate_html_to_markdown()
 
+    def _recover_pending_operations(self) -> None:
+        """Finish purge operations interrupted between vault and SQLite commits."""
+        for record in self._operation_journal.pending():
+            if record.get("name") != "purge":
+                continue
+            operation_id = record.get("id")
+            details = record["details"]
+            try:
+                note_id = int(details["note_id"])
+                trash_path = self.vault.resolve_path(details["trash_path"])
+                if trash_path.is_file():
+                    self.vault.purge(trash_path)
+                with self.db.get_connection() as conn:
+                    conn.execute(
+                        "DELETE FROM sticky_settings WHERE note_id=?", (note_id,)
+                    )
+                    conn.execute(
+                        "DELETE FROM sticky_reminders WHERE note_id=?", (note_id,)
+                    )
+                    conn.execute(
+                        "DELETE FROM notes WHERE id=? AND is_deleted=1", (note_id,)
+                    )
+                    conn.commit()
+                if self._is_file_note(
+                    details.get("note_type", "note")
+                ):
+                    from app.storage.note_conversation_store import NoteConversationStore
+
+                    NoteConversationStore(self.vault.root).clear(note_id)
+            except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
+                logger.exception("Could not recover note operation %s", operation_id)
+                if isinstance(operation_id, str):
+                    self._unresolved_operation_ids.add(operation_id)
+
     @_serialized_vault_operation
     def sync_vault(self, *, force: bool = True) -> None:
-        return self._vault_sync.sync_vault(force=force)
+        self._vault_sync.sync_vault(force=force)
+        self._operation_journal.clear_except(self._unresolved_operation_ids)
 
     def _row_for_id(self, note_id: int):
         with self.db.get_connection() as conn:

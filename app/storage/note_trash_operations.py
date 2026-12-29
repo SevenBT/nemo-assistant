@@ -108,42 +108,34 @@ class NoteTrashOperations:
             return
         if note is not None and manager._is_file_note(note.note_type) and note.source_path:
             trash_path = manager.vault.resolve_path(note.source_path)
-            if trash_path.is_file():
-                manager.vault.purge(trash_path)
-        with manager.db.get_connection() as conn:
-            conn.execute("DELETE FROM sticky_settings WHERE note_id=?", (note_id,))
-            conn.execute("DELETE FROM sticky_reminders WHERE note_id=?", (note_id,))
-            conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
-            conn.commit()
-        if note is not None and manager._is_file_note(note.note_type):
+            with manager._operation_journal.operation(
+                "purge",
+                note_id=note_id,
+                note_type=note.note_type,
+                trash_path=manager.vault.relative_path(trash_path),
+            ):
+                if trash_path.is_file():
+                    manager.vault.purge(trash_path)
+                with manager.db.get_connection() as conn:
+                    conn.execute("DELETE FROM sticky_settings WHERE note_id=?", (note_id,))
+                    conn.execute("DELETE FROM sticky_reminders WHERE note_id=?", (note_id,))
+                    conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
+                    conn.commit()
+                from app.storage.note_conversation_store import NoteConversationStore
+
+                NoteConversationStore(manager.vault.root).clear(note_id)
+        else:
+            with manager.db.get_connection() as conn:
+                conn.execute("DELETE FROM sticky_settings WHERE note_id=?", (note_id,))
+                conn.execute("DELETE FROM sticky_reminders WHERE note_id=?", (note_id,))
+                conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
+                conn.commit()
+        if note is not None and manager._is_file_note(note.note_type) and not note.source_path:
             from app.storage.note_conversation_store import NoteConversationStore
 
             NoteConversationStore(manager.vault.root).clear(note_id)
 
     def purge_all(self) -> None:
         manager = self._manager
-        trashed_notes = self.get_trash()
-        file_note_ids = []
-        for note in trashed_notes:
-            if manager._is_file_note(note.note_type) and note.source_path:
-                trash_path = manager.vault.resolve_path(note.source_path)
-                if trash_path.is_file():
-                    manager.vault.purge(trash_path)
-                file_note_ids.append(note.id)
-        with manager.db.get_connection() as conn:
-            conn.execute(
-                "DELETE FROM sticky_settings WHERE note_id IN "
-                "(SELECT id FROM notes WHERE is_deleted=1)"
-            )
-            conn.execute(
-                "DELETE FROM sticky_reminders WHERE note_id IN "
-                "(SELECT id FROM notes WHERE is_deleted=1)"
-            )
-            conn.execute("DELETE FROM notes WHERE is_deleted=1")
-            conn.commit()
-        if file_note_ids:
-            from app.storage.note_conversation_store import NoteConversationStore
-
-            store = NoteConversationStore(manager.vault.root)
-            for note_id in file_note_ids:
-                store.clear(note_id)
+        for note in self.get_trash():
+            self.purge(note.id)

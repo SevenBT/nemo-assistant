@@ -402,6 +402,41 @@ def test_sync_recovers_note_files_left_in_vault_trash(tmp_path):
     assert trashed.source_path == notes.vault.relative_path(trash_path)
 
 
+def test_sync_removes_index_row_when_trashed_file_was_purged_first(tmp_path):
+    database = DatabaseManager(tmp_path / "notes.db")
+    notes = NoteManager(database, vault_dir=tmp_path / "vault")
+    note = notes.create("Interrupted purge", "Remove the index too")
+    notes.delete(note.id)
+    trash_path = notes.vault.resolve_path(notes.get_trash()[0].source_path)
+
+    notes.vault.purge(trash_path)
+    notes.sync_vault()
+
+    with database.get_connection() as conn:
+        assert conn.execute("SELECT 1 FROM notes WHERE id=?", (note.id,)).fetchone() is None
+    assert notes.trash_count() == 0
+
+
+def test_startup_recovers_purge_after_vault_delete(tmp_path):
+    db_path = tmp_path / "notes.db"
+    vault_path = tmp_path / "vault"
+    notes = NoteManager(DatabaseManager(db_path), vault_dir=vault_path)
+    note = notes.create("Recover purge", "Finish the interrupted operation")
+    notes.delete(note.id)
+    trash_path = notes.vault.resolve_path(notes.get_trash()[0].source_path)
+    operation_id = notes._operation_journal.begin(
+        "purge",
+        {"note_id": note.id, "trash_path": notes.vault.relative_path(trash_path)},
+    )
+    notes.vault.purge(trash_path)
+
+    recovered = NoteManager(DatabaseManager(db_path), vault_dir=vault_path)
+
+    assert recovered.get(note.id) is None
+    assert recovered.trash_count() == 0
+    assert not (recovered._operation_journal.root / f"{operation_id}.json").exists()
+
+
 def test_restore_uses_a_safe_filename_when_the_original_path_was_reused(tmp_path):
     notes = NoteManager(DatabaseManager(tmp_path / "notes.db"))
     deleted = notes.create("Reused", "From trash")
