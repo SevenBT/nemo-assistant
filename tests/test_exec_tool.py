@@ -1,10 +1,12 @@
 """ExecTool.execute 校验分支测试 — 不实际执行子进程，只覆盖前置校验与确认逻辑。"""
 import tempfile
 import unittest
+import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
-from app.tools.exec_tool import ExecTool
+from app.tools.exec_tool import ExecTool, _build_restricted_env
 
 
 class ExecToolValidationTest(unittest.TestCase):
@@ -79,6 +81,40 @@ class ExecToolValidationTest(unittest.TestCase):
         self.assertEqual(result["status"], "error")
         self.assertIn("shell syntax", result["data"]["message"])
 
+    def test_restricted_mode_blocks_interpreters(self):
+        for command in ("python script.py", "pytest tests", "uv run pytest"):
+            with self.subTest(command=command):
+                result = ExecTool(workspace=self.ws).execute({"command": command})
+                self.assertEqual(result["status"], "error")
+                self.assertIn("restricted mode", result["data"]["message"].lower())
+
+    def test_restricted_mode_blocks_rg_preprocessors(self):
+        result = ExecTool(workspace=self.ws).execute({
+            "command": "rg --pre python secret.txt",
+        })
+        self.assertEqual(result["status"], "error")
+        self.assertIn("restricted mode", result["data"]["message"])
+
+    def test_restricted_mode_blocks_git_mutation_and_findstr_file_lists(self):
+        for command in ("git commit -am update", "git -c alias.x=show status", "findstr /G:patterns.txt text.txt"):
+            with self.subTest(command=command):
+                result = ExecTool(workspace=self.ws).execute({"command": command})
+                self.assertEqual(result["status"], "error")
+                self.assertIn("restricted mode", result["data"]["message"].lower())
+
+    def test_restricted_mode_blocks_absolute_executables(self):
+        result = ExecTool(workspace=self.ws).execute({
+            "command": f'"{sys.executable}" --version',
+        })
+        self.assertEqual(result["status"], "error")
+        self.assertIn("restricted mode", result["data"]["message"])
+
+    def test_restricted_environment_excludes_provider_secrets(self):
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "secret", "NEMO_TEST_TOKEN": "token"}, clear=False):
+            env = _build_restricted_env()
+        self.assertNotIn("OPENAI_API_KEY", env)
+        self.assertNotIn("NEMO_TEST_TOKEN", env)
+
     def test_local_mode_is_disabled_without_confirmation(self):
         result = ExecTool(workspace=self.ws, exec_mode="local").execute({
             "command": "echo hi",
@@ -102,11 +138,18 @@ class ExecToolValidationTest(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertIn("hello", result["data"]["stdout"])
 
-    def test_restricted_mode_times_out_a_workspace_process(self):
-        script = self.ws / "slow.py"
-        script.write_text("import time\ntime.sleep(2)\n", encoding="utf-8")
-        command = f'"{sys.executable}" "{script.name}"'
-        result = ExecTool(workspace=self.ws).execute({"command": command, "timeout": 1})
+    def test_restricted_mode_handles_process_timeout(self):
+        with patch(
+            "app.tools.exec_tool._resolve_restricted_executable",
+            return_value="rg",
+        ), patch(
+            "app.tools.exec_tool.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(["rg", "pattern"], 1),
+        ):
+            result = ExecTool(workspace=self.ws).execute({
+                "command": "rg pattern .",
+                "timeout": 1,
+            })
         self.assertEqual(result["status"], "error")
         self.assertTrue(result["data"]["timed_out"])
 

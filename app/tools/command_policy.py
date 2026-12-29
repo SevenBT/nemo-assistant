@@ -12,10 +12,18 @@ LOCAL_MODE = "local"
 EXEC_MODES = (RESTRICTED_MODE, LOCAL_MODE)
 
 _ALLOWED_EXECUTABLES = frozenset({
-    "echo", "findstr", "git", "py", "pytest", "python", "python3", "rg", "uv", "where",
+    "echo", "findstr", "git", "rg", "where",
 })
 _BLOCKED_EXECUTABLES = frozenset({"bash", "cmd", "powershell", "pwsh", "sh", "wsl"})
 _SHELL_META = re.compile(r"[|&;<>`\r\n]")
+_GIT_READ_ONLY_COMMANDS = frozenset({"branch", "diff", "log", "rev-parse", "show", "status"})
+_GIT_BLOCKED_OPTIONS = (
+    "-c", "--config", "--config-env", "--exec-path", "--git-dir", "--work-tree",
+    "--namespace", "--paginate", "--no-pager", "--receive-pack", "--upload-pack",
+    "--ext-diff", "--textconv", "--output",
+)
+_RG_BLOCKED_OPTIONS = ("--pre", "--pre-glob", "--hostname-bin")
+_FINDSTR_BLOCKED_OPTIONS = ("/G:", "/F:")
 
 
 def normalize_exec_mode(value: str | None) -> str:
@@ -36,19 +44,46 @@ def build_restricted_argv(command: str, workspace: Path) -> list[str]:
 
     tokens = [_strip_windows_quotes(token) for token in tokens]
     executable = Path(tokens[0]).name.casefold()
+    if _has_path_separator(tokens[0]):
+        raise ValueError("absolute executable paths are disabled in restricted mode")
     if executable.endswith(".exe"):
         executable = executable[:-4]
     if executable in _BLOCKED_EXECUTABLES or executable not in _ALLOWED_EXECUTABLES:
         raise ValueError(f"executable is not allowed in restricted mode: {tokens[0]}")
 
-    if executable in {"py", "python", "python3"} and any(
-        token in {"-c", "-m"} for token in tokens[1:]
-    ):
-        raise ValueError("inline and module Python execution are disabled in restricted mode")
-
     for token in tokens[1:]:
         _validate_path_token(token, workspace)
+        if not token.startswith("-") and (workspace / token).exists():
+            _validate_path_token(token, workspace)
+    _validate_command_shape(executable, tokens[1:])
     return tokens
+
+
+def _validate_command_shape(executable: str, arguments: list[str]) -> None:
+    if executable == "git":
+        if not arguments or arguments[0].startswith("-"):
+            raise ValueError("git requires a read-only subcommand in restricted mode")
+        if arguments[0] not in _GIT_READ_ONLY_COMMANDS:
+            raise ValueError("git subcommand is not allowed in restricted mode")
+        if any(
+            argument == option or argument.startswith(option + "=")
+            for argument in arguments
+            for option in _GIT_BLOCKED_OPTIONS
+        ):
+            raise ValueError("git option is not allowed in restricted mode")
+    elif executable == "rg":
+        if any(
+            argument == option or argument.startswith(option + "=")
+            for argument in arguments
+            for option in _RG_BLOCKED_OPTIONS
+        ):
+            raise ValueError("rg preprocessing is not allowed in restricted mode")
+    elif executable == "findstr":
+        if any(argument.upper().startswith(option) for argument in arguments for option in _FINDSTR_BLOCKED_OPTIONS):
+            raise ValueError("findstr file-list options are not allowed in restricted mode")
+    elif executable == "where":
+        if any(argument.casefold() == "/r" or argument.casefold().startswith("/r:") for argument in arguments):
+            raise ValueError("recursive where searches are not allowed in restricted mode")
 
 
 def _validate_path_token(token: str, workspace: Path) -> None:
@@ -76,3 +111,7 @@ def _strip_windows_quotes(value: str) -> str:
     if len(value) >= 2 and value[0] == value[-1] == '"':
         return value[1:-1]
     return value
+
+
+def _has_path_separator(value: str) -> bool:
+    return "/" in value or "\\" in value or bool(re.match(r"^[A-Za-z]:", value))

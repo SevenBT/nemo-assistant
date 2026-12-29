@@ -37,7 +37,7 @@ The following tool classes need extra care:
 
 Users can enable tools as needed in **Settings → Tools**.
 
-The `exec` tool uses Restricted mode by default. Restricted mode allows only approved executables, rejects PowerShell and shell operators, and validates path arguments against the configured workspace. Local mode preserves full shell execution and asks for confirmation by default. Users can disable that confirmation in Settings → Tools. Local mode grants the current user's process permissions and does not provide a workspace sandbox.
+The `exec` tool uses Restricted mode by default. Restricted mode allows a small set of read-only commands, blocks interpreters and test runners, rejects PowerShell and shell operators, rejects Git mutation and external-preprocessor options, resolves binaries outside the workspace, sanitizes child environment variables, and validates path arguments against the configured workspace. Local mode preserves full shell execution and asks for confirmation by default. Users can disable that confirmation in Settings → Tools. Local mode grants the current user's process permissions and does not provide a workspace sandbox.
 
 ## Current Defaults
 

@@ -1,16 +1,15 @@
-"""
-Shell 命令执行工具 — 在 workspace 内执行系统命令。
+"""Shell command execution with restricted and local modes.
 
-安全机制：
-  - 工作目录限制在 workspace 内
-  - 危险命令匹配 deny_patterns 时触发用户确认
-  - 执行超时保护
-  - 输出长度截断
+Restricted mode uses a small read-only command allowlist, a sanitized child
+environment, workspace path checks, timeout handling, and output truncation.
+Local mode retains the user's full shell and current process permissions.
 """
 from __future__ import annotations
 
 import subprocess
 import sys
+import os
+import shutil
 from pathlib import Path
 from typing import Any, Callable, TYPE_CHECKING
 
@@ -27,6 +26,12 @@ if TYPE_CHECKING:
 _DEFAULT_TIMEOUT = 60
 _MAX_TIMEOUT = 300
 _MAX_OUTPUT = 32_000  # stdout/stderr 各最大字符数
+_SAFE_ENV_KEYS_WINDOWS = (
+    "SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "PATH", "PATHEXT",
+    "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+)
+_SAFE_ENV_KEYS_UNIX = ("HOME", "LANG", "LC_ALL", "TERM", "PATH", "TMPDIR")
 
 
 class ExecTool(BuiltinTool):
@@ -119,6 +124,14 @@ class ExecTool(BuiltinTool):
                     "data": {"message": t("tool.exec.msg.restricted_blocked", reason=str(exc))},
                 }
 
+            executable_path = _resolve_restricted_executable(restricted_args[0], self._workspace)
+            if executable_path is None:
+                return {
+                    "status": "error",
+                    "data": {"message": t("tool.exec.msg.restricted_blocked", reason="executable is not available")},
+                }
+            restricted_args[0] = executable_path
+
         # 执行
         # Windows 用 cmd，其他用 bash
         if self._exec_mode == LOCAL_MODE and sys.platform == "win32":
@@ -152,6 +165,7 @@ class ExecTool(BuiltinTool):
                 cwd=str(cwd),
                 encoding="utf-8",
                 errors="replace",
+                env=_build_restricted_env() if self._exec_mode != LOCAL_MODE else None,
             )
         except subprocess.TimeoutExpired:
             return {
@@ -176,3 +190,30 @@ class ExecTool(BuiltinTool):
                 "stderr_truncated": stderr_truncated,
             },
         }
+
+
+def _resolve_restricted_executable(executable: str, workspace: Path) -> str | None:
+    """Resolve allowlisted binaries without allowing workspace shadowing."""
+    if executable.casefold() == "echo":
+        return executable
+    resolved = shutil.which(executable, path=os.environ.get("PATH", ""))
+    if not resolved:
+        return None
+    try:
+        if Path(resolved).resolve().is_relative_to(workspace.resolve()):
+            return None
+    except (OSError, ValueError):
+        return None
+    return resolved
+
+
+def _build_restricted_env() -> dict[str, str]:
+    keys = _SAFE_ENV_KEYS_WINDOWS if sys.platform == "win32" else _SAFE_ENV_KEYS_UNIX
+    env = {key: os.environ[key] for key in keys if key in os.environ}
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["GIT_PAGER"] = "cat"
+    if sys.platform == "win32" and "SYSTEMROOT" not in env:
+        env["SYSTEMROOT"] = r"C:\Windows"
+    return env
