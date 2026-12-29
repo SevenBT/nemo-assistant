@@ -107,9 +107,7 @@ from PyQt6.QtWidgets import QApplication
 
 from app.config.config import cfg
 from app.content.ocr_engine import get_shared_ocr_engine_service
-from app.storage.note_manager import NoteManager
-from app.desktop.scheduler import SchedulerManager
-from app.storage.session_manager import SessionManager
+from app.desktop.runtime import DesktopRuntime
 from app.ui.main_window import MainWindow
 from app.ui.style import apply_theme
 
@@ -148,12 +146,9 @@ def main():
     custom_qss = apply_theme(cfg.get(cfg.theme))
     app.setStyleSheet(custom_qss)
     get_shared_ocr_engine_service().warm_async()
-    sessions = SessionManager()
-    notes = NoteManager()
-    scheduler = SchedulerManager()
-    scheduler.start()
-
-    window = MainWindow(sessions, scheduler, notes)
+    runtime = DesktopRuntime.create()
+    window = MainWindow(runtime)
+    runtime.start()
     window.setWindowIcon(icon)
     # FluentWindow 构造函数会重置内部样式，需要重新应用主题
     custom_qss = apply_theme(cfg.get(cfg.theme))
@@ -161,7 +156,7 @@ def main():
     QTimer.singleShot(0, window.prepare_first_show)
 
     exit_code = app.exec()
-    scheduler.stop()
+    runtime.close()
     sys.exit(exit_code)
 
 

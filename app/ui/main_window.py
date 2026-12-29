@@ -15,7 +15,6 @@ Layout:
 """
 import logging
 import threading
-from pathlib import Path
 
 from PyQt6.QtCore import QDeadlineTimer, QEvent, QRect, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QCursor
@@ -32,16 +31,9 @@ from PyQt6.QtWidgets import (
 from app.config.config import cfg
 from app.i18n import t
 from app.conversation.conversation_prompt_builder import ConversationPromptBuilder
-from app.llm.llm_gateway import LLMGateway
-from app.storage.note_manager import NoteManager
 from app.content.ocr_engine import OcrEngineState, get_shared_ocr_engine_service
-from app.desktop.scheduler import SchedulerManager
-from app.storage.session_manager import SessionManager
-from app.observability.trace_store import TraceStore
+from app.desktop.runtime import DesktopRuntime
 from app.models.session import SOURCE_MANUAL
-from app.tools.context import ToolContext, ToolEvents
-from app.tools.loader import load_builtin_tools
-from app.tools.registry import DEFAULT_OFF_TOOLS, ToolRegistry
 from app.ui.chat_session_controller import ChatSessionController
 from app.ui.chat_widget import ChatWidget
 from app.ui.edge_snap import EdgeSnapManager
@@ -95,9 +87,9 @@ class MainWindow(FluentWindow):
 
     def __init__(
         self,
-        session_mgr: SessionManager,
-        scheduler: SchedulerManager,
-        note_mgr: NoteManager,
+        runtime: DesktopRuntime,
+        scheduler=None,
+        note_mgr=None,
     ):
         super().__init__()
         # 替换 FluentWindow 默认的 FluentTitleBar。
@@ -117,15 +109,26 @@ class MainWindow(FluentWindow):
             btn.hide()
             btn.deleteLater()
 
-        self._sessions = session_mgr
-        self._scheduler = scheduler
-        self._notes = note_mgr
-        self._registry = ToolRegistry()
-        # 统一 trace 存储：贯穿 LLM 调用与工具调用，落独立 traces.db。
-        self._trace_store = TraceStore()
-        # 启动时清理一次历史 trace，防止 traces.db 无限增长耗尽磁盘。
-        self._trace_store.prune()
-        self._llm_gateway = LLMGateway(trace_sink=self._trace_store)
+        if isinstance(runtime, DesktopRuntime):
+            desktop_runtime = runtime
+        else:
+            if scheduler is None or note_mgr is None:
+                raise TypeError("MainWindow requires a DesktopRuntime")
+            desktop_runtime = DesktopRuntime(
+                session_mgr=runtime,
+                scheduler=scheduler,
+                note_mgr=note_mgr,
+            )
+        self._runtime = desktop_runtime
+        self._sessions = desktop_runtime.sessions
+        self._scheduler = desktop_runtime.scheduler
+        self._notes = desktop_runtime.notes
+        self._registry = desktop_runtime.registry
+        self._trace_store = desktop_runtime.trace_store
+        self._llm_gateway = desktop_runtime.llm_gateway
+        self._memory_mgr = desktop_runtime.memory
+        self._consolidator = desktop_runtime.consolidator
+        self._dream = desktop_runtime.dream
         self._ocr_engine_service = get_shared_ocr_engine_service()
         self._snap_mgr: EdgeSnapManager | None = None
 
@@ -168,6 +171,7 @@ class MainWindow(FluentWindow):
             tool_status=self._tool_status,
             consolidator=self._consolidator,
             trace_store=self._trace_store,
+            agent_worker_factory=self._runtime.agent_worker_factory,
         )
         self._chat_session_controller.chat_view_requested.connect(
             lambda: self._switch_view(0)
@@ -212,68 +216,19 @@ class MainWindow(FluentWindow):
     # ──────────────────────────────────────────── window setup
     # ──────────────────────────────────────────── window setup
     def _init_tools(self):
-        """初始化并加载内置工具。"""
-        # workspace：用户配置 > 默认 ~/Documents
-        ws_str = cfg.get(cfg.toolWorkspace)
-        workspace = Path(ws_str) if ws_str else Path.home() / "Documents"
-
-        # 记忆管理器（与 NoteManager 共用同一个 DatabaseManager）
-        from app.storage.memory_manager import MemoryManager
-        self._memory_mgr = MemoryManager(self._notes.db)
-
-        ctx = ToolContext(
-            config=cfg,
-            workspace=workspace,
-            note_mgr=self._notes,
-            scheduler=self._scheduler,
-            llm_gateway=self._llm_gateway,
-            events=ToolEvents(
-                note_created=self._note_created_signal.emit,
-            ),
-            confirm_action=self._confirm_action,
-            exec_mode=cfg.get(cfg.execMode),
-            exec_require_confirmation=cfg.get(cfg.execRequireConfirmation),
-            extra={"memory_mgr": self._memory_mgr},
-        )
-        load_builtin_tools(ctx, self._registry)
-        from app.canvas.chat_creation import CreateCanvasFromChatTool
-        from app.storage.canvas_store import CanvasDocumentStore
         from app.ui.canvas_conversion import CanvasConversionHost
 
-        self._canvas_store = CanvasDocumentStore()
         self._canvas_conversion = CanvasConversionHost(self)
-        self._registry.register(CreateCanvasFromChatTool(
-            self._canvas_store, self._canvas_conversion.convert,
-        ))
-        # 全新用户首次启动：把高风险/有成本工具播种为默认关闭（只播一次，
-        # 之后尊重用户在设置页的选择）。必须在 apply_saved_states 之前，
-        # 让播种的默认值一并生效。
-        states = cfg.get(cfg.toolStates)
-        if not cfg.get(cfg.toolDefaultsSeeded):
-            states = self._registry.seed_default_off(DEFAULT_OFF_TOOLS, states)
-            cfg.set(cfg.toolStates, states)
-            cfg.set(cfg.toolDefaultsSeeded, True)
-        # 应用持久化的工具开关状态，使设置中的选择在首次请求前生效。
-        self._registry.apply_saved_states(states)
+        self._canvas_store = self._runtime.canvas_store
+        self._runtime.initialize_tools(
+            confirm_action=self._confirm_action,
+            note_created=self._note_created_signal.emit,
+            scheduler_result=self._on_scheduler_result,
+            canvas_conversion=self._canvas_conversion.convert,
+        )
 
     def _init_memory(self):
         """初始化记忆系统：Consolidator + Dream 定时器。"""
-        from app.conversation.consolidator import Consolidator
-        from app.conversation.dream import Dream
-
-        # 获取当前模型名称用于上下文管理
-        model = cfg.get(cfg.litellmDefaultModel) or "default"
-
-        self._consolidator = Consolidator(
-            llm_gateway=self._llm_gateway,
-            memory_mgr=self._memory_mgr,
-            model=model,
-        )
-        self._dream = Dream(
-            llm_gateway=self._llm_gateway,
-            memory_mgr=self._memory_mgr,
-        )
-
         # Dream 定时器：每小时执行一次
         self._dream_timer = QTimer(self)
         self._dream_timer.timeout.connect(self._run_dream)
@@ -1393,7 +1348,7 @@ class MainWindow(FluentWindow):
         self._chat_session_controller.cleanup()
         if hasattr(self, "_canvas_conversion"):
             self._canvas_conversion.shutdown()
-        self._llm_gateway.close()
+        self._runtime.close()
         self._selection_controller.cleanup()
         return True
 

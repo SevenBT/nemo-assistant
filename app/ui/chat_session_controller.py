@@ -7,7 +7,6 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 from app.adapters.agent.tools import CHAT_CORE_TOOLS, CHAT_TOOL_GROUPS, ScopedRegistryToolRuntime
 from app.config.config import cfg
-from app.desktop.agent_factory import create_agent_worker
 from app.desktop.agent_thread import AgentThread
 from app.i18n import t, all_translations
 from app.models.message import Message, MessageRole, ToolCall
@@ -57,6 +56,7 @@ class ChatSessionController(QObject):
         tool_status,
         consolidator=None,
         trace_store=None,
+        agent_worker_factory=None,
     ):
         super().__init__(parent)
         self._parent = parent
@@ -70,6 +70,11 @@ class ChatSessionController(QObject):
         self._tool_status = tool_status
         self._consolidator = consolidator
         self._trace_store = trace_store
+        if agent_worker_factory is None:
+            from app.desktop.agent_factory import create_agent_worker
+
+            agent_worker_factory = create_agent_worker
+        self._agent_worker_factory = agent_worker_factory
 
         self._current_session_id: str | None = None
         self._workers: dict[str, AgentThread] = {}
@@ -433,7 +438,7 @@ class ChatSessionController(QObject):
             retain_loaded_tools=partial(self._sessions.remember_loaded_tools, sid),
         )
 
-        worker = create_agent_worker(
+        worker = self._agent_worker_factory(
             llm_gateway=self._llm,
             registry=self._registry,
             api_messages=api_msgs,
