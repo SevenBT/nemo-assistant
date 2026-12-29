@@ -14,7 +14,7 @@ from threading import Lock, Thread
 from urllib.parse import quote, unquote, urlsplit
 
 from PyQt6.QtCore import QMetaObject, QObject, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices, QPainter, QPalette
+from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices, QPainter, QPalette, QPixmap
 from PyQt6.QtQuickWidgets import QQuickWidget
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineCore import (
@@ -25,7 +25,7 @@ from PyQt6.QtWebEngineCore import (
     QWebEngineUrlRequestInterceptor,
 )
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QApplication, QLabel, QStackedLayout, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QStackedLayout, QWidget
 from qfluentwidgets import Theme
 
 from app.config.runtime_paths import BUNDLE_DIR
@@ -417,10 +417,20 @@ def _stop_server(server: ThreadingHTTPServer, thread: Thread) -> None:
 
 
 class _EditorCover(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._snapshot = QPixmap()
+
+    def set_snapshot(self, snapshot: QPixmap) -> None:
+        self._snapshot = snapshot if not snapshot.isNull() else QPixmap()
+        self.update()
+
     def paintEvent(self, event) -> None:
         # autoFillBackground would let Qt skip drawing the view underneath.
         painter = QPainter(self)
         painter.fillRect(event.rect(), self.palette().window())
+        if not self._snapshot.isNull():
+            painter.drawPixmap(self.rect(), self._snapshot)
 
 
 class NoteEditorHost(QWidget):
@@ -476,6 +486,7 @@ class NoteEditorHost(QWidget):
         self._pre_render_frames = 0
         self._pre_rendered = False
         self._presented_once = False
+        self._resume_presentation_pending = False
         self._presentation_request = 0
         self._presentation_generation: int | None = None
         self._presentation_settling = False
@@ -525,6 +536,11 @@ class NoteEditorHost(QWidget):
         self._page.setWebChannel(self._channel)
 
         self._view = QWebEngineView(self)
+        # Qt WebEngine owns a native Chrome_WidgetWin_0 surface on Windows.
+        # Keep that surface off-screen while the workspace is preloading in the
+        # background. It becomes a normal child surface only when this host is
+        # actually shown inside the main window.
+        self._view.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         self._view.setPage(self._page)
         self._view.loadFinished.connect(self._on_load_finished)
         self._page.renderProcessTerminated.connect(self._on_load_failed)
@@ -542,9 +558,14 @@ class NoteEditorHost(QWidget):
         self.destroyed.connect(lambda *_: _stop_server(server, server_thread))
 
     def showEvent(self, event) -> None:
+        if self._view is not None:
+            self._view.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, False)
         super().showEvent(event)
         self.finish_pre_render()
         self._native_paint_surface()
+        if self._resume_presentation_pending:
+            self._cover.show()
+            self._cover.raise_()
         if self._retry_on_show:
             self._retry_on_show = False
             self._load_started = False
@@ -552,46 +573,23 @@ class NoteEditorHost(QWidget):
         self.start_loading()
 
     def hideEvent(self, event) -> None:
+        if self._presented_once and self._view is not None and self._cover.isHidden():
+            snapshot = self._view.grab()
+            if not snapshot.isNull():
+                self._cover.set_snapshot(snapshot)
+                self._resume_presentation_pending = True
         self._cancel_presentation()
+        if self._view is not None:
+            self._view.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         super().hideEvent(event)
 
     def pre_render(self) -> None:
-        """Warm the actual WebEngine view without displaying the main window."""
-        if (
-            QApplication.platformName() != "windows" or self.isVisible()
-            or self._load_started or self._view is None
-        ):
-            self.start_loading()
-            return
-        preview = QWidget(self, Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
-        preview.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
-        preview.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        preview.resize(self.window().size())
-        layout = QVBoxLayout(preview)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.layout().removeWidget(self._view)
-        layout.addWidget(self._view)
-        self._pre_render_window = preview
-        preview.show()
-        self._view.show()
+        """Warm the existing WebEngine child without creating a native window."""
         self.start_loading()
-        self._page.setVisible(True)
 
     def finish_pre_render(self) -> None:
-        """Return the live view to its editor, including when startup hits its deadline."""
-        preview = self._pre_render_window
-        if preview is None:
-            return
-        self._pre_render_window = None
-        self._pre_render_timer.stop()
-        preview.hide()
-        layout = self.layout()
-        layout.insertWidget(0, self._view)
-        layout.setCurrentWidget(self._cover)
-        self._view.show()
-        self._cover.raise_()
-        self._page.setVisible(self._view.isVisible())
-        preview.deleteLater()
+        """Compatibility hook for callers of the previous warm-up path."""
+        return
 
     def start_loading(self) -> None:
         """Start the editor page even when the workspace is hidden."""
@@ -687,7 +685,9 @@ class NoteEditorHost(QWidget):
         if not self.isVisible() or document_generation != self._document_generation:
             return
         self._presented_once = True
+        self._resume_presentation_pending = False
         self._cover.hide()
+        self._cover.set_snapshot(QPixmap())
         self.document_rendered.emit(document_generation)
 
     def _on_load_finished(self, ok: bool) -> None:

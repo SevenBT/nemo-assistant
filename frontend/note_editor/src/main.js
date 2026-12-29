@@ -1,11 +1,15 @@
 import { basicSetup } from "codemirror";
-import { markdown } from "@codemirror/lang-markdown";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorSelection, EditorState, Transaction } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { indentWithTab, isolateHistory } from "@codemirror/commands";
 import { tags } from "@lezer/highlight";
 import { createLivePreview } from "./live_preview.js";
+import { editableMarkdownSyntax } from "./editable_markdown.js";
+import { commitTableCell } from "./editable_table.js";
+import { commitSourceEditor } from "./source_editor.js";
+import { textSelectionHighlight } from "./text_selection.js";
 import "./style.css";
 
 const saveIndicator = document.querySelector("#save-indicator");
@@ -29,7 +33,20 @@ const labels = {
   waitingConnection: ["等待连接", "Waiting for host"],
   connectionError: ["无法连接笔记编辑器。", "Could not connect to the note editor."],
   image: ["图片", "Image"],
+  mermaid: ["Mermaid 图表", "Mermaid diagram"],
+  mermaidError: ["Mermaid 图表无法渲染，请检查源码", "Could not render the Mermaid diagram. Check its source."],
   task: ["待办", "Task"],
+  properties: ["笔记属性", "Properties"],
+  propertiesSource: ["编辑 YAML", "Edit YAML"],
+  addProperty: ["添加笔记属性", "Add property"],
+  propertyName: ["属性名称", "Property name"],
+  duplicateProperty: ["属性已存在", "This property already exists"],
+  addTag: ["添加标签", "Add tag"],
+  removeTag: ["移除标签", "Remove tag"],
+  editSource: ["编辑源码", "Edit source"],
+  editCell: ["编辑单元格", "Edit cell"],
+  invalidSource: ["内容格式有误，请检查后再保存。", "Check the source syntax before saving."],
+  sourceConflict: ["笔记已变化，请退出后重新编辑。", "The note changed. Exit and edit again."],
   imageSaveFailed: ["图片保存失败", "Image could not be saved"],
   agentConflict: ["笔记已变化，Agent 修改未应用", "The note changed. Agent changes were not applied."],
   agentApplied: ["Agent 修改已应用", "Agent changes applied"],
@@ -320,7 +337,8 @@ function loadDocument(
       ...(previousSelection ? { selection: previousSelection } : {}),
       extensions: [
         basicSetup,
-        markdown(),
+        textSelectionHighlight,
+        markdown({ base: markdownLanguage, extensions: editableMarkdownSyntax }),
         markdownHighlight,
         EditorView.lineWrapping,
         keymap.of([indentWithTab]),
@@ -328,6 +346,21 @@ function loadDocument(
           assetBase: activeAssetBase,
           imagePlaceholder: text("image"),
           taskLabel: text("task"),
+          propertiesLabel: text("properties"),
+          propertiesSourceLabel: text("propertiesSource"),
+          addPropertyLabel: text("addProperty"),
+          propertyNameLabel: text("propertyName"),
+          duplicatePropertyLabel: text("duplicateProperty"),
+          addTagLabel: text("addTag"),
+          removeTagLabel: text("removeTag"),
+          mermaidLabel: text("mermaid"),
+          mermaidErrorLabel: text("mermaidError"),
+          sourceLabels: {
+            edit: text("editSource"),
+            cell: text("editCell"),
+            invalid: text("invalidSource"),
+            conflict: text("sourceConflict"),
+          },
           openWikiLink: (target) => {
             if (bridge && typeof bridge.openWikiLink === "function") {
               bridge.openWikiLink(target);
@@ -353,7 +386,9 @@ function loadDocument(
               setSaveStatus(text("changesSent"), true);
             }
           };
-          if (update.transactions.some((transaction) => transaction.isUserEvent("input.task"))) {
+          if (update.transactions.some((transaction) => (
+            transaction.isUserEvent("input.task") || transaction.isUserEvent("input.source")
+          ))) {
             sendChanges();
           } else {
             saveTimer = window.setTimeout(sendChanges, 220);
@@ -424,6 +459,8 @@ function connectBridge(noteBridge) {
   if (bridge.assetBaseChanged && typeof bridge.assetBaseChanged.connect === "function") {
     bridge.assetBaseChanged.connect((assetBaseUrl) => {
       if (editor) {
+        commitTableCell(editor);
+        commitSourceEditor(editor);
         loadDocument(editor.state.doc.toString(), activeTitle, revision, assetBaseUrl, documentGeneration, true);
       }
     });
@@ -488,6 +525,8 @@ window.nemoNotes = {
     if (!editor) {
       return null;
     }
+    commitTableCell(editor);
+    commitSourceEditor(editor);
     const content = editor.state.doc.toString();
     if (bridge && typeof bridge.contentChanged === "function") {
       bridge.contentChanged(content, revision, documentGeneration);
@@ -522,6 +561,8 @@ window.nemoNotes = {
 window.addEventListener("beforeunload", () => {
   window.clearTimeout(saveTimer);
   if (bridge && editor && typeof bridge.contentChanged === "function") {
+    commitTableCell(editor);
+    commitSourceEditor(editor);
     bridge.contentChanged(editor.state.doc.toString(), revision, documentGeneration);
   }
 });

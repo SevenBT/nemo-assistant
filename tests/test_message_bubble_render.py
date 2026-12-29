@@ -34,6 +34,46 @@ class MessageBubbleStreamingRenderTest(_QtWidgetTestCase):
     def _ai_bubble(self) -> MessageBubble:
         return self.make_widget(MessageBubble, Message(role=MessageRole.ASSISTANT, content=""))
 
+    def test_user_bubble_uses_tight_text_height_for_vertical_centering(self):
+        bubble = self.make_widget(
+            MessageBubble,
+            Message(role=MessageRole.USER, content="你是谁"),
+        )
+        bubble.show()
+        QApplication.processEvents()
+
+        content = bubble._content
+        self.assertEqual(content.height(), max(20, content._tight_document_height()))
+        self.assertLess(content.height(), int(content.document().size().height()))
+        margins = bubble._frame.layout().contentsMargins()
+        self.assertEqual(margins.top(), margins.bottom())
+        self.assertEqual(
+            bubble._frame.height(),
+            content.height() + margins.top() + margins.bottom(),
+        )
+
+    def test_user_bubble_tight_height_keeps_multiline_text_unclipped(self):
+        bubble = self.make_widget(
+            MessageBubble,
+            Message(role=MessageRole.USER, content="第一行\n第二行\n第三行"),
+        )
+        bubble.show()
+        QApplication.processEvents()
+
+        content = bubble._content
+        document = content.document()
+        bottom = 0.0
+        block = document.begin()
+        while block.isValid():
+            bottom = max(
+                bottom,
+                document.documentLayout().blockBoundingRect(block).bottom(),
+            )
+            block = block.next()
+        self.assertGreater(bottom, 0)
+        self.assertGreaterEqual(content.height(), bottom)
+        self.assertEqual(content.height(), content._tight_document_height())
+
     def test_streaming_defers_render_and_coalesces(self):
         bubble = self._ai_bubble()
         with patch.object(bubble._content, "set_text") as set_text:

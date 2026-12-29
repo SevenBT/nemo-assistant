@@ -2,9 +2,10 @@
 
 import pytest
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QTextDocument
+from PyQt6.QtGui import QContextMenuEvent, QTextDocument
 from PyQt6.QtWidgets import (
-    QAbstractButton, QInputDialog, QLabel, QLineEdit, QMenu, QVBoxLayout, QWidget,
+    QAbstractButton, QApplication, QInputDialog, QLabel, QLineEdit, QMenu,
+    QVBoxLayout, QWidget,
 )
 
 from app.i18n import t
@@ -49,13 +50,40 @@ def _row_label(drawer, note_id, object_name):
 
 
 def _trigger_row_action(qtbot, drawer, note_id, action_key):
-    qtbot.waitUntil(lambda: note_id in _rows(drawer))
-    more = _rows(drawer)[note_id].findChild(QAbstractButton, "stickyDrawerMoreButton")
-    qtbot.mouseClick(more, Qt.MouseButton.LeftButton)
-    menu, = [menu for menu in more.findChildren(QMenu, "stickyDrawerRowMenu") if menu.isVisible()]
+    menu = _open_row_menu(qtbot, drawer, note_id)
     action = next(action for action in menu.actions() if action.text() == t(action_key))
     menu.close()
     action.trigger()
+
+
+def _open_row_menu(qtbot, drawer, note_id, *, target=None):
+    qtbot.waitUntil(lambda: note_id in _rows(drawer))
+    row = _rows(drawer)[note_id]
+    widget = target if target is not None else row.findChild(
+        QAbstractButton, "stickyDrawerOpenButton",
+    )
+    position = widget.rect().center()
+    event = QContextMenuEvent(
+        QContextMenuEvent.Reason.Mouse,
+        position,
+        widget.mapToGlobal(position),
+    )
+    QApplication.sendEvent(widget, event)
+    qtbot.waitUntil(
+        lambda: any(
+            menu.isVisible()
+            for menu in drawer.findChildren(QMenu, "stickyDrawerRowMenu")
+        )
+    )
+    return next(
+        menu for menu in drawer.findChildren(QMenu, "stickyDrawerRowMenu")
+        if menu.isVisible()
+    )
+
+
+def _content_browser(drawer, note_id):
+    row = _rows(drawer).get(note_id)
+    return row.findChild(QWidget, "stickyDrawerContent") if row is not None else None
 
 
 def test_drawer_search_opens_and_creates_desktop_stickies(desktop_drawer, notes, qtbot):
@@ -71,20 +99,59 @@ def test_drawer_search_opens_and_creates_desktop_stickies(desktop_drawer, notes,
     qtbot.waitUntil(lambda: set(_rows(drawer)) == {shopping.id})
     row = _rows(drawer)[shopping.id]
     assert row.findChild(QLabel, "stickyDrawerPreview").text() == "Buy coffee today"
-    assert row.findChild(QLabel, "stickyDrawerState").text() == t("sticky.filter.hidden")
+    assert row.findChild(QLabel, "stickyDrawerState") is None
+    assert row.findChild(QAbstractButton, "stickyDrawerMoreButton") is None
+    menu = _open_row_menu(qtbot, drawer, shopping.id, target=row)
+    assert any(
+        action.text() == t("sticky.drawer.showOnDesktop")
+        for action in menu.actions()
+    )
+    menu.close()
+
+    row = _rows(drawer)[shopping.id]
+    qtbot.mouseClick(row.findChild(QAbstractButton, "stickyDrawerOpenButton"), Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: _rows(drawer).get(shopping.id) is not None
+                    and _rows(drawer)[shopping.id].property("expanded") is True)
+    row = _rows(drawer)[shopping.id]
+    browser = _content_browser(drawer, shopping.id)
+    assert browser is not None
+    assert browser.toPlainText().strip() == "Buy coffee today"
+    assert not controller._windows
 
     qtbot.mouseClick(row.findChild(QAbstractButton, "stickyDrawerOpenButton"), Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: _rows(drawer).get(shopping.id) is not None
+                    and _rows(drawer)[shopping.id].property("expanded") is False)
+    assert _content_browser(drawer, shopping.id) is None
+
+    row = _rows(drawer)[shopping.id]
+    qtbot.mouseClick(row.findChild(QAbstractButton, "stickyDrawerOpenButton"), Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: _rows(drawer).get(shopping.id) is not None
+                    and _rows(drawer)[shopping.id].findChild(
+                        QAbstractButton, "stickyDrawerShowOnDesktopButton") is not None)
+    pin = _rows(drawer)[shopping.id].findChild(QAbstractButton, "stickyDrawerShowOnDesktopButton")
+    assert pin is not None
+    qtbot.mouseClick(pin, Qt.MouseButton.LeftButton)
     window, = controller._windows
     assert window._note_id == shopping.id
     assert window.isVisible()
     qtbot.waitUntil(
-        lambda: _row_label(drawer, shopping.id, "stickyDrawerState") == t("sticky.filter.visible")
+        lambda: _row_label(drawer, shopping.id, "stickyDrawerState")
+        == t("sticky.filter.visible")
     )
     _trigger_row_action(qtbot, drawer, shopping.id, "sticky.menu.hide")
+    qtbot.waitUntil(
+        lambda: not controller.is_note_visible(shopping.id)
+    )
     assert not window.isVisible()
     qtbot.waitUntil(
-        lambda: _row_label(drawer, shopping.id, "stickyDrawerState") == t("sticky.filter.hidden")
+        lambda: _row_label(drawer, shopping.id, "stickyDrawerState") is None
     )
+    menu = _open_row_menu(qtbot, drawer, shopping.id)
+    assert any(
+        action.text() == t("sticky.drawer.showOnDesktop")
+        for action in menu.actions()
+    )
+    menu.close()
 
     search.clear()
     qtbot.mouseClick(drawer.findChild(QAbstractButton, "stickyDrawerNewButton"), Qt.MouseButton.LeftButton)
@@ -94,6 +161,44 @@ def test_drawer_search_opens_and_creates_desktop_stickies(desktop_drawer, notes,
     assert controller._by_id[created.id].isVisible()
     with qtbot.waitSignal(drawer.close_requested):
         qtbot.mouseClick(drawer.findChild(QAbstractButton, "stickyDrawerCloseButton"), Qt.MouseButton.LeftButton)
+
+
+def test_drawer_expands_one_note_at_a_time_without_opening_desktop_windows(
+    desktop_drawer, notes, qtbot
+):
+    drawer, controller = desktop_drawer
+    first = notes.create("First", "<p>Line one</p><p>Line two</p>", "sticky")
+    second = notes.create("Second", "Plain note", "sticky")
+    drawer.refresh()
+    qtbot.waitUntil(lambda: set(_rows(drawer)) == {first.id, second.id})
+
+    qtbot.mouseClick(
+        _rows(drawer)[first.id].findChild(QAbstractButton, "stickyDrawerOpenButton"),
+        Qt.MouseButton.LeftButton,
+    )
+    qtbot.waitUntil(lambda: _rows(drawer).get(first.id) is not None
+                    and _rows(drawer)[first.id].property("expanded") is True)
+    assert "Line one" in _content_browser(drawer, first.id).toPlainText()
+    assert "Line two" in _content_browser(drawer, first.id).toPlainText()
+    assert not controller._windows
+
+    second_button = _rows(drawer)[second.id].findChild(QAbstractButton, "stickyDrawerOpenButton")
+    qtbot.mouseClick(second_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: _rows(drawer).get(second.id) is not None
+                    and _rows(drawer)[second.id].property("expanded") is True)
+    row_first = _rows(drawer)[first.id]
+    assert row_first is not None and row_first.property("expanded") is False
+    assert _content_browser(drawer, first.id) is None
+    assert _content_browser(drawer, second.id).toPlainText().strip() == "Plain note"
+    assert not controller._windows
+
+    search = drawer.findChild(QLineEdit, "stickyDrawerSearch")
+    search.setText("First")
+    qtbot.waitUntil(lambda: set(_rows(drawer)) == {first.id})
+    assert _rows(drawer)[first.id].property("expanded") is False
+    search.clear()
+    qtbot.waitUntil(lambda: set(_rows(drawer)) == {first.id, second.id})
+    assert all(row.property("expanded") is False for row in _rows(drawer).values())
 
 
 def test_drawer_operations_work_without_a_legacy_notes_panel(desktop_drawer, notes, qtbot, monkeypatch):
@@ -133,5 +238,5 @@ def test_drawer_operations_work_without_a_legacy_notes_panel(desktop_drawer, not
     controller.reconcile()
     assert _plain_text(notes.get(note_id).content) == "Latest text"
     qtbot.waitUntil(
-        lambda: _row_label(drawer, note_id, "stickyDrawerState") == t("sticky.filter.hidden")
+        lambda: not controller.is_note_visible(note_id)
     )

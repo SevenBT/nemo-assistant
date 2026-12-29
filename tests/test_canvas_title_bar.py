@@ -27,23 +27,23 @@ def test_editor_inline_file_buttons_invoke_host_actions(qtbot, tmp_path, monkeyp
         bar = window.menuWidget()
         assert [action.text() for action in bar.file_actions] == [
             t("canvas.action.import"), t("canvas.action.export"), t("canvas.action.exportNemo"), t("canvas.action.exportPng"),
-            t("canvas.ai.layoutAction"),
         ]
+        assert window._layout_action.text() == t("canvas.ai.layoutAction")
+        assert window._layout_action not in bar.file_actions
         assert bar.file_actions[0] is window._import_action
         buttons = [
             next(widget for widget in action.associatedObjects() if isinstance(widget, QToolButton))
             for action in bar.file_actions
         ]
-        for button in buttons[:4]:
+        for button in buttons:
             assert button.isVisible() and button.isEnabled()
             assert not bar.is_caption_at(button.mapTo(window, button.rect().center()))
-        assert buttons[4].isVisible() and not buttons[4].isEnabled()
         qtbot.mouseClick(buttons[0], Qt.MouseButton.LeftButton)
-        for button in buttons[1:4]:
+        for button in buttons[1:]:
             button.setFocus()
             qtbot.keyClick(button, Qt.Key.Key_Space)
         assert calls == ["_import_drawnix", "_export_drawnix", "_export_nemo_drawnix", "_request_png_export"]
-        assert not buttons[4].isEnabled()
+        assert not any(button.toolTip() == t("canvas.ai.layoutAction") for button in bar.findChildren(QToolButton))
     finally:
         window._shutdown_web_host()
 

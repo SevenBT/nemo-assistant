@@ -26,12 +26,13 @@ from PyQt6.QtCore import (
     QUrl,
     pyqtSignal,
 )
-from PyQt6.QtGui import QCloseEvent, QDesktopServices, QDrag, QKeySequence, QShortcut
+from PyQt6.QtGui import QCloseEvent, QCursor, QDesktopServices, QDrag, QKeySequence, QPalette, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -57,13 +58,35 @@ from qfluentwidgets import FluentIcon, TransparentToolButton
 from app.agent.agent_context import AgentContext
 from app.content.note_links import LinkUpdatePlan, plan_note_link_updates
 from app.desktop.agent_thread import AgentThread
+from app.config import config as app_config
 from app.config.config import cfg
+from app.conversation.attachment_content import (
+    build_attachment_content,
+    message_api_content,
+    prepend_text_to_content,
+)
 from app.i18n import t
 from app.models.note import Note
 from app.storage.markdown_vault import VaultConflictError
 from app.storage.note_conversation_store import NoteConversationStore
 from app.storage.note_manager import NoteManager
+from app.ui.sidebar_metrics import (
+    LIST_SIDEBAR_COLLAPSE_WIDTH,
+    LIST_SIDEBAR_DEFAULT_WIDTH,
+    LIST_SIDEBAR_MAX_WIDTH,
+    LIST_SIDEBAR_MIN_WIDTH,
+    normalize_sidebar_width,
+)
 from app.ui.note_ai_panel import NoteAIPanel
+from app.ui.notes_workspace_coordinator import (
+    NotesWorkspaceCoordinator,
+    _ExternalNoteChange,
+    _NoteAutosaveTask,
+    _NoteLoadTask,
+    _WorkspaceRefreshTask,
+    _WorkspaceSnapshot,
+    _read_workspace_snapshot,
+)
 from app.ui.note_editor_host import NoteEditorHost
 from app.ui.message_boxes import show_message
 from app.ui.style import get_current_theme, menu_stylesheet, set_text_role
@@ -71,169 +94,6 @@ from app.ui.style import get_current_theme, menu_stylesheet, set_text_role
 logger = logging.getLogger(__name__)
 _ROLE_NOTE_ID = Qt.ItemDataRole.UserRole
 _ROLE_KIND = Qt.ItemDataRole.UserRole + 1
-
-
-@dataclass(frozen=True)
-class _WorkspaceSnapshot:
-    request_id: int
-    vault_path: Path
-    watch_paths: frozenset[Path]
-    folders: tuple
-    all_notes: tuple[Note, ...]
-    visible_notes: tuple[Note, ...]
-    active_note: Note | None
-    select_first: bool
-
-
-class _WorkspaceRefreshSignals(QObject):
-    finished = pyqtSignal(object, object)
-
-
-def _read_workspace_snapshot(
-    note_mgr: NoteManager,
-    request_id: int,
-    keyword: str,
-    active_note_ids: tuple[int, ...],
-    select_first: bool,
-    force_sync: bool,
-) -> _WorkspaceSnapshot:
-    with note_mgr.serialized_vault_access():
-        note_mgr.sync_vault(force=force_sync)
-        vault = note_mgr.vault
-        folders = tuple(folder for folder in note_mgr.get_folders() if folder.path)
-        all_notes = tuple(note_mgr.get_note_summaries(note_types=["note", "todo", "daily"]))
-        if keyword:
-            visible_notes = tuple(
-                note_mgr.search_notes(keyword, note_types=["note", "todo", "daily"])
-            )
-        else:
-            visible_notes = all_notes
-        notes_by_id = {note.id: note for note in all_notes}
-        active_note_id = next(
-            (note_id for note_id in active_note_ids if note_id in notes_by_id),
-            None,
-        )
-        if active_note_id is None and select_first and not keyword and all_notes:
-            first_note = min(
-                all_notes,
-                key=lambda note: (note.source_path or note.title).casefold(),
-            )
-            active_note_id = first_note.id
-        active_note = note_mgr.get(active_note_id) if active_note_id is not None else None
-    watch_paths = {vault.root}
-    for folder in folders:
-        try:
-            path = vault.resolve_path(folder.path)
-        except (OSError, ValueError):
-            continue
-        if path.is_dir():
-            watch_paths.add(path)
-    return _WorkspaceSnapshot(
-        request_id=request_id,
-        vault_path=vault.root,
-        watch_paths=frozenset(watch_paths),
-        folders=folders,
-        all_notes=all_notes,
-        visible_notes=visible_notes,
-        active_note=active_note,
-        select_first=select_first,
-    )
-
-
-class _WorkspaceRefreshTask(QRunnable):
-    def __init__(
-        self,
-        note_mgr: NoteManager,
-        request_id: int,
-        keyword: str,
-        active_note_ids: tuple[int, ...],
-        select_first: bool,
-        force_sync: bool,
-    ):
-        super().__init__()
-        self._note_mgr = note_mgr
-        self._request_id = request_id
-        self._keyword = keyword
-        self._active_note_ids = active_note_ids
-        self._select_first = select_first
-        self._force_sync = force_sync
-        self.signals = _WorkspaceRefreshSignals()
-
-    def run(self) -> None:
-        try:
-            snapshot = _read_workspace_snapshot(
-                self._note_mgr,
-                self._request_id,
-                self._keyword,
-                self._active_note_ids,
-                self._select_first,
-                self._force_sync,
-            )
-        except (OSError, ValueError, RuntimeError) as error:
-            self.signals.finished.emit(self._request_id, error)
-        else:
-            self.signals.finished.emit(self._request_id, snapshot)
-
-
-class _NoteLoadSignals(QObject):
-    finished = pyqtSignal(object, object)
-
-
-class _NoteLoadTask(QRunnable):
-    def __init__(self, note_mgr: NoteManager, note_id: int, request_id: int):
-        super().__init__()
-        self._note_mgr = note_mgr
-        self._note_id = note_id
-        self._request_id = request_id
-        self.signals = _NoteLoadSignals()
-
-    def run(self) -> None:
-        try:
-            with self._note_mgr.serialized_vault_access():
-                note = self._note_mgr.get(self._note_id)
-            self.signals.finished.emit(self._request_id, note)
-        except (OSError, ValueError, RuntimeError) as error:
-            self.signals.finished.emit(self._request_id, error)
-
-
-class _ExternalNoteChange(ValueError):
-    pass
-
-
-class _NoteSaveSignals(QObject):
-    finished = pyqtSignal(object)
-
-
-class _NoteAutosaveTask(QRunnable):
-    def __init__(self, manager: NoteManager, original: Note, content: str):
-        super().__init__()
-        self.signals = _NoteSaveSignals()
-        self._manager = manager
-        self._original = original
-        self._content = content
-
-    def run(self) -> None:
-        original = self._original
-        try:
-            with self._manager.serialized_vault_access():
-                latest = self._manager.get(original.id)
-                if latest is None:
-                    raise ValueError("The note is no longer in the vault")
-                if (
-                    latest.title != original.title or latest.source_path != original.source_path
-                    or latest.content not in (original.content, self._content)
-                ):
-                    raise _ExternalNoteChange()
-                saved = self._manager.update(
-                    latest.id, latest.title, self._content, tags=latest.tags,
-                    priority=latest.priority, due_date=latest.due_date, recurrence=latest.recurrence,
-                )
-                if saved is None:
-                    raise ValueError("The note could not be saved")
-        except Exception as error:
-            self.signals.finished.emit(error)
-        else:
-            self.signals.finished.emit(saved)
 
 
 @dataclass(frozen=True)
@@ -401,6 +261,14 @@ class _NoteMenuStyle(QProxyStyle):
         return super().styleHint(hint, option, widget, returnData)
 
 
+class _NoteTabStyle(QProxyStyle):
+    def drawItemText(self, painter, rect, flags, palette, enabled, text,
+                     textRole=QPalette.ColorRole.NoRole):
+        # Keep the native elision and button layout, but align titles to the leading edge.
+        flags = (flags & ~int(Qt.AlignmentFlag.AlignHorizontal_Mask)) | Qt.AlignmentFlag.AlignLeading
+        super().drawItemText(painter, rect, flags, palette, enabled, text, textRole)
+
+
 class _QuickOpenDialog(QDialog):
     def __init__(self, notes: list[Note], recent_ids: list[int], parent: QWidget | None = None):
         super().__init__(parent)
@@ -480,6 +348,8 @@ class NotesWorkspace(QWidget):
     _autosave_finished = pyqtSignal()
     note_updated = pyqtSignal(int, str, str)
     editor_startup_finished = pyqtSignal(bool)
+    assistantVisibilityChanged = pyqtSignal(bool)
+    sidebarVisibilityChanged = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -511,10 +381,21 @@ class NotesWorkspace(QWidget):
         self._overwrite_external = False
         self._pending_edit: _EditRequest | None = None
         self._queued_prompt = ""
+        self._queued_attachments: list = []
         self._agent_snapshot_note_id: int | None = None
         self._keyword = ""
-        self._assistant_expanded = True
+        self._assistant_expanded = cfg.get(cfg.notesAssistantVisible) is not False
+        self._assistant_shown: bool | None = None
+        self._sidebar_shown: bool | None = None
         self._sidebar_expanded = True
+        self._sidebar_dragging = False
+        self._sidebar_drag_collapsed = False
+        self._sidebar_drag_applying = False
+        self._sidebar_drag_start_x = 0.0
+        self._sidebar_drag_start_width = 0.0
+        self._sidebar_drag_timer = QTimer(self)
+        self._sidebar_drag_timer.setInterval(16)
+        self._sidebar_drag_timer.timeout.connect(self._poll_sidebar_drag)
         self._compact_assistant_open = False
         self._open_note_ids: list[int] = []
         self._note_summaries: dict[int, Note] = {}
@@ -549,6 +430,7 @@ class NotesWorkspace(QWidget):
         self._pending_open_requests: list[tuple[int, bool, int | None]] = []
         self._autosave_pending = False
         self._after_autosave: list[Callable[[], None]] = []
+        self._coordinator = NotesWorkspaceCoordinator(self)
         self._load_workspace_state()
         self._build_ui()
         self._agent_edit_requested.connect(self._apply_agent_edit)
@@ -593,7 +475,9 @@ class NotesWorkspace(QWidget):
 
         self._sidebar = QWidget(self._splitter)
         self._sidebar.setObjectName("notesWorkspaceSidebar")
-        self._sidebar.setMinimumWidth(150)
+        self._sidebar.setMinimumWidth(0)
+        self._sidebar.setMaximumWidth(LIST_SIDEBAR_MAX_WIDTH)
+        self._sidebar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         sidebar_layout = QVBoxLayout(self._sidebar)
         sidebar_layout.setContentsMargins(6, 7, 4, 5)
         sidebar_layout.setSpacing(4)
@@ -653,6 +537,7 @@ class NotesWorkspace(QWidget):
         self._navigation.addTab(self._favorites_list, t("notes.workspace.favorites"))
         self._navigation.addTab(self._outline_list, t("notes.workspace.outline"))
         self._navigation.currentChanged.connect(self._on_navigation_changed)
+        self._navigation.tabBar().hide()
         sidebar_layout.addWidget(self._navigation, 1)
         self._vault_label = QLabel(self._sidebar)
         self._vault_label.setObjectName("notesWorkspaceVault")
@@ -661,7 +546,7 @@ class NotesWorkspace(QWidget):
         sidebar_layout.addWidget(self._vault_label)
         self._splitter.addWidget(self._sidebar)
 
-        editor_pane = QWidget(self._splitter)
+        editor_pane = QFrame(self._splitter)
         editor_pane.setObjectName("notesWorkspaceEditor")
         editor_pane.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         editor_layout = QVBoxLayout(editor_pane)
@@ -680,13 +565,15 @@ class NotesWorkspace(QWidget):
         self._favorite_button.clicked.connect(self._toggle_current_favorite)
         self._note_tabs = QTabBar(editor_pane)
         self._note_tabs.setObjectName("notesWorkspaceTabs")
+        tab_style = _NoteTabStyle()
+        tab_style.setParent(self._note_tabs)
+        self._note_tabs.setStyle(tab_style)
         self._note_tabs.setTabsClosable(True)
         self._note_tabs.setMovable(True)
         self._note_tabs.setUsesScrollButtons(True)
         self._note_tabs.setElideMode(Qt.TextElideMode.ElideRight)
         self._note_tabs.setExpanding(False)
         self._note_tabs.setMinimumWidth(0)
-        self._note_tabs.setStyleSheet("QTabBar::tab { max-width: 240px; }")
         self._note_tabs.currentChanged.connect(self._on_tab_changed)
         self._note_tabs.tabCloseRequested.connect(self._close_tab)
         self._note_tabs.tabMoved.connect(self._on_tab_moved)
@@ -727,20 +614,35 @@ class NotesWorkspace(QWidget):
         self._assistant.setMaximumWidth(600)
         self._assistant.promptSubmitted.connect(self._submit_agent_prompt)
         self._assistant.cancelRequested.connect(self._cancel_agent)
-        self._assistant.collapseRequested.connect(self._collapse_agent)
+        self._assistant.conversationListRequested.connect(self._show_note_conversations)
+        self._assistant.conversationSelected.connect(self._request_open_note)
         self._splitter.addWidget(self._assistant)
         self._splitter.setStretchFactor(0, 0)
         self._splitter.setStretchFactor(1, 1)
         self._splitter.setStretchFactor(2, 0)
         self._saved_splitter_sizes = cfg.get(cfg.notesWorkspaceSplitter)
         if not isinstance(self._saved_splitter_sizes, list) or len(self._saved_splitter_sizes) != 3:
-            self._saved_splitter_sizes = [260, 800, 340]
+            self._saved_splitter_sizes = [LIST_SIDEBAR_DEFAULT_WIDTH, 800, 340]
+        else:
+            saved_width = normalize_sidebar_width(
+                self._saved_splitter_sizes[0], default=LIST_SIDEBAR_DEFAULT_WIDTH,
+            )
+            self._saved_splitter_sizes = [
+                saved_width, self._saved_splitter_sizes[1], self._saved_splitter_sizes[2],
+            ]
         self._splitter.setSizes(self._saved_splitter_sizes)
         self._splitter.splitterMoved.connect(self._remember_splitter_sizes)
+        self._sidebar_handle = self._splitter.handle(1)
+        self._sidebar_handle.installEventFilter(self)
+        if QApplication.instance() is not None:
+            QApplication.instance().installEventFilter(self)
 
         self._reload_external_button.clicked.connect(self._reload_external_note)
         self._overwrite_external_button.clicked.connect(self._overwrite_external_note)
         self._reopen_agent_button.hide()
+        if not self._assistant_expanded:
+            self._assistant.hide()
+            self._reopen_agent_button.show()
         self._set_note_available(False)
 
     @staticmethod
@@ -754,29 +656,208 @@ class NotesWorkspace(QWidget):
         button.clicked.connect(callback)
         return button
 
-    def _remember_splitter_sizes(self, *_args) -> None:
+    def _remember_splitter_sizes(self, pos: int = 0, index: int = 0) -> None:
+        sizes = self._splitter.sizes()
+        if not sizes:
+            return
+        if sizes[0] > LIST_SIDEBAR_MAX_WIDTH:
+            excess = sizes[0] - LIST_SIDEBAR_MAX_WIDTH
+            sizes = [LIST_SIDEBAR_MAX_WIDTH, sizes[1] + excess, sizes[2]]
+            self._set_sidebar_drag_sizes(sizes)
+            sizes = self._splitter.sizes()
+        sidebar_width = sizes[0]
+        if self._sidebar_dragging and index == 1:
+            if self._sidebar_drag_applying:
+                return
+            self._apply_sidebar_drag_width(float(pos))
+            return
+        if sidebar_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            self._saved_splitter_sizes = [
+                self._saved_splitter_sizes[0],
+                sizes[1] or self._saved_splitter_sizes[1],
+                sizes[2] or self._saved_splitter_sizes[2],
+            ]
+            self._sidebar_expanded = False
+            self._update_panes()
+        else:
+            self._saved_splitter_sizes = [
+                normalize_sidebar_width(sidebar_width, default=self._saved_splitter_sizes[0]),
+                sizes[1] or self._saved_splitter_sizes[1],
+                sizes[2] or self._saved_splitter_sizes[2],
+            ]
+        cfg.set(cfg.notesWorkspaceSplitter, self._saved_splitter_sizes)
+
+    def _apply_sidebar_drag_width(self, pointer_width: float) -> None:
+        sizes = self._splitter.sizes()
+        if not sizes:
+            return
+        if pointer_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            if not self._sidebar_drag_collapsed:
+                self._sidebar_drag_collapsed = True
+                adjusted = [0, sizes[1] + sizes[0], sizes[2]]
+                self._saved_splitter_sizes = [
+                    self._saved_splitter_sizes[0], adjusted[1], adjusted[2],
+                ]
+                self._splitter.setChildrenCollapsible(True)
+                self._set_sidebar_drag_sizes(adjusted)
+                if self._sidebar_shown is not False:
+                    self._sidebar_shown = False
+                    self.sidebarVisibilityChanged.emit(False)
+                cfg.set(cfg.notesWorkspaceSplitter, self._saved_splitter_sizes)
+            return
+        target = int(round(min(
+            LIST_SIDEBAR_MAX_WIDTH,
+            max(LIST_SIDEBAR_MIN_WIDTH, pointer_width),
+        )))
+        sidebar_width = sizes[0]
+        was_collapsed = self._sidebar_drag_collapsed
+        if was_collapsed:
+            self._sidebar_drag_collapsed = False
+        if pointer_width <= LIST_SIDEBAR_MIN_WIDTH:
+            if was_collapsed or abs(sidebar_width - target) > 2:
+                adjusted = list(sizes)
+                delta = target - adjusted[0]
+                adjusted[0] = target
+                adjusted[1] = max(0, adjusted[1] - delta)
+                self._set_sidebar_drag_sizes(adjusted)
+                sizes = self._splitter.sizes()
+            self._saved_splitter_sizes = [
+                LIST_SIDEBAR_MIN_WIDTH,
+                sizes[1] or self._saved_splitter_sizes[1],
+                sizes[2] or self._saved_splitter_sizes[2],
+            ]
+            cfg.set(cfg.notesWorkspaceSplitter, self._saved_splitter_sizes)
+            if self._sidebar_shown is not True:
+                self._sidebar_shown = True
+                self.sidebarVisibilityChanged.emit(True)
+            return
+        if was_collapsed or abs(sidebar_width - target) > 2:
+            adjusted = list(sizes)
+            delta = target - adjusted[0]
+            adjusted[0] = target
+            adjusted[1] = max(0, adjusted[1] - delta)
+            self._set_sidebar_drag_sizes(adjusted)
+            sizes = self._splitter.sizes()
+            sidebar_width = sizes[0]
+        if was_collapsed and self._sidebar_shown is not True:
+            self._sidebar_shown = True
+            self.sidebarVisibilityChanged.emit(True)
         self._saved_splitter_sizes = [
-            size or previous
-            for size, previous in zip(self._splitter.sizes(), self._saved_splitter_sizes)
+            normalize_sidebar_width(sidebar_width, default=self._saved_splitter_sizes[0]),
+            sizes[1] or self._saved_splitter_sizes[1],
+            sizes[2] or self._saved_splitter_sizes[2],
         ]
         cfg.set(cfg.notesWorkspaceSplitter, self._saved_splitter_sizes)
 
+    def _set_sidebar_drag_sizes(self, sizes: list[int]) -> None:
+        self._sidebar_drag_applying = True
+        try:
+            self._splitter.setSizes(sizes)
+        finally:
+            self._sidebar_drag_applying = False
+
+    def _poll_sidebar_drag(self) -> None:
+        if not self._sidebar_dragging:
+            self._sidebar_drag_timer.stop()
+            return
+        pointer_width = self._sidebar_drag_start_width + (
+            QCursor.pos().x() - self._sidebar_drag_start_x
+        )
+        sizes = self._splitter.sizes()
+        current_width = sizes[0] if sizes else 0
+        collapsed_target = pointer_width <= LIST_SIDEBAR_COLLAPSE_WIDTH
+        target = 0 if collapsed_target else int(round(min(
+            LIST_SIDEBAR_MAX_WIDTH,
+            max(LIST_SIDEBAR_MIN_WIDTH, pointer_width),
+        )))
+        if (
+            self._sidebar_drag_collapsed != collapsed_target
+            or abs(current_width - target) > 2
+        ):
+            self._apply_sidebar_drag_width(pointer_width)
+
+    def _finish_sidebar_drag(self) -> None:
+        self._sidebar_dragging = False
+        self._sidebar_drag_timer.stop()
+        self._sidebar_handle.setCursor(Qt.CursorShape.ArrowCursor)
+        if self._sidebar.isHidden() or not self._sidebar_expanded:
+            self._sidebar_drag_collapsed = False
+            return
+        if self._sidebar_drag_collapsed:
+            self._sidebar_drag_collapsed = False
+            self._splitter.setChildrenCollapsible(False)
+            self._sidebar_expanded = False
+            self._update_panes()
+            return
+        sizes = self._splitter.sizes()
+        if not sizes:
+            return
+        sidebar_width = sizes[0]
+        self._splitter.setChildrenCollapsible(False)
+        if sidebar_width <= LIST_SIDEBAR_COLLAPSE_WIDTH:
+            self._sidebar_expanded = False
+            self._update_panes()
+            return
+        if sidebar_width < LIST_SIDEBAR_MIN_WIDTH:
+            adjusted = list(sizes)
+            adjusted[0] = LIST_SIDEBAR_MIN_WIDTH
+            adjusted[1] = max(
+                0, adjusted[1] - (LIST_SIDEBAR_MIN_WIDTH - sidebar_width),
+            )
+            self._splitter.setSizes(adjusted)
+            self._saved_splitter_sizes = [
+                LIST_SIDEBAR_MIN_WIDTH, adjusted[1], adjusted[2],
+            ]
+            cfg.set(cfg.notesWorkspaceSplitter, self._saved_splitter_sizes)
+
+    def eventFilter(self, watched, event) -> bool:
+        if self._sidebar_dragging:
+            if event.type() == QEvent.Type.MouseMove:
+                buttons = event.buttons() if hasattr(event, "buttons") else Qt.MouseButton.NoButton
+                if buttons & Qt.MouseButton.LeftButton:
+                    global_position = event.globalPosition()
+                    pointer_width = self._sidebar_drag_start_width + (
+                        global_position.x() - self._sidebar_drag_start_x
+                    )
+                    self._apply_sidebar_drag_width(pointer_width)
+                    return True
+            elif (
+                event.type() == QEvent.Type.MouseButtonRelease
+                and hasattr(event, "button")
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                self._sidebar_drag_timer.stop()
+                QTimer.singleShot(0, self._finish_sidebar_drag)
+                # Let QSplitterHandle receive release so it releases mouse capture.
+                return False
+        if watched is getattr(self, "_sidebar_handle", None):
+            if event.type() in (QEvent.Type.Enter, QEvent.Type.HoverEnter):
+                if not self._sidebar_dragging:
+                    self._sidebar_handle.setCursor(Qt.CursorShape.SplitHCursor)
+            elif event.type() == QEvent.Type.MouseButtonPress:
+                self._sidebar_dragging = True
+                self._sidebar_handle.setCursor(Qt.CursorShape.SplitHCursor)
+                self._sidebar_drag_collapsed = False
+                sizes = self._splitter.sizes()
+                self._sidebar_drag_start_width = float(sizes[0]) if sizes else 0.0
+                self._sidebar_drag_start_x = (
+                    event.globalPosition().x()
+                    if hasattr(event, "globalPosition")
+                    else QCursor.pos().x()
+                )
+            elif event.type() == QEvent.Type.MouseButtonRelease:
+                self._sidebar_drag_timer.stop()
+                QTimer.singleShot(0, self._finish_sidebar_drag)
+        return super().eventFilter(watched, event)
+
     def apply_search(self, keyword: str) -> None:
-        keyword = keyword.strip()
-        if keyword != self._keyword:
-            self._keyword = keyword
-            self.refresh(force_sync=False)
+        return self._coordinator.apply_search(keyword)
 
     def refresh(self, *, force_sync: bool = True) -> None:
-        self._request_workspace_refresh(force_sync=force_sync)
+        return self._coordinator.refresh(force_sync=force_sync)
 
     def _request_workspace_refresh(self, *, force_sync: bool = True) -> None:
-        self._refresh_request_id += 1
-        self._refresh_force_sync = force_sync
-        if self._refresh_task_running or self._workspace_closing or self._note_move_pending:
-            self._refresh_pending = True
-            return
-        self._start_workspace_refresh(self._refresh_request_id)
+        return self._coordinator._request_workspace_refresh(force_sync=force_sync)
 
     def start_editor_loading(self) -> None:
         self._editor.pre_render()
@@ -785,140 +866,16 @@ class NotesWorkspace(QWidget):
         self._editor.finish_pre_render()
 
     def _refresh_notes(self, *, select_first: bool = False) -> None:
-        if self._note_move_pending:
-            self._request_workspace_refresh()
-            return
-        select_first = select_first or (
-            self._current_note_id is None and self._tabs_restore_pending
-        )
-        self._refresh_select_first = select_first
-        self._refresh_force_sync = True
-        self._refresh_request_id += 1
-        active_note_ids = tuple(
-            note_id for note_id in (self._current_note_id, *self._open_note_ids)
-            if isinstance(note_id, int)
-        )
-        try:
-            snapshot = _read_workspace_snapshot(
-                self._mgr,
-                self._refresh_request_id,
-                self._keyword,
-                active_note_ids,
-                self._refresh_select_first,
-                True,
-            )
-        except (OSError, ValueError, RuntimeError):
-            logger.exception("Could not scan Markdown vault")
-            return
-        self._refresh_select_first = False
-        self._apply_workspace_snapshot(snapshot)
+        return self._coordinator._refresh_notes(select_first=select_first)
 
     def _start_workspace_refresh(self, request_id: int) -> None:
-        self._refresh_pending = False
-        active_note_ids: list[int] = []
-        if self._current_note_id is not None:
-            active_note_ids.append(self._current_note_id)
-        elif self._tabs_restore_pending:
-            saved_active_id = self._loaded_workspace_state.get("active_note_id")
-            open_note_ids = list(dict.fromkeys(self._open_note_ids))
-            if saved_active_id not in open_note_ids:
-                saved_active_id = open_note_ids[0] if open_note_ids else None
-            if isinstance(saved_active_id, int) and not isinstance(saved_active_id, bool):
-                active_note_ids.append(saved_active_id)
-        task = _WorkspaceRefreshTask(
-            self._mgr,
-            request_id,
-            self._keyword,
-            tuple(dict.fromkeys(active_note_ids)),
-            self._refresh_select_first,
-            self._refresh_force_sync,
-        )
-        self._refresh_select_first = False
-        self._refresh_task_running = True
-        task.signals.finished.connect(self._on_workspace_refresh_finished)
-        self._refresh_pool.start(task)
+        return self._coordinator._start_workspace_refresh(request_id)
 
     def _on_workspace_refresh_finished(self, request_id: int, result: object) -> None:
-        self._refresh_task_running = False
-        if self._workspace_closing:
-            return
-        if isinstance(result, _WorkspaceSnapshot) and request_id == self._refresh_request_id:
-            self._apply_workspace_snapshot(result)
-        elif isinstance(result, Exception) and request_id == self._refresh_request_id:
-            logger.error(
-                "Could not scan Markdown vault",
-                exc_info=(type(result), result, result.__traceback__),
-            )
-            self._status.setText(t("notes.workspace.saveFailed"))
-        if self._refresh_pending and not self._note_move_pending:
-            self._start_workspace_refresh(self._refresh_request_id)
+        return self._coordinator._on_workspace_refresh_finished(request_id, result)
 
     def _apply_workspace_snapshot(self, snapshot: _WorkspaceSnapshot) -> None:
-        if snapshot.vault_path != self._mgr.vault_dir:
-            return
-        selected_id = self._current_note_id
-        keyword = self._keyword
-        folders = snapshot.folders
-        all_notes = snapshot.all_notes
-        notes = snapshot.visible_notes
-        self._workspace_folders = folders
-        self._note_summaries = {
-            note.id: note for note in all_notes if isinstance(note.id, int)
-        }
-        note_by_id = {note.id: note for note in all_notes}
-        for tab_index in range(self._note_tabs.count()):
-            note_id = self._note_tabs.tabData(tab_index)
-            note = note_by_id.get(note_id)
-            if note is not None:
-                self._note_tabs.setTabText(tab_index, note.title)
-                self._note_tabs.setTabToolTip(tab_index, note.source_path or "")
-        removed_tabs = False
-        for note_id in list(self._open_note_ids):
-            if note_id not in note_by_id and note_id != self._current_note_id:
-                self._remove_tab(note_id)
-                removed_tabs = True
-        favorites_before = len(self._favorite_note_ids)
-        self._favorite_note_ids.intersection_update(note_by_id)
-        self._update_note_tree(snapshot)
-        favorites = sorted(
-            (note for note in notes if note.id in self._favorite_note_ids),
-            key=lambda item: (item.source_path or item.title).casefold(),
-        )
-        favorite_entries = tuple((note.id, note.title, note.source_path) for note in favorites)
-        if favorite_entries != self._favorite_entries:
-            self._favorites_list.blockSignals(True)
-            try:
-                self._favorites_list.clear()
-                self._favorites_list.addTopLevelItems([self._make_note_item(note) for note in favorites])
-                self._favorites_list.setCurrentItem(
-                    self._find_note_item(self._favorites_list, selected_id)
-                )
-            finally:
-                self._favorites_list.blockSignals(False)
-            self._favorite_entries = favorite_entries
-
-        vault_dir = self._mgr.vault_dir
-        self._vault_label.setText(vault_dir.name or str(vault_dir))
-        self._vault_label.setToolTip(str(vault_dir))
-        if self._tabs_restore_pending:
-            first_note = min(notes, key=lambda note: (note.source_path or note.title).casefold(), default=None)
-            self._restore_tabs(
-                note_by_id,
-                self._note_tree_items.get(first_note.id)
-                if first_note is not None and snapshot.select_first and not keyword else None,
-                active_note=snapshot.active_note,
-            )
-        elif removed_tabs or len(self._favorite_note_ids) != favorites_before:
-            self._schedule_workspace_state_save()
-        if (
-            self._current_note_id is not None and self._worker is None and not self._autosave_pending
-            and (snapshot.active_note is not None or self._current_note_id not in note_by_id)
-        ):
-            self._apply_external_note(snapshot.active_note)
-        self._vault_watch_paths = snapshot.watch_paths
-        if self.isVisible():
-            self._sync_vault_watches()
-        self._drain_pending_open_request()
+        return self._coordinator._apply_workspace_snapshot(snapshot)
 
     def _update_note_tree(self, snapshot: _WorkspaceSnapshot) -> None:
         folders = {folder.path: (folder.id, folder.name) for folder in snapshot.folders}
@@ -980,17 +937,7 @@ class NotesWorkspace(QWidget):
         self._tree_notes = notes
 
     def _drain_pending_open_request(self) -> None:
-        if self._note_load_pending or self._tab_switch_pending:
-            return
-        while self._pending_open_requests:
-            pending_open = self._pending_open_requests.pop(0)
-            if pending_open[0] in self._note_summaries:
-                self._request_open_note(
-                    pending_open[0],
-                    new_tab=pending_open[1],
-                    close_after=pending_open[2],
-                )
-                return
+        return self._coordinator._drain_pending_open_request()
 
     @staticmethod
     def _make_note_item(note: Note) -> QTreeWidgetItem:
@@ -1041,77 +988,12 @@ class NotesWorkspace(QWidget):
         *,
         active_note: Note | None = None,
     ) -> None:
-        saved = self._loaded_workspace_state
-        note_ids = list(dict.fromkeys(
-            note_id for note_id in self._open_note_ids if note_id in notes
-        ))
-        self._note_tabs.blockSignals(True)
-        while self._note_tabs.count():
-            self._note_tabs.removeTab(self._note_tabs.count() - 1)
-        self._open_note_ids = []
-        for note_id in note_ids:
-            note = notes[note_id]
-            self._add_tab(note.id, note.title, note.source_path or "")
-        active_id = saved.get("active_note_id")
-        if not isinstance(active_id, int) or isinstance(active_id, bool):
-            active_id = None
-        if active_id not in self._open_note_ids:
-            active_id = self._open_note_ids[0] if self._open_note_ids else None
-        if active_id is None and first_note_item is not None:
-            active_id = first_note_item.data(0, _ROLE_NOTE_ID)
-            note = notes.get(active_id)
-            if note is not None:
-                self._add_tab(note.id, note.title, note.source_path or "")
-        if active_id in self._open_note_ids:
-            self._note_tabs.setCurrentIndex(self._tab_index(active_id))
-        self._note_tabs.blockSignals(False)
-        self._tabs_restore_pending = False
-        self._active_tab_note_id = active_id
-        if active_id is not None:
-            if active_note is not None and active_note.id == active_id:
-                self._display_note(active_note)
-            else:
-                self._load_note(active_id)
-            self._note_list.blockSignals(True)
-            self._note_list.setCurrentItem(self._find_note_item(self._note_list, active_id))
-            self._note_list.blockSignals(False)
-        self._schedule_workspace_state_save()
+        return self._coordinator._restore_tabs(
+            notes, first_note_item, active_note=active_note,
+        )
 
     def _apply_external_note(self, note: Note | None) -> None:
-        if self._current_note_id is None:
-            return
-        if note is None:
-            if self._editor_dirty:
-                return
-            removed_id = self._current_note_id
-            self._tab_update_in_progress = True
-            self._remove_tab(removed_id)
-            self._current_note_id = None
-            if self._note_tabs.count():
-                next_id = self._note_tabs.tabData(self._note_tabs.currentIndex())
-                if isinstance(next_id, int):
-                    self._load_note(next_id)
-            else:
-                self._clear_note()
-            self._tab_update_in_progress = False
-            self._schedule_workspace_state_save()
-            return
-        if note.id != self._current_note_id:
-            return
-        unchanged = (
-            note.content == self._loaded_content
-            and note.title == self._loaded_title
-            and (note.source_path or "") == self._loaded_source_path
-        )
-        if unchanged:
-            return
-        if self._editor_dirty:
-            self._external_conflict = True
-            self._conflict_bar.show()
-            self._status.setText(t("notes.workspace.externalChange"))
-            return
-        self._display_note(note)
-        self._status.setText(t("notes.workspace.externalReloaded"))
+        return self._coordinator._apply_external_note(note)
 
     def _add_tab(self, note_id: int, title: str, path: str) -> None:
         index = self._note_tabs.addTab(title)
@@ -1652,53 +1534,8 @@ class NotesWorkspace(QWidget):
         new_tab: bool = False,
         close_after: int | None = None,
     ) -> None:
-        if self._note_move_pending:
-            return
-        if self._autosave_pending:
-            self._after_autosave.append(
-                lambda: self._request_open_note(note_id, new_tab=new_tab, close_after=close_after)
-            )
-            return
-        note = self._note_summaries.get(note_id)
-        if note is None or note.note_type not in {"note", "todo", "daily"}:
-            request = (note_id, new_tab, close_after)
-            if request not in self._pending_open_requests:
-                self._pending_open_requests.append(request)
-            self._request_workspace_refresh()
-            return
-        if note_id == self._current_note_id:
-            if close_after is not None:
-                self._remove_tab(close_after)
-                self._schedule_workspace_state_save()
-            return
-        if self._worker is not None and note_id != self._worker_note_id:
-            self._status.setText(t("notes.agent.activeNoteLocked"))
-            self._select_note_id(self._worker_note_id)
-            return
-        if self._agent_snapshot_note_id is not None and note_id != self._agent_snapshot_note_id:
-            self._status.setText(t("notes.agent.activeNoteLocked"))
-            self._select_note_id(self._agent_snapshot_note_id)
-            return
-        if self._tab_switch_pending or self._snapshot_action_pending:
-            return
-        self._prompt_by_note[self._current_note_id] = self._assistant.current_prompt()
-        existing_index = self._tab_index(note_id)
-        if existing_index >= 0:
-            mode = "activate"
-        elif new_tab or self._current_note_id is None:
-            mode = "new"
-        else:
-            mode = "replace"
-        if self._current_note_id is None:
-            self._begin_note_load(note.id, mode, close_after)
-            return
-        self._tab_switch_pending = True
-        self._note_tabs.setEnabled(False)
-        self._note_list.setEnabled(False)
-        self._favorites_list.setEnabled(False)
-        self._editor.request_snapshot(
-            lambda snapshot, target_id=note.id, open_mode=mode, closing=close_after:
-                self._finish_open_note(snapshot, target_id, open_mode, closing)
+        return self._coordinator._request_open_note(
+            note_id, new_tab=new_tab, close_after=close_after,
         )
 
     def _finish_open_note(
@@ -1708,133 +1545,30 @@ class NotesWorkspace(QWidget):
         mode: str,
         close_after: int | None,
     ) -> None:
-        snapshot_is_current = isinstance(snapshot, dict) and snapshot.get("generation") == self._editor.document_generation
-        if snapshot_is_current:
-            self._on_editor_content_changed(
-                snapshot["content"], snapshot.get("revision", self._editor_revision), snapshot["generation"],
-            )
-        if ((not snapshot_is_current) and self._editor_dirty) or not self._save_current():
-            self._restore_active_tab()
-        else:
-            self._begin_note_load(note_id, mode, close_after)
-        self._tab_switch_pending = False
-        self._note_tabs.setEnabled(True)
-        self._note_list.setEnabled(True)
-        self._favorites_list.setEnabled(True)
+        return self._coordinator._finish_open_note(snapshot, note_id, mode, close_after)
 
     def _begin_note_load(self, note_id: int, mode: str, close_after: int | None) -> None:
-        if self._note_load_pending:
-            return
-        self._note_load_request_id += 1
-        request_id = self._note_load_request_id
-        self._note_load_pending = True
-        self._note_tabs.setEnabled(False)
-        self._note_list.setEnabled(False)
-        self._favorites_list.setEnabled(False)
-        task = _NoteLoadTask(self._mgr, note_id, request_id)
-        task.signals.finished.connect(
-            lambda completed_id, result, open_mode=mode, closing=close_after:
-                self._finish_note_load(completed_id, result, open_mode, closing)
-        )
-        self._refresh_pool.start(task)
+        return self._coordinator._begin_note_load(note_id, mode, close_after)
 
     def _finish_note_load(
         self,
         request_id: int,
-        result: object,
         mode: str,
         close_after: int | None,
+        result: Note | Exception | None,
     ) -> None:
-        if request_id != self._note_load_request_id or self._workspace_closing:
-            return
-        self._note_load_pending = False
-        self._note_tabs.setEnabled(True)
-        self._note_list.setEnabled(True)
-        self._favorites_list.setEnabled(True)
-        if isinstance(result, Exception):
-            logger.error(
-                "Could not load Markdown note",
-                exc_info=(type(result), result, result.__traceback__),
-            )
-            self._status.setText(t("notes.workspace.saveFailed"))
-            return
-        if not isinstance(result, Note) or result.note_type not in {"note", "todo", "daily"}:
-            self._request_workspace_refresh()
-            return
-        self._apply_open_note(result, mode, close_after)
-        self._drain_pending_open_request()
+        return self._coordinator._finish_note_load(
+            request_id, mode, close_after, result,
+        )
 
     def _apply_open_note(self, note: Note, mode: str, close_after: int | None = None) -> None:
-        if note.id is None:
-            return
-        self._tabs_restore_pending = False
-        self._tab_update_in_progress = True
-        if mode == "new":
-            self._add_tab(note.id, note.title, note.source_path or "")
-        elif mode == "replace":
-            index = self._tab_index(self._current_note_id)
-            if index < 0:
-                self._add_tab(note.id, note.title, note.source_path or "")
-            else:
-                self._open_note_ids[index] = note.id
-                self._note_tabs.setTabData(index, note.id)
-                self._note_tabs.setTabText(index, note.title)
-                self._note_tabs.setTabToolTip(index, note.source_path or "")
-        index = self._tab_index(note.id)
-        if index >= 0:
-            self._note_tabs.setCurrentIndex(index)
-        self._tab_update_in_progress = False
-        self._current_note_id = None
-        self._load_note(note.id)
-        if close_after is not None:
-            self._remove_tab(close_after)
-        self._record_recent(note.id)
-        self._select_note_id(note.id)
-        self._favorites_list.setCurrentItem(self._find_note_item(self._favorites_list, note.id))
-        if getattr(self, "_rename_after_open_id", None) == note.id:
-            self._rename_after_open_id = None
-            self._prompt_note_rename(note.id)
-        self._schedule_workspace_state_save()
+        return self._coordinator._apply_open_note(note, mode, close_after)
 
     def _restore_active_tab(self) -> None:
-        index = self._tab_index(self._current_note_id)
-        self._tab_update_in_progress = True
-        self._note_tabs.setCurrentIndex(index)
-        self._tab_update_in_progress = False
-        self._active_tab_note_id = self._current_note_id
-        self._select_note_id(self._current_note_id)
+        return self._coordinator._restore_active_tab()
 
     def _snapshot_and_save(self, callback, *, on_failure=None) -> None:
-        if self._autosave_pending:
-            self._after_autosave.append(lambda: self._snapshot_and_save(callback, on_failure=on_failure))
-            return
-        if self._current_note_id is None:
-            callback()
-            return
-        if self._snapshot_action_pending:
-            return
-        self._snapshot_action_pending = True
-
-        def saved_snapshot(snapshot: dict | None) -> None:
-            snapshot_is_current = (
-                isinstance(snapshot, dict)
-                and snapshot.get("generation") == self._editor.document_generation
-            )
-            if snapshot_is_current:
-                self._on_editor_content_changed(
-                    snapshot["content"], snapshot.get("revision", self._editor_revision), snapshot["generation"],
-                )
-            saved = not (
-                (not snapshot_is_current and self._editor_dirty)
-                or not self._save_current()
-            )
-            self._snapshot_action_pending = False
-            if saved:
-                callback()
-            elif on_failure is not None:
-                on_failure()
-
-        self._editor.request_snapshot(saved_snapshot)
+        return self._coordinator._snapshot_and_save(callback, on_failure=on_failure)
 
     def _remove_tab(self, note_id: int) -> None:
         index = self._tab_index(note_id)
@@ -1876,65 +1610,13 @@ class NotesWorkspace(QWidget):
         self._note_list.setCurrentItem(item)
 
     def _load_note(self, note_id: int) -> None:
-        note = self._mgr.get(note_id)
-        if note is None or note.note_type not in {"note", "todo", "daily"}:
-            self._refresh_notes()
-            return
-        self._display_note(note)
+        return self._coordinator._load_note(note_id)
 
     def _display_note(self, note: Note) -> None:
-        self._current_note_id = note.id
-        self._active_tab_note_id = note.id
-        index = self._tab_index(note.id)
-        if index >= 0:
-            self._note_tabs.setTabText(index, note.title)
-            self._note_tabs.setTabToolTip(index, note.source_path or "")
-        self._loaded_content = note.content
-        self._loaded_title = note.title
-        self._loaded_source_path = note.source_path or ""
-        self._saved_content = note.content
-        self._draft_content = note.content
-        self._editor_dirty = False
-        self._external_conflict = False
-        self._overwrite_external = False
-        self._conflict_bar.hide()
-        self._status.clear()
-        self._editor_revision = self._revision_by_note.setdefault(note.id, 0)
-        note_path = self._mgr.vault.resolve_path(note.source_path) if note.source_path else None
-        if note_path is not None and not note_path.is_file():
-            note_path = None
-        self._editor.set_document(
-            note.content,
-            note.title,
-            self._editor_revision,
-            markdown_path=note_path,
-            vault_root=self._mgr.vault_dir,
-        )
-        self._conversation = self._conversation_store.load(note.id)
-        self._render_conversation()
-        self._assistant.set_prompt(self._prompt_by_note.get(note.id, ""))
-        self._favorite_button.setChecked(note.id in self._favorite_note_ids)
-        self._update_favorite_button()
-        self._set_note_available(True)
+        return self._coordinator._display_note(note)
 
     def _clear_note(self) -> None:
-        self._current_note_id = None
-        self._loaded_content = ""
-        self._loaded_title = ""
-        self._loaded_source_path = ""
-        self._saved_content = ""
-        self._draft_content = ""
-        self._editor_dirty = False
-        self._external_conflict = False
-        self._overwrite_external = False
-        self._conflict_bar.hide()
-        self._editor.set_document("", "", 0, vault_root=self._mgr.vault_dir)
-        self._conversation = []
-        self._render_conversation()
-        self._assistant.set_prompt("")
-        self._favorite_button.setChecked(False)
-        self._update_favorite_button()
-        self._set_note_available(False)
+        return self._coordinator._clear_note()
 
     def _on_editor_content_changed(
         self,
@@ -1942,187 +1624,24 @@ class NotesWorkspace(QWidget):
         revision: int,
         document_generation: int | None = None,
     ) -> None:
-        if self._current_note_id is None:
-            return
-        if document_generation is not None and document_generation != self._editor.document_generation:
-            return
-        if revision < self._editor_revision:
-            return
-        self._editor_revision = revision
-        self._revision_by_note[self._current_note_id] = revision
-        self._draft_content = content
-        self._editor_dirty = content != self._saved_content
-        if self._pending_edit is not None:
-            pending = self._pending_edit
-            if (
-                pending.note_id == self._current_note_id
-                and revision == pending.base_revision + 1
-                and content == pending.content
-            ):
-                pending.result = {"status": "success", "data": {"revision": revision}}
-                pending.completed.set()
-                self._pending_edit = None
-        if self._editor_dirty:
-            self._status.setText("未保存")
-            if not self._note_move_pending:
-                self._save_timer.start()
-        self._refresh_outline()
+        return self._coordinator._on_editor_content_changed(
+            content, revision, document_generation,
+        )
 
     def _autosave_current(self) -> None:
-        if (
-            self._autosave_pending or self._tab_switch_pending or self._snapshot_action_pending
-            or self._agent_snapshot_note_id is not None or self._note_move_pending
-            or self._current_note_id is None or not self._editor_dirty or self._external_conflict
-        ):
-            return
-        original = Note(
-            id=self._current_note_id, title=self._loaded_title,
-            source_path=self._loaded_source_path or None, content=self._loaded_content,
-        )
-        content = self._draft_content
-        revision = self._editor_revision
-        task = _NoteAutosaveTask(self._mgr, original, content)
-        self._autosave_pending = True
-        task.signals.finished.connect(
-            lambda result: self._finish_autosave(result, content, revision)
-        )
-        self._refresh_pool.start(task)
+        return self._coordinator._autosave_current()
 
     def _finish_autosave(self, result: Note | Exception, content: str, revision: int) -> None:
-        self._autosave_pending = False
-        if isinstance(result, Note):
-            self._publish_saved_note(result, content, revision)
-        elif isinstance(result, _ExternalNoteChange):
-            self._external_conflict = True
-            self._conflict_bar.show()
-            self._status.setText(t("notes.workspace.externalChange"))
-        else:
-            logger.error(
-                "Could not autosave Markdown note",
-                exc_info=(type(result), result, result.__traceback__),
-            )
-            self._status.setText(t("notes.workspace.saveFailed"))
-            if self._editor_dirty and self._editor_revision != revision:
-                self._save_timer.start()
-        callbacks, self._after_autosave = self._after_autosave, []
-        self._autosave_finished.emit()
-        for callback in callbacks:
-            callback()
+        return self._coordinator._finish_autosave(result, content, revision)
 
     def _save_current(self, title_override: str | None = None) -> bool:
-        if self._autosave_pending:
-            return False
-        intended_title = title_override if title_override is not None else self._loaded_title
-        intended_title = intended_title.strip() or t("notes.untitled")
-        if not self._editor_dirty and intended_title == self._loaded_title:
-            return True
-        note_id = self._current_note_id
-        if note_id is None:
-            return True
-        if self._external_conflict:
-            if not self._overwrite_external:
-                self._status.setText(t("notes.workspace.externalChange"))
-                return False
-        latest = self._mgr.get(note_id)
-        if latest is None:
-            self._status.setText(t("notes.workspace.saveFailed"))
-            return False
-        if not self._overwrite_external and (
-            (latest.content != self._loaded_content and latest.content != self._draft_content)
-            or (latest.title != self._loaded_title and latest.title != intended_title)
-            or ((latest.source_path or "") != self._loaded_source_path and latest.title != intended_title)
-        ):
-            self._external_conflict = True
-            self._conflict_bar.show()
-            self._status.setText(t("notes.workspace.externalChange"))
-            return False
-        title = intended_title
-        content_to_save = self._draft_content
-        if latest.title != title:
-            try:
-                plan = self._mgr.preview_note_rename(
-                    note_id,
-                    title,
-                    source_content_override=self._draft_content,
-                )
-            except (OSError, ValueError):
-                logger.exception("Could not inspect links before renaming note %s", note_id)
-                self._status.setText(t("notes.workspace.saveFailed"))
-                return False
-            if not self._confirm_link_warnings(plan):
-                self._status.setText(t("notes.workspace.linkWarningCancelled"))
-                return False
-        try:
-            saved = self._mgr.update(
-                note_id,
-                title,
-                content_to_save,
-                tags=latest.tags,
-                priority=latest.priority,
-                due_date=latest.due_date,
-                recurrence=latest.recurrence,
-            )
-        except (OSError, ValueError):
-            logger.exception("Could not save Markdown note %s", note_id)
-            self._status.setText(t("notes.workspace.saveFailed"))
-            return False
-        if saved is None:
-            self._status.setText(t("notes.workspace.saveFailed"))
-            return False
-
-        self._publish_saved_note(saved, content_to_save, self._editor_revision)
-        if self._mgr.last_link_update_plan.ambiguous_references:
-            self._status.setText(t("notes.workspace.linksNeedReview"))
-        self._show_link_update_failures(self._mgr.last_link_update_plan)
-        return True
+        return self._coordinator._save_current(title_override)
 
     def _publish_saved_note(self, saved: Note, content_to_save: str, revision: int) -> None:
-        self._save_timer.stop()
-        path_changed = (saved.source_path or "") != self._loaded_source_path
-        title_changed = saved.title != self._loaded_title
-        same_draft = self._editor_revision == revision and self._draft_content == content_to_save
-        self._loaded_content = saved.content
-        self._loaded_title = saved.title
-        self._loaded_source_path = saved.source_path or ""
-        self._saved_content = saved.content
-        if same_draft:
-            self._draft_content = saved.content
-            if saved.content != content_to_save:
-                self._editor_revision = max(self._editor_revision, self._editor._revision) + 1
-                self._revision_by_note[saved.id] = self._editor_revision
-                self._editor.apply_content(saved.content, self._editor_revision)
-        self._editor_dirty = self._draft_content != self._saved_content
-        self._external_conflict = False
-        self._overwrite_external = False
-        self._conflict_bar.hide()
-        tab_index = self._tab_index(saved.id)
-        if tab_index >= 0:
-            self._note_tabs.setTabText(tab_index, saved.title)
-            self._note_tabs.setTabToolTip(tab_index, saved.source_path or "")
-        if path_changed:
-            try:
-                self._editor.set_markdown_path(self._mgr.vault_dir, self._mgr.note_file_path(saved.id))
-            except (OSError, TypeError, ValueError):
-                logger.exception("Could not update the Markdown editor path for note %s", saved.id)
-        if self._editor_dirty:
-            self._save_timer.start()
-        else:
-            self._editor.mark_saved(self._editor_revision)
-            self._status.setText(t("notes.status.saved"))
-        if path_changed or title_changed or self._keyword:
-            self._request_workspace_refresh(force_sync=False)
-        self.note_updated.emit(saved.id, saved.title, saved.content)
-        self._schedule_workspace_state_save()
+        return self._coordinator._publish_saved_note(saved, content_to_save, revision)
 
     def _on_save_failed(self, message: str) -> None:
         self._status.setText(message or t("notes.workspace.saveFailed"))
-
-    def _check_external_changes(self, *, refresh_tree: bool = False) -> None:
-        if self._note_move_pending:
-            return
-        if self._current_note_id is None:
-            self._refresh_select_first = True
-        self._request_workspace_refresh()
 
     def _on_vault_directory_changed(self, _path: str) -> None:
         if self._workspace_closing or not self.isVisible():
@@ -2144,16 +1663,10 @@ class NotesWorkspace(QWidget):
             self._refresh_timer.setInterval(interval)
 
     def _reload_external_note(self) -> None:
-        if self._current_note_id is not None:
-            self._load_note(self._current_note_id)
+        return self._coordinator._reload_external_note()
 
     def _overwrite_external_note(self) -> None:
-        if self._current_note_id is None:
-            return
-        self._overwrite_external = True
-        self._external_conflict = False
-        self._conflict_bar.hide()
-        self._save_current()
+        return self._coordinator._overwrite_external_note()
 
     def _new_note(self) -> None:
         if self._note_move_pending:
@@ -2164,7 +1677,8 @@ class NotesWorkspace(QWidget):
 
         def create() -> None:
             try:
-                note = self._mgr.create(t("notes.defaultNote"), "", "note", folder_id=None)
+                title = self._mgr.suggest_untitled_title(t("notes.untitled"), folder_id=None)
+                note = self._mgr.create(title, "", "note", folder_id=None)
             except (OSError, ValueError):
                 logger.exception("Could not create Markdown note")
                 self._status.setText(t("notes.workspace.saveFailed"))
@@ -2259,9 +1773,57 @@ class NotesWorkspace(QWidget):
 
     def _render_conversation(self) -> None:
         # Reconstruct the compact side panel after changing the active note.
+        self._assistant.hide_conversation_list()
         self._assistant.clear_history()
         for message in self._conversation:
-            self._assistant.append_message(message["role"], message["content"])
+            self._assistant.append_message(
+                message["role"], message["content"], attachments=message.get("attachments")
+            )
+
+    def _show_note_conversations(self) -> None:
+        """Show saved note conversations inside the assistant sidebar."""
+        if self._assistant.is_conversation_list_visible():
+            self._assistant.hide_conversation_list()
+            return
+        conversations: list[tuple[Note, str]] = []
+        for note in self._note_summaries.values():
+            if note.id is None:
+                continue
+            messages = self._conversation_store.load(note.id)
+            if not messages:
+                continue
+            first_message = ""
+            for message in messages:
+                content = str(message.get("content", "")).strip()
+                if content:
+                    first_message = " ".join(content.split())
+                    break
+            if not first_message:
+                for message in messages:
+                    names = [
+                        str(entry.get("file_name") or "").strip()
+                        for entry in message.get("attachments", [])
+                        if isinstance(entry, dict)
+                    ]
+                    names = [name for name in names if name]
+                    if names:
+                        first_message = ", ".join(names)
+                        break
+            conversations.append((note, first_message))
+        conversations.sort(key=lambda item: item[0].updated_at or "", reverse=True)
+        entries = [
+            (
+                note.id,
+                first_message or note.title or t("notes.untitled"),
+                note.title or t("notes.untitled"),
+            )
+            for note, first_message in conversations
+            if isinstance(note.id, int)
+        ]
+        self._assistant.show_conversation_list(
+            entries,
+            empty_text=t("notes.workspace.noConversations"),
+        )
 
     def _persist_conversation(self) -> None:
         if self._current_note_id is not None:
@@ -2274,9 +1836,12 @@ class NotesWorkspace(QWidget):
     def _submit_agent_prompt(self, prompt: str) -> None:
         if self._worker is not None or self._note_move_pending or self._current_note_id is None:
             return
-        self._queued_prompt = prompt.strip()
-        if not self._queued_prompt:
+        prompt = prompt.strip()
+        attachments = self._assistant.take_pending_attachments()
+        if not prompt and not attachments:
             return
+        self._queued_prompt = prompt
+        self._queued_attachments = attachments
         self._agent_snapshot_note_id = self._current_note_id
         self._editor.request_snapshot(self._start_agent_with_snapshot)
 
@@ -2306,27 +1871,34 @@ class NotesWorkspace(QWidget):
         if not self._save_current():
             return
         prompt = self._queued_prompt
+        attachments = self._queued_attachments
         self._queued_prompt = ""
-        if not prompt:
+        self._queued_attachments = []
+        if not prompt and not attachments:
             return
         note = self._mgr.get(note_id)
         if note is None:
             return
-        self._conversation.append({"role": "user", "content": prompt})
+        message = {"role": "user", "content": prompt}
+        if attachments:
+            message["attachments"] = [attachment.to_dict() for attachment in attachments]
+        self._conversation.append(message)
         self._persist_conversation()
-        self._assistant.append_message("user", prompt)
+        self._assistant.append_message("user", prompt, attachments=attachments)
         self._assistant.clear_prompt()
         self._assistant.set_running(True)
         self._assistant.set_status(t("notes.agent.working"))
         self._worker_note_id = note_id
-        self._create_agent_worker(note, prompt, content, revision)
+        self._create_agent_worker(note, prompt, content, revision, attachments)
 
-    def _create_agent_worker(self, note, prompt: str, content: str, revision: int) -> None:
+    def _create_agent_worker(
+        self, note, prompt: str, content: str, revision: int, attachments=None
+    ) -> None:
         from app.ui.note_agent_runtime import NoteAgentRuntime
 
         runtime = NoteAgentRuntime(
             self._mgr,
-            current_snapshot=self._agent_current_snapshot,
+            get_current_snapshot=self._agent_current_snapshot,
             apply_content=self._request_agent_edit,
             create_note=lambda title, body: self._mgr.create(title, body, "note"),
         )
@@ -2340,15 +1912,30 @@ class NotesWorkspace(QWidget):
             "revision shown below. Preserve the user's intent and return concise Markdown."
         )
         api_messages = [{"role": "system", "content": system_prompt}]
-        api_messages.extend(self._conversation[:-1])
+        vision_enabled = app_config.current_vision_enabled()
+        for message in self._conversation[:-1]:
+            role = message.get("role")
+            if role not in {"user", "assistant"}:
+                continue
+            if role == "user" and message.get("attachments"):
+                api_messages.append({
+                    "role": role,
+                    "content": message_api_content(message, vision_enabled=vision_enabled),
+                })
+            else:
+                api_messages.append({"role": role, "content": message.get("content", "")})
+        request_content = build_attachment_content(
+            prompt, attachments or [], vision_enabled=vision_enabled
+        )
+        note_context = (
+            f"Active note ID: {note.id}\nTitle: {note.title}\n"
+            f"Current editor revision: {revision}\n\n"
+            f"Current Markdown note:\n```markdown\n{content}\n```\n\n"
+            f"Request:\n"
+        )
         api_messages.append({
             "role": "user",
-            "content": (
-                f"Active note ID: {note.id}\nTitle: {note.title}\n"
-                f"Current editor revision: {revision}\n\n"
-                f"Current Markdown note:\n```markdown\n{content}\n```\n\n"
-                f"Request:\n{prompt}"
-            ),
+            "content": prepend_text_to_content(note_context, request_content),
         })
         self._worker = AgentThread(
             context=AgentContext(llm_gateway=self._llm, registry=runtime, refresh_tool_definitions=True),
@@ -2447,19 +2034,41 @@ class NotesWorkspace(QWidget):
     def _collapse_agent(self) -> None:
         self._assistant_expanded = False
         self._compact_assistant_open = False
+        self._persist_assistant_visible(False)
         self._update_panes()
 
     def _focus_agent(self) -> None:
         self._assistant_expanded = True
         self._compact_assistant_open = True
+        self._persist_assistant_visible(True)
         self._update_panes()
         self._assistant.focus_input()
+
+    def toggle_assistant(self) -> None:
+        if self._assistant.isHidden():
+            self._focus_agent()
+        else:
+            self._collapse_agent()
+
+    def is_assistant_visible(self) -> bool:
+        return not self._assistant.isHidden()
+
+    @staticmethod
+    def _persist_assistant_visible(visible: bool) -> None:
+        try:
+            cfg.set(cfg.notesAssistantVisible, bool(visible))
+            cfg.save()
+        except OSError:
+            logger.exception("Could not persist note assistant visibility")
 
     def toggle_list(self) -> None:
         self._sidebar_expanded = self._sidebar.isHidden()
         if self._sidebar_expanded:
             self._compact_assistant_open = False
         self._update_panes()
+
+    def is_list_visible(self) -> bool:
+        return not self._sidebar.isHidden() and not self._sidebar_drag_collapsed
 
     def _update_panes(self) -> None:
         compact = self.width() < 650
@@ -2471,6 +2080,12 @@ class NotesWorkspace(QWidget):
             left, center, right = self._saved_splitter_sizes
             self._splitter.setSizes([left if show_sidebar else 0, center, right if show_assistant else 0])
         self._reopen_agent_button.setVisible(not show_assistant)
+        if self._assistant_shown != show_assistant:
+            self._assistant_shown = show_assistant
+            self.assistantVisibilityChanged.emit(show_assistant)
+        if self._sidebar_shown != show_sidebar:
+            self._sidebar_shown = show_sidebar
+            self.sidebarVisibilityChanged.emit(show_sidebar)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -2529,40 +2144,7 @@ class NotesWorkspace(QWidget):
         return True
 
     def _save_current_snapshot_sync(self) -> bool:
-        if self._current_note_id is None or self._editor._page is None:
-            return self._save_current()
-        snapshots: list[dict | None] = []
-        timed_out = False
-        loop = QEventLoop(self)
-        timeout = QTimer(self)
-        timeout.setSingleShot(True)
-
-        def stop_waiting() -> None:
-            nonlocal timed_out
-            timed_out = True
-            loop.quit()
-
-        timeout.timeout.connect(stop_waiting)
-
-        def received(snapshot: dict | None) -> None:
-            snapshots.append(snapshot)
-            loop.quit()
-
-        self._editor.request_snapshot(received)
-        if not snapshots:
-            timeout.start(1500)
-            loop.exec()
-            timeout.stop()
-        if timed_out and self._editor_dirty:
-            return False
-        if snapshots:
-            snapshot = snapshots[0]
-            if not isinstance(snapshot, dict) or snapshot.get("generation") != self._editor.document_generation:
-                return False
-            self._on_editor_content_changed(
-                snapshot["content"], snapshot.get("revision", self._editor_revision), snapshot["generation"],
-            )
-        return self._save_current()
+        return self._coordinator._save_current_snapshot_sync()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -2570,7 +2152,7 @@ class NotesWorkspace(QWidget):
             self._refresh_select_first = True
             self._request_workspace_refresh()
         else:
-            self._check_external_changes(refresh_tree=True)
+            self._request_workspace_refresh(force_sync=False)
         self._refresh_timer.start()
         self._sync_vault_watches()
 

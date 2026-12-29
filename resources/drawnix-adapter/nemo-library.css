@@ -1,8 +1,8 @@
 .nemo-library {
   position: absolute;
   z-index: 20;
-  top: 88px;
-  left: 22px;
+  top: 36px;
+  left: 236px;
   display: grid;
   justify-items: start;
   gap: 8px;
@@ -50,11 +50,30 @@
   align-items: center;
   gap: 7px;
   height: 34px;
+  font-size: 14px;
   padding: 0 11px;
   border: 1px solid var(--nemo-library-line);
   border-radius: 8px;
   background: var(--nemo-library-surface);
   box-shadow: var(--shadow-island, 0 2px 12px #0001);
+}
+
+.nemo-embedded-canvas .nemo-library {
+  top: 36px;
+  left: 36px;
+}
+
+.nemo-embedded-canvas .drawnix .app-toolbar--native {
+  top: 88px;
+  right: 36px;
+  bottom: auto;
+  left: auto;
+  width: auto;
+  transform: none;
+}
+
+.nemo-embedded-canvas .app-toolbar--native:not(:has(.duplicate)) {
+  visibility: hidden;
 }
 
 .nemo-library button.nemo-library-trigger:hover,
@@ -395,6 +414,18 @@
   .nemo-library .nemo-library-panel {
     width: min(286px, calc(100vw - 24px));
     max-height: calc(100dvh - 127px);
+  }
+}
+
+@media (max-width: 760px) {
+  .nemo-embedded-canvas .nemo-library {
+    top: 72px;
+    left: 12px;
+  }
+
+  .nemo-embedded-canvas .drawnix .app-toolbar--native {
+    top: 72px;
+    right: 12px;
   }
 }
 

@@ -28,20 +28,16 @@ class NoteConversationStore:
         if not isinstance(messages, list):
             return []
         return [
-            {"role": item["role"], "content": item["content"]}
+            kept
             for item in messages
-            if isinstance(item, dict)
-            and item.get("role") in {"user", "assistant"}
-            and isinstance(item.get("content"), str)
+            if (kept := self._sanitize_message(item)) is not None
         ]
 
     def save(self, note_id: int, messages: list[dict[str, str]]) -> None:
         safe_messages = [
-            {"role": item["role"], "content": item["content"]}
+            kept
             for item in messages
-            if isinstance(item, dict)
-            and item.get("role") in {"user", "assistant"}
-            and isinstance(item.get("content"), str)
+            if (kept := self._sanitize_message(item)) is not None
         ]
         path = self._path(note_id)
         with self._lock:
@@ -64,6 +60,27 @@ class NoteConversationStore:
     def clear(self, note_id: int) -> None:
         with self._lock:
             self._path(note_id).unlink(missing_ok=True)
+
+    @staticmethod
+    def _sanitize_message(item) -> dict | None:
+        if (
+            not isinstance(item, dict)
+            or item.get("role") not in {"user", "assistant"}
+            or not isinstance(item.get("content"), str)
+        ):
+            return None
+        message = {"role": item["role"], "content": item["content"]}
+        attachments = item.get("attachments")
+        if isinstance(attachments, list):
+            kept = []
+            for entry in attachments:
+                if isinstance(entry, dict):
+                    kept.append(dict(entry))
+                elif hasattr(entry, "to_dict"):
+                    kept.append(entry.to_dict())
+            if kept:
+                message["attachments"] = kept
+        return message
 
     def _path(self, note_id: int) -> Path:
         if isinstance(note_id, bool) or not isinstance(note_id, int) or note_id <= 0:

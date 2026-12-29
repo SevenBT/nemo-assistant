@@ -216,7 +216,7 @@ export function CanvasLibraryPanel({ language, busy, canReplace, onInsert, onRep
       }}>
       <button ref={trigger} className="nemo-library-trigger" type="button" aria-controls={panelId}
         aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>
-        <VectorIcon paths={glyphs.library} size={15} />
+        <VectorIcon paths={glyphs.library} size={16} />
         {strings.library}
       </button>
       {open && (

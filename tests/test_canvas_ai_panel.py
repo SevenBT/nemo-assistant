@@ -38,17 +38,17 @@ def test_splitter_docks_collapses_and_restores_sidebar(
     assert wider >= 350
     drawn_width = view.width()
     panel._prompt.setPlainText("Draft")
-    panel._collapse.click()
+    editor.set_sidebar_visible(False)
     assert panel.isHidden()
-    assert editor._reopen.isVisible()
-    assert view.width() > drawn_width
+    assert not hasattr(editor, "_rail")
+    assert not hasattr(editor, "_reopen")
+    qtbot.waitUntil(lambda: view.width() > drawn_width)
 
-    editor._reopen.click()
-    assert panel.width() == wider
+    editor.set_sidebar_visible(True)
+    qtbot.waitUntil(lambda: panel.width() == wider)
     assert panel._prompt.toPlainText() == "Draft"
-    assert panel._prompt.hasFocus()
 
-    panel._collapse.click()
+    editor.set_sidebar_visible(False)
     view.setFocus()
     qtbot.keyClick(
         view, Qt.Key.Key_Space,
@@ -65,14 +65,13 @@ def test_embedded_editor_collapses_ai_in_narrow_workspace(qapp, qtbot):
     surface.show()
 
     assert surface.panel.isHidden()
-    assert surface._reopen.isVisible()
-    assert not surface._reopen.isEnabled()
+    assert not hasattr(surface, "_rail")
+    assert not hasattr(surface, "_reopen")
 
     surface.resize(700, 500)
     assert surface.panel.isVisible()
-    assert not surface._reopen.isVisibleTo(surface)
 
-    surface.panel._collapse.click()
+    surface.set_sidebar_visible(False)
     surface.resize(800, 500)
     assert surface.panel.isHidden()
 
@@ -160,12 +159,13 @@ def test_selecting_history_keeps_editor_above_preview(
         controller.deleteLater()
 
 
-def test_composer_shows_only_collapse_and_send_buttons(qapp, qtbot):
+def test_panel_header_has_no_collapse_button(qapp, qtbot):
     panel = CanvasAIPanel()
     qtbot.addWidget(panel)
     assert {button.objectName() for button in panel.findChildren(QPushButton)} == {
-        "canvasAICollapse", "canvasAISend",
+        "canvasAISend",
     }
+    assert panel.findChild(QPushButton, "canvasAICollapse") is None
 
 
 def test_prompt_submission_trims_input_and_emits_text(qapp, qtbot):
@@ -175,9 +175,27 @@ def test_prompt_submission_trims_input_and_emits_text(qapp, qtbot):
     panel.promptSubmitted.connect(submitted.append)
     panel._prompt.setPlainText("  move this node left  ")
 
-    qtbot.keyClick(panel._prompt, Qt.Key.Key_Return, modifier=Qt.KeyboardModifier.ControlModifier)
+    qtbot.keyClick(panel._prompt, Qt.Key.Key_Return)
 
     assert submitted == ["move this node left"]
+
+
+def test_prompt_enter_sends_while_shift_or_control_enter_adds_newline(qapp, qtbot):
+    panel = CanvasAIPanel()
+    qtbot.addWidget(panel)
+    submitted = []
+    panel.promptSubmitted.connect(submitted.append)
+    panel._prompt.setPlainText("line one")
+
+    qtbot.keyClick(panel._prompt, Qt.Key.Key_Return, modifier=Qt.KeyboardModifier.ShiftModifier)
+    assert submitted == []
+    assert "\n" in panel._prompt.toPlainText()
+
+    qtbot.keyClick(panel._prompt, Qt.Key.Key_Return, modifier=Qt.KeyboardModifier.ControlModifier)
+    assert submitted == []
+
+    qtbot.keyClick(panel._prompt, Qt.Key.Key_Return)
+    assert submitted == ["line one"]
 
 
 def test_running_button_requests_cancel(qapp, qtbot):
