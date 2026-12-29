@@ -8,6 +8,7 @@ from app.config.config import cfg
 from app.conversation.consolidator import Consolidator
 from app.conversation.dream import Dream
 from app.desktop.agent_factory import create_agent_worker
+from app.desktop.canvas_runtime import CanvasFeatureRuntime
 from app.desktop.notes_runtime import NotesFeatureRuntime
 from app.desktop.screenshot_runtime import ScreenshotFeatureRuntime
 from app.desktop.scheduler import SchedulerManager
@@ -60,6 +61,7 @@ class DesktopRuntime:
             memory_mgr=self.memory,
         )
         self.canvas_store = canvas_store or CanvasDocumentStore()
+        self.canvas_feature = CanvasFeatureRuntime(self.canvas_store)
         self.agent_worker_factory = create_agent_worker
         self._closed = False
         self._tools_initialized = False

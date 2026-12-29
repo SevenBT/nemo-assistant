@@ -123,6 +123,7 @@ class MainWindow(FluentWindow):
         self._notes = desktop_runtime.notes
         self._notes_feature = desktop_runtime.notes_feature
         self._screenshot_feature = desktop_runtime.screenshot_feature
+        self._canvas_feature = desktop_runtime.canvas_feature
         self._registry = desktop_runtime.registry
         self._trace_store = desktop_runtime.trace_store
         self._llm_gateway = desktop_runtime.llm_gateway
@@ -214,10 +215,9 @@ class MainWindow(FluentWindow):
     # ──────────────────────────────────────────── window setup
     # ──────────────────────────────────────────── window setup
     def _init_tools(self):
-        from app.ui.canvas_conversion import CanvasConversionHost
-
-        self._canvas_conversion = CanvasConversionHost(self)
-        self._canvas_store = self._runtime.canvas_store
+        self._canvas_feature.attach_converter(parent=self)
+        self._canvas_conversion = self._canvas_feature.conversion
+        self._canvas_store = self._canvas_feature.store
         self._runtime.initialize_tools(
             confirm_action=self._confirm_action,
             note_created=self._note_created_signal.emit,
@@ -993,19 +993,30 @@ class MainWindow(FluentWindow):
                 self._notes_workspace.is_assistant_visible()
             )
         if index == _CANVAS_VIEW_INDEX and self._canvas_library is None:
-            from app.ui.canvas_library import CanvasLibrary
+            canvas_feature = getattr(self, "_canvas_feature", None)
+            if canvas_feature is not None:
+                self._canvas_library = canvas_feature.ensure_library(
+                    page=page,
+                    llm_gateway=self._llm_gateway,
+                    on_editor_changed=self._on_canvas_editor_changed,
+                    on_sidebar_visibility=self._title_bar.set_canvas_list_visible,
+                )
+            else:
+                from app.ui.canvas_library import CanvasLibrary
 
-            self._canvas_library = CanvasLibrary(
-                store=getattr(self, "_canvas_store", None), llm_gateway=self._llm_gateway, parent=page,
-            )
-            self._canvas_library.currentEditorChanged.connect(self._on_canvas_editor_changed)
-            self._canvas_library.sidebarVisibilityChanged.connect(
-                self._title_bar.set_canvas_list_visible
-            )
+                self._canvas_library = CanvasLibrary(
+                    store=getattr(self, "_canvas_store", None),
+                    llm_gateway=self._llm_gateway,
+                    parent=page,
+                )
+                self._canvas_library.currentEditorChanged.connect(self._on_canvas_editor_changed)
+                self._canvas_library.sidebarVisibilityChanged.connect(
+                    self._title_bar.set_canvas_list_visible
+                )
+                page.layout().addWidget(self._canvas_library)
             self._title_bar.set_canvas_list_visible(
                 self._canvas_library.is_sidebar_visible()
             )
-            page.layout().addWidget(self._canvas_library)
         self.switchTo(page)
         self._title_bar.set_active_view(index)
         if index == _CANVAS_VIEW_INDEX:
@@ -1345,9 +1356,12 @@ class MainWindow(FluentWindow):
 
     def cleanup(self):
         """停止所有后台 worker，在应用退出前调用。"""
-        if self._canvas_library is not None:
-            if not self._canvas_library.close_editors():
+        canvas_feature = getattr(self, "_canvas_feature", None)
+        if canvas_feature is not None:
+            if not canvas_feature.close_editors():
                 return False
+        elif self._canvas_library is not None and not self._canvas_library.close_editors():
+            return False
         if not self._notes_feature.shutdown():
             return False
         self._screenshot_feature.shutdown()
@@ -1355,7 +1369,9 @@ class MainWindow(FluentWindow):
         if hasattr(self, "_selection_monitor"):
             self._selection_monitor.stop()
         self._chat_session_controller.cleanup()
-        if hasattr(self, "_canvas_conversion"):
+        if canvas_feature is not None:
+            canvas_feature.shutdown()
+        elif hasattr(self, "_canvas_conversion"):
             self._canvas_conversion.shutdown()
         self._runtime.close()
         self._selection_controller.cleanup()
