@@ -9,6 +9,7 @@
   - 博查 AI 搜索: 需要博查 API Key（支持 AI 摘要、时间范围、站点过滤）
   - Keenable: 需要 Keenable API Key
   - Firecrawl: 需要 Firecrawl API Key（搜索结果可附带页面 Markdown）
+  - TinyFish: 需要 TinyFish API Key（TinySearch，默认美国/英文结果）
 
 搜索引擎选择逻辑：
   优先使用用户配置的引擎 + API Key，如果 Key 为空则回退到 DuckDuckGo。
@@ -102,6 +103,8 @@ class WebSearchTool(BuiltinTool):
                 results = self._search_keenable(query, count, api_key)
             elif provider == "firecrawl" and api_key:
                 results = self._search_firecrawl(query, count, api_key)
+            elif provider == "tinyfish" and api_key:
+                results = self._search_tinyfish(query, count, api_key)
             else:
                 # 无 Key 或未知引擎，回退到免费的 DuckDuckGo
                 results = self._search_ddg(query, count)
@@ -199,6 +202,27 @@ class WebSearchTool(BuiltinTool):
                 entry["content"] = markdown[:4000]
             results.append(entry)
         return results
+
+    def _search_tinyfish(self, query: str, count: int, api_key: str) -> list[dict]:
+        """TinySearch API (docs.tinyfish.ai). No count parameter, so results are cut here."""
+        import httpx
+        key = api_key.strip()
+        # httpx quotes a malformed header value in its error, which reaches the model.
+        if not key or not all("!" <= c <= "~" for c in key):
+            raise ValueError("TinyFish API key is malformed; check it in Settings → Tools")
+        resp = httpx.get(
+            "https://api.search.tinyfish.ai",
+            headers={"X-API-Key": key, "X-TF-Client-Name": "nemo-assistant"},
+            params={"query": query[:2000]},
+            timeout=self._timeout + 5,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return [
+            {"title": item.get("title", ""), "url": item.get("url", ""), "snippet": item.get("snippet", "")}
+            for item in (data.get("results") or [])
+            if isinstance(item, dict)
+        ][:count]
 
     def _search_brave(self, query: str, count: int, api_key: str) -> list[dict]:
         """Brave Search API。"""

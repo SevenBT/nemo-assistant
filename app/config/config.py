@@ -209,7 +209,7 @@ class AppConfig(QConfig):
     # -- Tools --
     searchProvider = OptionsConfigItem(
         "Tools", "SearchProvider", "bocha",
-        OptionsValidator(["ddg", "bing", "tavily", "brave", "bocha", "keenable", "firecrawl"]),
+        OptionsValidator(["ddg", "bing", "tavily", "brave", "bocha", "keenable", "firecrawl", "tinyfish"]),
     )
     toolWorkspace = ConfigItem("Tools", "Workspace", "")
     saveDir = ConfigItem("Tools", "SaveDir", "")

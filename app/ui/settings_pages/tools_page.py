@@ -33,6 +33,7 @@ _SEARCH_PROVIDERS = [
     ("bocha", "settings.tools.providerBocha"),
     ("keenable", "settings.tools.providerKeenable"),
     ("firecrawl", "settings.tools.providerFirecrawl"),
+    ("tinyfish", "settings.tools.providerTinyFish"),
 ]
 
 _KEY_HINT_KEYS = {
@@ -43,6 +44,7 @@ _KEY_HINT_KEYS = {
     "bocha": "settings.tools.keyHintBocha",
     "keenable": "settings.tools.keyHintKeenable",
     "firecrawl": "settings.tools.keyHintFirecrawl",
+    "tinyfish": "settings.tools.keyHintTinyFish",
 }
 
 

@@ -77,5 +77,5 @@ def test_keenable_is_listed_and_the_default_provider_is_unchanged():
     from pathlib import Path
 
     text = Path("app/config/config.py").read_text(encoding="utf-8")
-    assert 'OptionsValidator(["ddg", "bing", "tavily", "brave", "bocha", "keenable", "firecrawl"])' in text
+    assert 'OptionsValidator(["ddg", "bing", "tavily", "brave", "bocha", "keenable", "firecrawl", "tinyfish"])' in text
     assert 'SearchProvider", "bocha"' in text
