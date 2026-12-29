@@ -31,14 +31,18 @@ class DatabaseManager:
         Returns:
             sqlite3.Connection: 数据库连接对象
         """
-        conn = sqlite3.Connection(self.db_path)
+        conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
+        # SQLite foreign-key enforcement is disabled by default and applies
+        # independently to every connection.
+        conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
     def _ensure_schema(self):
         """确保数据库表结构存在，如果不存在则创建。"""
         with self.get_connection() as conn:
             self._create_tables(conn)
+            self._cleanup_orphaned_rows(conn)
             self._create_indexes(conn)
             self._create_triggers(conn)
 
@@ -130,6 +134,7 @@ class DatabaseManager:
         if "folder_id" not in cols:
             conn.execute("ALTER TABLE notes ADD COLUMN folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL")
             conn.commit()
+
         if "source_path" not in cols:
             conn.execute("ALTER TABLE notes ADD COLUMN source_path TEXT")
             conn.commit()
@@ -156,6 +161,55 @@ class DatabaseManager:
                 )
             """)
             conn.commit()
+
+    def _cleanup_orphaned_rows(self, conn: sqlite3.Connection) -> None:
+        """Repair rows left by databases created before foreign keys were enabled."""
+        conn.execute(
+            """
+            UPDATE folders
+            SET parent_id = NULL
+            WHERE parent_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM folders parent WHERE parent.id = folders.parent_id
+              )
+            """
+        )
+        conn.execute(
+            """
+            UPDATE notes
+            SET folder_id = NULL
+            WHERE folder_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM folders folder WHERE folder.id = notes.folder_id
+              )
+            """
+        )
+        conn.execute(
+            """
+            DELETE FROM note_tags
+            WHERE NOT EXISTS (SELECT 1 FROM notes WHERE notes.id = note_tags.note_id)
+               OR NOT EXISTS (SELECT 1 FROM tags WHERE tags.id = note_tags.tag_id)
+            """
+        )
+        conn.execute(
+            """
+            DELETE FROM attachments
+            WHERE NOT EXISTS (SELECT 1 FROM notes WHERE notes.id = attachments.note_id)
+            """
+        )
+        conn.execute(
+            """
+            DELETE FROM sticky_settings
+            WHERE NOT EXISTS (SELECT 1 FROM notes WHERE notes.id = sticky_settings.note_id)
+            """
+        )
+        conn.execute(
+            """
+            DELETE FROM sticky_reminders
+            WHERE NOT EXISTS (SELECT 1 FROM notes WHERE notes.id = sticky_reminders.note_id)
+            """
+        )
+        conn.commit()
 
     def _create_indexes(self, conn: sqlite3.Connection):
         """创建索引以优化查询性能。"""
