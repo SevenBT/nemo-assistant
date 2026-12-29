@@ -252,3 +252,17 @@ class ScreenshotController(QObject):
         )
         if path:
             pixmap.save(path, "PNG")
+
+    def shutdown(self) -> None:
+        """Close capture and pinned windows before the desktop runtime exits."""
+        overlay = self._overlay
+        self._overlay = None
+        self._starting = False
+        if overlay is not None:
+            overlay.blockSignals(True)
+            overlay.close()
+            overlay.deleteLater()
+        for window in self._pin_windows[:]:
+            window.close()
+        self._pin_windows.clear()
+        self._pin_window_ids.clear()

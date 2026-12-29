@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
 from app.config.config import cfg
 from app.i18n import t
 from app.conversation.conversation_prompt_builder import ConversationPromptBuilder
-from app.content.ocr_engine import OcrEngineState, get_shared_ocr_engine_service
+from app.content.ocr_engine import OcrEngineState
 from app.desktop.runtime import DesktopRuntime
 from app.models.session import SOURCE_MANUAL
 from app.ui.chat_session_controller import ChatSessionController
@@ -41,7 +41,6 @@ from app.ui.input_widget import InputWidget
 from app.desktop.hotkey_manager import HotkeyManager
 from app.desktop.hotkey_actions import GROUPS, get_hotkey_actions, read_hotkeys
 from app.ui.resize_filter import ResizeFilter
-from app.ui.screenshot_controller import ScreenshotController
 from app.ui.selection_controller import SelectionController
 from app.desktop.selection_monitor import SelectionMonitor
 from app.desktop.selection_scope import SelectionScope
@@ -123,13 +122,14 @@ class MainWindow(FluentWindow):
         self._scheduler = desktop_runtime.scheduler
         self._notes = desktop_runtime.notes
         self._notes_feature = desktop_runtime.notes_feature
+        self._screenshot_feature = desktop_runtime.screenshot_feature
         self._registry = desktop_runtime.registry
         self._trace_store = desktop_runtime.trace_store
         self._llm_gateway = desktop_runtime.llm_gateway
         self._memory_mgr = desktop_runtime.memory
         self._consolidator = desktop_runtime.consolidator
         self._dream = desktop_runtime.dream
-        self._ocr_engine_service = get_shared_ocr_engine_service()
+        self._ocr_engine_service = self._screenshot_feature.ocr_engine_service
         self._snap_mgr: EdgeSnapManager | None = None
 
         self._build_window()
@@ -137,10 +137,11 @@ class MainWindow(FluentWindow):
         self._active_canvas_editor = None
         self._canvas_editor_listeners: set[int] = set()
         self._build_ui()
-        self._screenshot_controller = ScreenshotController(
-            self,
-            ocr_engine_service=self._ocr_engine_service,
+        self._screenshot_feature.attach(
+            parent=self,
+            on_capture_state_changed=self._on_capture_state_changed,
         )
+        self._screenshot_controller = self._screenshot_feature.controller
         self._notes_feature.attach(
             parent=self,
             on_note_updated=self._on_note_updated,
@@ -182,8 +183,8 @@ class MainWindow(FluentWindow):
         self._chat.edit_message.connect(self._chat_session_controller.edit_last)
         self._chat.open_canvas_requested.connect(self._open_chat_canvas)
         # 识图：每次截图动作新建一个会话，附上图片并按动作处理（自动发送或等输入）
-        self._screenshot_controller.set_chat_callbacks(
-            vision_callback=self._chat_session_controller.start_vision_session,
+        self._screenshot_feature.set_chat_callback(
+            self._chat_session_controller.start_vision_session,
         )
         # 划词即行动：取词 → 弹动作条 → 分发到气泡/主窗/笔记库
         self._selection_scope = SelectionScope.from_config(cfg.get(cfg.selectionScope))
@@ -525,7 +526,6 @@ class MainWindow(FluentWindow):
         self._hotkey_mgr = HotkeyManager(self)
         self._hotkey_mgr.action_triggered.connect(self._on_hotkey_action)
         self._hotkey_mgr.selection_action_triggered.connect(self._on_selection_hotkey)
-        self._screenshot_controller.capture_state_changed.connect(self._on_capture_state_changed)
         self._tray.pause_hotkeys_requested.connect(self._toggle_hotkeys_paused)
         self._tray.shortcuts_requested.connect(self._show_shortcuts)
         self._hotkey_mgr.paused_changed.connect(self._tray.set_hotkeys_paused)
@@ -551,8 +551,8 @@ class MainWindow(FluentWindow):
         self._selection_controller.clear_popup()
 
     def _allows_selection_source(self, source: int) -> bool:
-        return (not self._screenshot_controller.active
-                and not self._screenshot_controller.is_pin_window(source)
+        return (not self._screenshot_feature.active
+                and not self._screenshot_feature.is_pin_window(source)
                 and self._selection_scope.allows(source))
 
     def _on_selection_gesture(self, x: int, y: int, text: str, source: int):
@@ -565,7 +565,7 @@ class MainWindow(FluentWindow):
             self._selection_controller.trigger_shortcut(action.split(":", 1)[1], source=source)
 
     def _on_hotkey_action(self, action: str):
-        if self._screenshot_controller.active:
+        if self._screenshot_feature.active:
             return
         handlers = {
             "screenshot": self._start_screenshot,
@@ -1100,7 +1100,7 @@ class MainWindow(FluentWindow):
 
     # ──────────────────────────────────────────── 截图
     def _start_screenshot(self):
-        self._screenshot_controller.start()
+        self._screenshot_feature.start()
 
     def _show_window(self):
         if self._snap_mgr is not None and self._snap_mgr.is_snapped:
@@ -1350,6 +1350,7 @@ class MainWindow(FluentWindow):
                 return False
         if not self._notes_feature.shutdown():
             return False
+        self._screenshot_feature.shutdown()
         self._hotkey_mgr.stop()
         if hasattr(self, "_selection_monitor"):
             self._selection_monitor.stop()
