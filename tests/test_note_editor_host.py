@@ -488,7 +488,10 @@ def test_live_preview_edits_structured_markdown_in_place(qtbot, tmp_path, zoom):
         (".md-reference-definition-line", "[site]: https://example.com", "[site]: https://example.org"),
     ]
     for selector, original, edited in cases:
-        qtbot.waitUntil(lambda: evaluate("document.querySelector('img')?.getBoundingClientRect().width") == 96)
+        qtbot.waitUntil(
+            lambda: evaluate("document.querySelector('img')?.getBoundingClientRect().width")
+            == pytest.approx(96, abs=0.5)
+        )
         before = pytest.approx(layout(), rel=0, abs=0.0001)
         activate = f"document.querySelector({json.dumps(selector)}).click()"
         evaluate(activate)

@@ -1,10 +1,10 @@
 import os
 
-if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
-    os.environ.setdefault(
-        "QTWEBENGINE_CHROMIUM_FLAGS",
-        "--disable-gpu --disable-gpu-compositing",
-    )
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault(
+    "QTWEBENGINE_CHROMIUM_FLAGS",
+    "--disable-gpu --disable-gpu-compositing",
+)
 
 import pytest
 from PyQt6.QtCore import QCoreApplication, QEvent, Qt

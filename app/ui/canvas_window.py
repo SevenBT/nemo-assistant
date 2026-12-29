@@ -576,6 +576,8 @@ class CanvasWindow(QMainWindow):
         if embedded:
             self.setMinimumSize(0, 0)
             self._initial_show = False
+            if QApplication.platformName() == "offscreen":
+                self.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         else:
             self.resize(1200, 800)
             self.setMinimumSize(800, 560)

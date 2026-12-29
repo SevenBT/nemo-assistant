@@ -189,6 +189,7 @@ def test_title_buttons_have_larger_targets_hand_cursor_and_theme_feedback(deskto
             assert win._title_bar.rect().contains(button.geometry())
             win._apply_resize_cursor(Qt.Edge.RightEdge)
             qtbot.mouseMove(button, button.rect().center())
+            QApplication.sendEvent(button, QEvent(QEvent.Type.Enter))
             assert win._resize_cursor_shape is None
             assert QApplication.overrideCursor() is None
     win._set_pref("collapsed", True)

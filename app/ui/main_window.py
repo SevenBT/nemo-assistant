@@ -1356,7 +1356,11 @@ class MainWindow(FluentWindow):
 
     def cleanup(self):
         """停止所有后台 worker，在应用退出前调用。"""
+        from app.desktop.canvas_runtime import CanvasFeatureRuntime
+
         canvas_feature = getattr(self, "_canvas_feature", None)
+        if not isinstance(canvas_feature, CanvasFeatureRuntime):
+            canvas_feature = None
         if canvas_feature is not None:
             if not canvas_feature.close_editors():
                 return False
