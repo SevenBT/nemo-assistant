@@ -1,0 +1,543 @@
+{
+  "system": {
+    "name": "Nemo Assistant",
+    "description": "A local-first Windows desktop AI assistant for chat, Markdown notes, screenshots, stickies, canvas editing and scheduled tools."
+  },
+  "people": [
+    {
+      "id": "desktop-user",
+      "name": "Desktop user",
+      "description": "Uses the floating assistant, local notes and optional provider-backed AI features.",
+      "assumption": true
+    },
+    {
+      "id": "evaluation-maintainer",
+      "name": "Evaluation maintainer",
+      "description": "Runs offline and live evaluation suites against the assistant contracts.",
+      "evidence": [
+        "evals/README.md:1-20"
+      ]
+    }
+  ],
+  "containers": [
+    {
+      "id": "nemo-desktop",
+      "name": "Nemo Assistant desktop",
+      "technology": "Python, PyQt6, Qt WebEngine",
+      "description": "The Windows desktop application that composes the Agent core, provider gateway, built-in tools, notes, screenshots, canvas and local persistence.",
+      "evidence": [
+        "main.py:1-160",
+        "app/desktop/runtime.py:1-126"
+      ]
+    },
+    {
+      "id": "nemo-eval",
+      "name": "nemo-eval",
+      "technology": "Python, CLI",
+      "description": "An independent evaluator that validates assistant behavior through offline and live suites.",
+      "evidence": [
+        "evals/pyproject.toml:1-40",
+        "evals/README.md:1-20"
+      ]
+    },
+    {
+      "id": "db-sqlite",
+      "name": "SQLite application databases",
+      "technology": "SQLite",
+      "type": "database",
+      "description": "Local SQLite databases for notes, memories, sticky state and trace observations.",
+      "evidence": [
+        "app/storage/db_manager.py:1-40",
+        "app/observability/trace_store.py:18-35"
+      ]
+    },
+    {
+      "id": "store-markdown-vault",
+      "name": "Markdown Vault",
+      "technology": "Markdown files and attachments",
+      "type": "database",
+      "description": "The user-selected file-backed note source, including Markdown bodies, attachments and trash state.",
+      "evidence": [
+        "app/storage/markdown_vault.py:1-40",
+        "app/storage/note_manager.py:1-80"
+      ]
+    }
+  ],
+  "external_systems": [
+    {
+      "id": "ext-llm-providers",
+      "name": "Configured LLM providers",
+      "description": "Provider APIs selected by the user for chat, note assistance, canvas assistance and other model-backed workflows.",
+      "facts": [
+        "ext-api-anthropic-com",
+        "ext-api-cohere-com",
+        "ext-api-deepseek-com",
+        "ext-api-llama-com",
+        "ext-api-openai-com",
+        "ext-api-z-ai",
+        "ext-generativelanguage-googleapis-com",
+        "ext-dashscope-aliyuncs-com"
+      ],
+      "evidence": [
+        "app/llm/providers/registry.py:1-30"
+      ]
+    },
+    {
+      "id": "ext-search-providers",
+      "name": "Configured web search providers",
+      "description": "Optional search and page-fetch services used by the built-in web search tool.",
+      "facts": [
+        "ext-api-bocha-cn",
+        "ext-api-firecrawl-dev",
+        "ext-api-keenable-ai",
+        "ext-api-search-brave-com",
+        "ext-api-tavily-com",
+        "ext-duckduckgo-com",
+        "ext-html-duckduckgo-com",
+        "ext-www-searchapi-io"
+      ],
+      "evidence": [
+        "app/tools/web_search.py:120-340"
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "from": "desktop-user",
+      "to": "nemo-desktop",
+      "description": "Uses chat, notes, screenshots, canvas and local tools through",
+      "technology": "Qt desktop UI",
+      "assumption": true
+    },
+    {
+      "from": "evaluation-maintainer",
+      "to": "nemo-eval",
+      "description": "Runs evaluation suites with",
+      "technology": "CLI"
+    },
+    {
+      "from": "nemo-eval",
+      "to": "nemo-desktop",
+      "description": "Exercises assistant contracts through an independent evaluation adapter",
+      "technology": "Python package and offline client"
+    },
+    {
+      "from": "nemo-desktop",
+      "to": "db-sqlite",
+      "description": "Stores notes, memories, sticky state, sessions and traces in",
+      "technology": "sqlite3"
+    },
+    {
+      "from": "nemo-desktop",
+      "to": "store-markdown-vault",
+      "description": "Reads and atomically updates Markdown notes and attachments in",
+      "technology": "Local filesystem"
+    },
+    {
+      "from": "nemo-desktop",
+      "to": "ext-llm-providers",
+      "description": "Sends model requests through",
+      "technology": "HTTPS, provider adapters"
+    },
+    {
+      "from": "nemo-desktop",
+      "to": "ext-search-providers",
+      "description": "Sends optional search requests through",
+      "technology": "HTTPS, httpx"
+    }
+  ],
+  "components": {
+    "nemo-eval": {
+      "nemo-assistant": "Production package surface exercised by evaluation adapters.",
+      "nemo-eval": "Evaluation CLI, suites, validators and result reporting."
+    }
+  },
+  "flows": [
+    {
+      "id": "chat-turn",
+      "name": "User sends a chat turn",
+      "description": "The desktop runtime builds a prompt, executes the Agent and records the result.",
+      "steps": [
+        {
+          "from": "desktop-user",
+          "to": "nemo-desktop",
+          "description": "Submits a prompt in the chat page",
+          "technology": "Qt signal",
+          "evidence": [
+            "app/ui/main_window.py:155-190"
+          ]
+        },
+        {
+          "from": "nemo-desktop",
+          "to": "nemo-desktop",
+          "description": "Starts an Agent worker with scoped tools and a prompt",
+          "technology": "AgentThread",
+          "evidence": [
+            "app/ui/chat_session_controller.py:420-455",
+            "app/desktop/agent_factory.py:17-45"
+          ]
+        },
+        {
+          "from": "nemo-desktop",
+          "to": "nemo-desktop",
+          "description": "Streams the model request",
+          "technology": "ModelStream",
+          "evidence": [
+            "app/agent/agent.py:1-80",
+            "app/llm/llm_gateway.py:1-35"
+          ]
+        },
+        {
+          "from": "nemo-desktop",
+          "to": "ext-llm-providers",
+          "description": "Calls the configured provider adapter",
+          "technology": "HTTPS",
+          "evidence": [
+            "app/llm/providers/registry.py:1-30"
+          ]
+        },
+        {
+          "from": "nemo-desktop",
+          "to": "db-sqlite",
+          "description": "Writes trace and usage observations",
+          "technology": "SQLite",
+          "evidence": [
+            "app/observability/trace_store.py:18-35"
+          ]
+        },
+        {
+          "from": "nemo-desktop",
+          "to": "nemo-desktop",
+          "description": "Streams assistant text and tool status to the chat page",
+          "reply": true,
+          "evidence": [
+            "app/ui/chat_session_controller.py:470-530"
+          ]
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "success",
+          "name": "Assistant reply completes",
+          "given": "the configured provider returns a complete stream",
+          "steps": [
+            {
+              "from": "nemo-desktop",
+              "to": "nemo-desktop",
+              "description": "Starts a request with session messages and scoped tools",
+              "payload": {
+                "type": "dict",
+                "fields": [
+                  "session_id",
+                  "api_messages",
+                  "scoped_tools"
+                ]
+              },
+              "evidence": [
+                "app/ui/chat_session_controller.py:420-455"
+              ]
+            },
+            {
+              "from": "nemo-desktop",
+              "to": "nemo-desktop",
+              "description": "Streams normalized model events",
+              "evidence": [
+                "app/agent/agent.py:1-80"
+              ]
+            },
+            {
+              "from": "nemo-desktop",
+              "to": "db-sqlite",
+              "description": "Persists trace records",
+              "store": {
+                "target": "traces.db",
+                "kind": "file",
+                "operation": "insert"
+              },
+              "evidence": [
+                "app/observability/trace_store.py:30-35",
+                "app/observability/trace_store.py:110-150"
+              ]
+            },
+            {
+              "from": "nemo-desktop",
+              "to": "nemo-desktop",
+              "description": "Returns the completed assistant message",
+              "reply": true,
+              "evidence": [
+                "app/ui/chat_session_controller.py:470-530"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "provider-failure",
+          "name": "Provider request fails",
+          "given": "the provider returns a retryable or terminal error",
+          "steps": [
+            {
+              "from": "nemo-desktop",
+              "to": "nemo-desktop",
+              "description": "Requests a model stream",
+              "evidence": [
+                "app/agent/agent.py:1-80"
+              ]
+            },
+            {
+              "from": "nemo-desktop",
+              "to": "ext-llm-providers",
+              "description": "Receives a provider error",
+              "evidence": [
+                "app/llm/providers/errors.py:1-80"
+              ]
+            },
+            {
+              "from": "nemo-desktop",
+              "to": "nemo-desktop",
+              "description": "Returns a normalized failure event after retry policy",
+              "reply": true,
+              "evidence": [
+                "app/llm/llm_gateway.py:150-240"
+              ]
+            },
+            {
+              "from": "nemo-desktop",
+              "to": "nemo-desktop",
+              "description": "Shows the failed turn and keeps the session available",
+              "reply": true,
+              "evidence": [
+                "app/ui/chat_session_controller.py:530-590"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "note-edit",
+      "name": "User edits a Markdown note",
+      "description": "The notes feature loads a file-backed note, renders it in WebEngine and synchronizes the index.",
+      "steps": [
+        {
+          "from": "desktop-user",
+          "to": "nemo-desktop",
+          "description": "Opens the notes workspace and selects a note",
+          "technology": "Qt desktop UI",
+          "evidence": [
+            "app/ui/main_window.py:600-635",
+            "app/ui/notes_workspace.py:1550-1600"
+          ]
+        },
+        {
+          "from": "nemo-desktop",
+          "to": "store-markdown-vault",
+          "description": "Reads the Markdown body and attachment metadata",
+          "technology": "MarkdownVault",
+          "evidence": [
+            "app/ui/notes_workspace_coordinator.py:35-85",
+            "app/storage/markdown_vault.py:1-40"
+          ]
+        },
+        {
+          "from": "nemo-desktop",
+          "to": "db-sqlite",
+          "description": "Reads the indexed note and folder metadata",
+          "technology": "SQLite",
+          "evidence": [
+            "app/ui/notes_workspace_coordinator.py:35-85",
+            "app/storage/note_manager.py:1-80"
+          ]
+        },
+        {
+          "from": "desktop-user",
+          "to": "nemo-desktop",
+          "description": "Commits an edit from the Markdown editor",
+          "technology": "QWebChannel",
+          "evidence": [
+            "app/ui/note_editor_host.py:255-390"
+          ]
+        },
+        {
+          "from": "nemo-desktop",
+          "to": "store-markdown-vault",
+          "description": "Atomically writes the updated Markdown file",
+          "technology": "Atomic filesystem replace",
+          "evidence": [
+            "app/storage/markdown_vault.py:1-40",
+            "app/ui/notes_workspace.py:1900-2020"
+          ]
+        },
+        {
+          "from": "nemo-desktop",
+          "to": "db-sqlite",
+          "description": "Updates the note index and revision state",
+          "technology": "SQLite",
+          "evidence": [
+            "app/storage/note_manager.py:1-80",
+            "app/ui/notes_workspace.py:1900-2020"
+          ]
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "saved",
+          "name": "Note edit is saved",
+          "given": "the vault file and SQLite transaction both complete",
+          "steps": [
+            {
+              "from": "nemo-desktop",
+              "to": "store-markdown-vault",
+              "description": "Writes the Markdown content",
+              "payload": {
+                "type": "str",
+                "fields": [
+                  "content"
+                ]
+              },
+              "evidence": [
+                "app/ui/notes_workspace.py:1900-2020"
+              ]
+            },
+            {
+              "from": "nemo-desktop",
+              "to": "db-sqlite",
+              "description": "Updates indexed note metadata",
+              "store": {
+                "target": "notes",
+                "kind": "table",
+                "operation": "update"
+              },
+              "evidence": [
+                "app/storage/note_manager.py:1-80"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "save-failure",
+          "name": "Note save needs recovery",
+          "given": "the file or index update fails",
+          "steps": [
+            {
+              "from": "nemo-desktop",
+              "to": "store-markdown-vault",
+              "description": "Attempts the atomic file write",
+              "evidence": [
+                "app/ui/notes_workspace.py:1900-2020"
+              ]
+            },
+            {
+              "from": "store-markdown-vault",
+              "to": "nemo-desktop",
+              "description": "Returns a save error",
+              "reply": true,
+              "evidence": [
+                "app/ui/notes_workspace.py:1970-2005"
+              ]
+            },
+            {
+              "from": "nemo-desktop",
+              "to": "nemo-desktop",
+              "description": "Shows the recovery or conflict state",
+              "reply": true,
+              "evidence": [
+                "app/ui/notes_workspace.py:1970-2005"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "code": [
+    {
+      "container": "nemo-eval",
+      "component": "nemo-assistant",
+      "description": "Production package surface exercised by evaluation adapters."
+    },
+    {
+      "container": "nemo-eval",
+      "component": "nemo-eval",
+      "description": "Evaluation CLI, suites, validators and result reporting."
+    }
+  ],
+  "excluded": [
+    {
+      "id": "ext-api-shoulei-ssl-xunlei-com",
+      "reason": "References found only in artifacts or baseline snapshots, not in the running application."
+    },
+    {
+      "id": "ext-down-sandai-net",
+      "reason": "References found only in artifacts or baseline snapshots, not in the running application."
+    },
+    {
+      "id": "ext-sl-m-ssl-xunlei-com",
+      "reason": "References found only in artifacts or baseline snapshots, not in the running application."
+    },
+    {
+      "id": "ext-docs-litellm-ai",
+      "reason": "References found only in artifacts or baseline snapshots, not in the running application."
+    },
+    {
+      "id": "ext-aistudio-google-com",
+      "reason": "Provider billing or console links used for cost documentation, not request destinations in the running application."
+    },
+    {
+      "id": "ext-bailian-console-aliyun-com",
+      "reason": "Provider billing or console links used for cost documentation, not request destinations in the running application."
+    },
+    {
+      "id": "ext-console-anthropic-com",
+      "reason": "Provider billing or console links used for cost documentation, not request destinations in the running application."
+    },
+    {
+      "id": "ext-platform-deepseek-com",
+      "reason": "Provider billing or console links used for cost documentation, not request destinations in the running application."
+    },
+    {
+      "id": "ext-platform-openai-com",
+      "reason": "Provider billing or console links used for cost documentation, not request destinations in the running application."
+    },
+    {
+      "id": "ext-z-ai",
+      "reason": "Provider billing or console links used for cost documentation, not request destinations in the running application."
+    },
+    {
+      "id": "ext-www-toutiao-com",
+      "reason": "URL is present only in data/tool_builds generated tool sources, not in the built-in application runtime."
+    },
+    {
+      "id": "ext-bit-ly",
+      "reason": "References are inside bundled Drawnix frontend assets and do not represent production provider calls from Nemo Assistant."
+    },
+    {
+      "id": "ext-mermaid-js-org",
+      "reason": "References are inside bundled Drawnix frontend assets and do not represent production provider calls from Nemo Assistant."
+    },
+    {
+      "id": "ext-react-dev",
+      "reason": "References are inside bundled Drawnix frontend assets and do not represent production provider calls from Nemo Assistant."
+    },
+    {
+      "id": "ext-reactjs-org",
+      "reason": "References are inside bundled Drawnix frontend assets and do not represent production provider calls from Nemo Assistant."
+    },
+    {
+      "id": "ext-www-eclipse-org",
+      "reason": "References are inside bundled Drawnix frontend assets and do not represent production provider calls from Nemo Assistant."
+    }
+  ],
+  "summary": {
+    "overview": "Nemo Assistant is a local-first Windows desktop application. Its PyQt6 shell composes a protocol-driven Agent, provider-neutral LLM gateway, built-in tools and feature runtimes for chat, notes, screenshots, stickies and canvas editing. SQLite stores indexes and observations, while the Markdown Vault remains the file-backed source for notes. A separate nemo-eval CLI validates the production package through offline and live suites.",
+    "findings": [
+      "The desktop runtime has a broad local capability surface because command execution, file tools, web search, scheduling and provider calls are all reachable from the Agent tool registry (`app/desktop/runtime.py:1-126`, `app/tools/registry.py:1-80`).",
+      "Notes span SQLite indexes and a Markdown Vault, so note writes and recovery depend on coordination across two local resources (`app/storage/note_manager.py:1-80`, `app/storage/markdown_vault.py:1-40`).",
+      "The packaged application keeps mutable state under the user data directory while bundled WebEngine and Drawnix resources remain read-only (`app/config/runtime_paths.py:1-100`, `Nemo_Assistant.spec:1-80`)."
+    ],
+    "recommendations": [
+      "Keep the DesktopRuntime as the composition root and make each feature runtime expose a narrow lifecycle and service interface.",
+      "Maintain the Vault and SQLite operation journal when adding note mutations or migrations.",
+      "Run the strict C4 model coverage check in CI whenever the repository structure or provider list changes."
+    ]
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "solutions": [],
+  "projects": [
+    {
+      "name": "icons (drawnix/assets/canvas-catalog/icons/package.json)",
+      "path": "drawnix/assets/canvas-catalog/icons/package.json",
+      "group": "drawnix/assets/canvas-catalog",
+      "ecosystem": "Node.js",
+      "in_solution": null,
+      "duplicate_name": true,
+      "inferred": false
+    },
+    {
+      "name": "nemo-note-editor",
+      "path": "frontend/note_editor/package.json",
+      "group": "frontend",
+      "ecosystem": "Node.js",
+      "in_solution": null,
+      "duplicate_name": false,
+      "inferred": false
+    },
+    {
+      "name": "icons (resources/drawnix-adapter/catalog/icons/package.json)",
+      "path": "resources/drawnix-adapter/catalog/icons/package.json",
+      "group": "resources/drawnix-adapter/catalog",
+      "ecosystem": "Node.js",
+      "in_solution": null,
+      "duplicate_name": true,
+      "inferred": false
+    },
+    {
+      "name": "nemo-eval",
+      "path": "evals/pyproject.toml",
+      "group": "",
+      "ecosystem": "Python",
+      "in_solution": null,
+      "duplicate_name": false,
+      "inferred": false
+    },
+    {
+      "name": "nemo-assistant",
+      "path": "pyproject.toml",
+      "group": "",
+      "ecosystem": "Python",
+      "in_solution": null,
+      "duplicate_name": false,
+      "inferred": false
+    }
+  ],
+  "orphan_projects": [],
+  "duplicate_project_names": [
+    "icons"
+  ],
+  "folders": [
+    ".github",
+    "app",
+    "architecture-docs",
+    "artifacts",
+    "assets",
+    "config",
+    "data",
+    "docs",
+    "drawnix",
+    "evals",
+    "frontend",
+    "logs",
+    "nemo_assistant.egg-info",
+    "resources",
+    "scripts",
+    "tests",
+    "work"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "icons (drawnix/assets/canvas-catalog/icons/package.json)": [],
+  "icons (resources/drawnix-adapter/catalog/icons/package.json)": [],
+  "nemo-assistant": [],
+  "nemo-eval": [
+    "nemo-assistant"
+  ],
+  "nemo-note-editor": []
+}

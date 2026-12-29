@@ -1,0 +1,704 @@
+{
+  "repository": "assistant",
+  "containers": [
+    {
+      "id": "nemo-eval",
+      "name": "nemo-eval",
+      "kind": "cli",
+      "technology": "Python, CLI",
+      "path": "evals",
+      "evidence": [
+        "evals/pyproject.toml: CLI"
+      ],
+      "components": {
+        "nodes": {
+          "nemo-assistant": {
+            "path": "pyproject.toml",
+            "group": ""
+          },
+          "nemo-eval": {
+            "path": "evals/pyproject.toml",
+            "group": ""
+          }
+        },
+        "edges": {
+          "nemo-assistant": [],
+          "nemo-eval": [
+            "nemo-assistant"
+          ]
+        }
+      },
+      "code_components": null,
+      "inventory": [
+        "Python >=3.12",
+        "httpx>=0.25.0",
+        "tiktoken>=0.5.0",
+        "nemo-assistant",
+        "jsonschema>=4.23"
+      ],
+      "compose_services": null
+    }
+  ],
+  "data_stores": [
+    {
+      "id": "db-sqlite",
+      "name": "SQLite",
+      "technology": "SQLite",
+      "evidence": [
+        "app/models/memory.py:1",
+        "app/models/note.py:1",
+        "app/observability/trace_store.py:18"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant",
+          "nemo-eval"
+        ]
+      },
+      "used_by_code": {}
+    }
+  ],
+  "external_systems": [
+    {
+      "id": "ext-aistudio-google-com",
+      "name": "aistudio.google.com",
+      "technology": "aistudio.google.com",
+      "evidence": [
+        "app/llm/billing.py:14"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-shoulei-ssl-xunlei-com",
+      "name": "api-shoulei-ssl.xunlei.com",
+      "technology": "api-shoulei-ssl.xunlei.com",
+      "evidence": [
+        "artifacts/sticky_preview_mockups/chrome-profile/Default/Extensions/ncennffkjdiamlpmcbajkmaiiiddgioo/3.52.5_0/assets/background.js-96c9fe96.js:1",
+        "artifacts/sticky_preview_mockups/edge-profile/Default/Extensions/ncennffkjdiamlpmcbajkmaiiiddgioo/3.52.5_0/assets/background.js-96c9fe96.js:1",
+        "artifacts/topbar_redesign/chrome-profile/Default/Extensions/ncennffkjdiamlpmcbajkmaiiiddgioo/3.52.5_0/assets/background.js-96c9fe96.js:1"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-anthropic-com",
+      "name": "api.anthropic.com",
+      "technology": "api.anthropic.com",
+      "evidence": [
+        "app/llm/providers/registry.py:17"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-bocha-cn",
+      "name": "api.bocha.cn",
+      "technology": "api.bocha.cn",
+      "evidence": [
+        "app/tools/web_search.py:279",
+        "artifacts/baseline-pin/app/tools/web_search.py:172"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-cohere-com",
+      "name": "api.cohere.com",
+      "technology": "api.cohere.com",
+      "evidence": [
+        "app/llm/providers/registry.py:22"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-deepseek-com",
+      "name": "api.deepseek.com",
+      "technology": "api.deepseek.com",
+      "evidence": [
+        "app/llm/providers/registry.py:15",
+        "artifacts/baseline-pin/app/core/llm_gateway.py:577"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-firecrawl-dev",
+      "name": "api.firecrawl.dev",
+      "technology": "api.firecrawl.dev",
+      "evidence": [
+        "app/tools/web_search.py:178"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-keenable-ai",
+      "name": "api.keenable.ai",
+      "technology": "api.keenable.ai",
+      "evidence": [
+        "app/tools/web_search.py:154"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-llama-com",
+      "name": "api.llama.com",
+      "technology": "api.llama.com",
+      "evidence": [
+        "app/llm/providers/registry.py:21"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-openai-com",
+      "name": "api.openai.com",
+      "technology": "api.openai.com",
+      "evidence": [
+        "app/llm/providers/registry.py:16"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-search-brave-com",
+      "name": "api.search.brave.com",
+      "technology": "api.search.brave.com",
+      "evidence": [
+        "app/tools/web_search.py:252",
+        "artifacts/baseline-pin/app/tools/web_search.py:145"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-tavily-com",
+      "name": "api.tavily.com",
+      "technology": "api.tavily.com",
+      "evidence": [
+        "app/tools/web_search.py:139",
+        "artifacts/baseline-pin/app/tools/web_search.py:130"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-api-z-ai",
+      "name": "api.z.ai",
+      "technology": "api.z.ai",
+      "evidence": [
+        "app/llm/providers/registry.py:20"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-bailian-console-aliyun-com",
+      "name": "bailian.console.aliyun.com",
+      "technology": "bailian.console.aliyun.com",
+      "evidence": [
+        "app/llm/billing.py:15"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-bit-ly",
+      "name": "bit.ly",
+      "technology": "bit.ly",
+      "evidence": [
+        "drawnix/assets/lib-aPiS9z65.js:1"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-console-anthropic-com",
+      "name": "console.anthropic.com",
+      "technology": "console.anthropic.com",
+      "evidence": [
+        "app/llm/billing.py:13"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-dashscope-aliyuncs-com",
+      "name": "dashscope.aliyuncs.com",
+      "technology": "dashscope.aliyuncs.com",
+      "evidence": [
+        "app/llm/providers/registry.py:19"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-docs-litellm-ai",
+      "name": "docs.litellm.ai",
+      "technology": "docs.litellm.ai",
+      "evidence": [
+        "artifacts/baseline-pin/app/core/llm_gateway.py:289"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-down-sandai-net",
+      "name": "down.sandai.net",
+      "technology": "down.sandai.net",
+      "evidence": [
+        "artifacts/sticky_preview_mockups/chrome-profile/Default/Extensions/ncennffkjdiamlpmcbajkmaiiiddgioo/3.52.5_0/assets/background.js-96c9fe96.js:1",
+        "artifacts/sticky_preview_mockups/edge-profile/Default/Extensions/ncennffkjdiamlpmcbajkmaiiiddgioo/3.52.5_0/assets/background.js-96c9fe96.js:1",
+        "artifacts/topbar_redesign/chrome-profile/Default/Extensions/ncennffkjdiamlpmcbajkmaiiiddgioo/3.52.5_0/assets/background.js-96c9fe96.js:1"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-duckduckgo-com",
+      "name": "duckduckgo.com",
+      "technology": "duckduckgo.com",
+      "evidence": [
+        "app/tools/web_search.py:329",
+        "artifacts/baseline-pin/app/tools/web_search.py:222"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-generativelanguage-googleapis-com",
+      "name": "generativelanguage.googleapis.com",
+      "technology": "generativelanguage.googleapis.com",
+      "evidence": [
+        "app/llm/providers/registry.py:18"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-html-duckduckgo-com",
+      "name": "html.duckduckgo.com",
+      "technology": "html.duckduckgo.com",
+      "evidence": [
+        "app/tools/web_search.py:320",
+        "artifacts/baseline-pin/app/tools/web_search.py:213"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-mermaid-js-org",
+      "name": "mermaid.js.org",
+      "technology": "mermaid.js.org",
+      "evidence": [
+        "drawnix/assets/index-BScvmfQq.js:537"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-platform-deepseek-com",
+      "name": "platform.deepseek.com",
+      "technology": "platform.deepseek.com",
+      "evidence": [
+        "app/llm/billing.py:11"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-platform-openai-com",
+      "name": "platform.openai.com",
+      "technology": "platform.openai.com",
+      "evidence": [
+        "app/llm/billing.py:12"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-react-dev",
+      "name": "react.dev",
+      "technology": "react.dev",
+      "evidence": [
+        "drawnix/assets/index-BScvmfQq.js:2"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-reactjs-org",
+      "name": "reactjs.org",
+      "technology": "reactjs.org",
+      "evidence": [
+        "drawnix/assets/index-BScvmfQq.js:18"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-sl-m-ssl-xunlei-com",
+      "name": "sl-m-ssl.xunlei.com",
+      "technology": "sl-m-ssl.xunlei.com",
+      "evidence": [
+        "artifacts/sticky_preview_mockups/chrome-profile/Default/Extensions/ncennffkjdiamlpmcbajkmaiiiddgioo/3.52.5_0/assets/background.js-96c9fe96.js:1",
+        "artifacts/sticky_preview_mockups/edge-profile/Default/Extensions/ncennffkjdiamlpmcbajkmaiiiddgioo/3.52.5_0/assets/background.js-96c9fe96.js:1",
+        "artifacts/topbar_redesign/chrome-profile/Default/Extensions/ncennffkjdiamlpmcbajkmaiiiddgioo/3.52.5_0/assets/background.js-96c9fe96.js:1"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-www-eclipse-org",
+      "name": "www.eclipse.org",
+      "technology": "www.eclipse.org",
+      "evidence": [
+        "drawnix/assets/elk-worker.min--dAJroGl.js:6399"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-www-searchapi-io",
+      "name": "www.searchapi.io",
+      "technology": "www.searchapi.io",
+      "evidence": [
+        "app/tools/web_search.py:214"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-www-toutiao-com",
+      "name": "www.toutiao.com",
+      "technology": "www.toutiao.com",
+      "evidence": [
+        "data/tool_builds/0-H8buPqQLgqn54QLAll1cBp/source/tool.py:8",
+        "data/tool_builds/2ZZJrAH8FtUHJQHIokE8mtfj/source/tool.py:8",
+        "data/tool_builds/3hAlz4ZEuz_vDUIs3rHXjfOh/source/tool.py:8"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    },
+    {
+      "id": "ext-z-ai",
+      "name": "z.ai",
+      "technology": "z.ai",
+      "evidence": [
+        "app/llm/billing.py:19"
+      ],
+      "used_by": [
+        "nemo-eval"
+      ],
+      "used_by_components": {
+        "nemo-eval": [
+          "nemo-assistant"
+        ]
+      },
+      "used_by_code": {}
+    }
+  ],
+  "relationships": [],
+  "endpoints": [],
+  "deployment": {
+    "compose": [],
+    "dockerfiles": [],
+    "kubernetes": [],
+    "ci": [
+      {
+        "tool": "GitHub Actions",
+        "file": ".github/workflows/package-windows.yml"
+      },
+      {
+        "tool": "GitHub Actions",
+        "file": ".github/workflows/tests.yml"
+      }
+    ],
+    "platforms": []
+  },
+  "configuration": {
+    "variables": [
+      {
+        "name": "GH_TOKEN",
+        "default": null,
+        "sources": [
+          "artifacts/release-v0.3.0-build/github_api.py:19"
+        ],
+        "containers": [
+          "nemo-eval"
+        ]
+      },
+      {
+        "name": "GITHUB_TOKEN",
+        "default": null,
+        "sources": [
+          "artifacts/release-v0.3.0-build/github_api.py:19"
+        ],
+        "containers": [
+          "nemo-eval"
+        ]
+      },
+      {
+        "name": "LITELLM_LOCAL_MODEL_COST_MAP",
+        "default": null,
+        "sources": [
+          "artifacts/lightweight_memory_probe.py:57",
+          "artifacts/memory_breakdown_probe.py:55"
+        ],
+        "containers": [
+          "nemo-eval"
+        ]
+      },
+      {
+        "name": "QT_QPA_PLATFORM",
+        "default": null,
+        "sources": [
+          "artifacts/lightweight_memory_probe.py:56",
+          "artifacts/memory_breakdown_probe.py:54",
+          "work/selection-custom-actions-smoke.py:2"
+        ],
+        "containers": [
+          "nemo-eval"
+        ]
+      },
+      {
+        "name": "QT_SCALE_FACTOR",
+        "default": null,
+        "sources": [
+          "artifacts/font-rendering/compare.py:43",
+          "work/selection-toolbar-refinement.py:3"
+        ],
+        "containers": [
+          "nemo-eval"
+        ]
+      }
+    ],
+    "files": [
+      ".github/ISSUE_TEMPLATE/config.yml"
+    ]
+  },
+  "repository_root": "../.."
+}

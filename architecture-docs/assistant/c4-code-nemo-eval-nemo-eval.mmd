@@ -1,0 +1,38 @@
+---
+title: "nemo-eval · nemo-eval"
+config:
+  class:
+    hideEmptyMembersBox: true
+---
+classDiagram
+    direction LR
+    class IsolatedCheckpoints {
+        +save(session_id, snapshot)
+        +clear(session_id)
+    }
+    class Budget {
+        +reserve(profile)
+    }
+    class HeadlessImports {
+        +find_spec(fullname, path, target)
+    }
+    class PromptConfig {
+        +get(key)
+    }
+    class ScriptedGateway {
+        +chat_stream(messages, tools, kwargs)
+    }
+    class Suite {
+        <<record>>
+    }
+    class MetaPathFinder {
+        <<external>>
+    }
+    MetaPathFinder <|-- HeadlessImports
+    style IsolatedCheckpoints fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style Budget fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style HeadlessImports fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style PromptConfig fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style ScriptedGateway fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style Suite fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style MetaPathFinder fill:#dbe9f6,stroke:#5d82a8,color:#000000,stroke-dasharray:4 3

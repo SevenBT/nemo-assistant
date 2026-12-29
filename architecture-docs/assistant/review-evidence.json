@@ -1,0 +1,212 @@
+{
+  "schema": 1,
+  "generator": {
+    "plugin": "architecture-skills",
+    "skill": "architecture-review",
+    "version": "3.7.0",
+    "source": "https://github.com/ythalorossy/architecture-skills"
+  },
+  "repository": "assistant",
+  "facts_file": "c4-facts.json",
+  "context": {
+    "containers": [
+      {
+        "id": "nemo-eval",
+        "name": "nemo-eval",
+        "kind": "cli",
+        "technology": "Python, CLI",
+        "path": "evals"
+      }
+    ],
+    "data_stores": [
+      {
+        "id": "db-sqlite",
+        "name": "SQLite",
+        "technology": "SQLite"
+      }
+    ],
+    "external_systems": [
+      {
+        "id": "ext-aistudio-google-com",
+        "name": "aistudio.google.com"
+      },
+      {
+        "id": "ext-api-shoulei-ssl-xunlei-com",
+        "name": "api-shoulei-ssl.xunlei.com"
+      },
+      {
+        "id": "ext-api-anthropic-com",
+        "name": "api.anthropic.com"
+      },
+      {
+        "id": "ext-api-bocha-cn",
+        "name": "api.bocha.cn"
+      },
+      {
+        "id": "ext-api-cohere-com",
+        "name": "api.cohere.com"
+      },
+      {
+        "id": "ext-api-deepseek-com",
+        "name": "api.deepseek.com"
+      },
+      {
+        "id": "ext-api-firecrawl-dev",
+        "name": "api.firecrawl.dev"
+      },
+      {
+        "id": "ext-api-keenable-ai",
+        "name": "api.keenable.ai"
+      },
+      {
+        "id": "ext-api-llama-com",
+        "name": "api.llama.com"
+      },
+      {
+        "id": "ext-api-openai-com",
+        "name": "api.openai.com"
+      },
+      {
+        "id": "ext-api-search-brave-com",
+        "name": "api.search.brave.com"
+      },
+      {
+        "id": "ext-api-tavily-com",
+        "name": "api.tavily.com"
+      },
+      {
+        "id": "ext-api-z-ai",
+        "name": "api.z.ai"
+      },
+      {
+        "id": "ext-bailian-console-aliyun-com",
+        "name": "bailian.console.aliyun.com"
+      },
+      {
+        "id": "ext-bit-ly",
+        "name": "bit.ly"
+      },
+      {
+        "id": "ext-console-anthropic-com",
+        "name": "console.anthropic.com"
+      },
+      {
+        "id": "ext-dashscope-aliyuncs-com",
+        "name": "dashscope.aliyuncs.com"
+      },
+      {
+        "id": "ext-docs-litellm-ai",
+        "name": "docs.litellm.ai"
+      },
+      {
+        "id": "ext-down-sandai-net",
+        "name": "down.sandai.net"
+      },
+      {
+        "id": "ext-duckduckgo-com",
+        "name": "duckduckgo.com"
+      },
+      {
+        "id": "ext-generativelanguage-googleapis-com",
+        "name": "generativelanguage.googleapis.com"
+      },
+      {
+        "id": "ext-html-duckduckgo-com",
+        "name": "html.duckduckgo.com"
+      },
+      {
+        "id": "ext-mermaid-js-org",
+        "name": "mermaid.js.org"
+      },
+      {
+        "id": "ext-platform-deepseek-com",
+        "name": "platform.deepseek.com"
+      },
+      {
+        "id": "ext-platform-openai-com",
+        "name": "platform.openai.com"
+      },
+      {
+        "id": "ext-react-dev",
+        "name": "react.dev"
+      },
+      {
+        "id": "ext-reactjs-org",
+        "name": "reactjs.org"
+      },
+      {
+        "id": "ext-sl-m-ssl-xunlei-com",
+        "name": "sl-m-ssl.xunlei.com"
+      },
+      {
+        "id": "ext-www-eclipse-org",
+        "name": "www.eclipse.org"
+      },
+      {
+        "id": "ext-www-searchapi-io",
+        "name": "www.searchapi.io"
+      },
+      {
+        "id": "ext-www-toutiao-com",
+        "name": "www.toutiao.com"
+      },
+      {
+        "id": "ext-z-ai",
+        "name": "z.ai"
+      }
+    ],
+    "endpoints_detected": 0,
+    "compose_services": [],
+    "dockerfiles": [],
+    "kubernetes_manifests": 0,
+    "ci_files": [
+      ".github/workflows/package-windows.yml",
+      ".github/workflows/tests.yml"
+    ],
+    "hosting_files": [],
+    "documents": [
+      "AGENTS.md",
+      "CHANGELOG.md",
+      "CLAUDE.md",
+      "CODE_OF_CONDUCT.md",
+      "CONTRIBUTING.md",
+      "DEPENDENCY_LICENSES.md",
+      "README.md",
+      "SECURITY.md",
+      "THIRD_PARTY_NOTICES.md",
+      "docs/README.zh-CN.md",
+      "docs/W2.3_context_management_summary.md",
+      "docs/custom_pricing.md",
+      "docs/blog-drafts/llm-evaluation.md",
+      "docs/design/README.md",
+      "docs/design/RELEASE_NOTES_v0.1.0.md",
+      "docs/design/agent-core-decoupling.md",
+      "docs/design/agent-evaluation-release-design.md",
+      "docs/design/agent-loop-refactor.md",
+      "docs/design/current-codebase-improvement-plan.md",
+      "docs/design/drawnix-canvas-ai-interaction-design.zh-CN.md",
+      "docs/design/drawnix-canvas-module-plan.md",
+      "docs/design/drawnix-canvas-module-plan.zh-CN.md",
+      "docs/design/drawnix-static-resource-build.md",
+      "docs/design/edge-snap-width-implementation.md",
+      "docs/design/edge-snap-width-threshold.md",
+      "docs/design/evaluation-extraction-design.md",
+      "docs/design/file-upload-implementation.md",
+      "docs/design/lightweight-model-transport.md",
+      "docs/design/local-rag-plan.md",
+      "docs/design/memory-module-design.md"
+    ],
+    "documents_total": 60,
+    "model": null
+  },
+  "signals": [],
+  "not_checked": [
+    "Everything here is static: no running system, network or database was inspected.",
+    "Only files git tracks, or would track, are scanned; gitignored build output is skipped.",
+    "Secrets are matched by name in source and in JSON, YAML, INI, .env, .npmrc and XML config; a secret under an unusual name or in another format is missed.",
+    "Authentication is a marker search per container; a gateway or middleware using other names is invisible to it.",
+    "Cross-container imports are detected for Python and JS/TS; c4-facts component edges cover JVM, C# and Go.",
+    "Migrations are detected by folder or tool-config name, not by whether they match the models.",
+    "CI, hosting and Kubernetes files are listed in the context but yield no signals; read them for the deployment story."
+  ]
+}

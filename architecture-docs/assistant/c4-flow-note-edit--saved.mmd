@@ -1,0 +1,9 @@
+---
+title: "User edits a Markdown note · Note edit is saved"
+---
+sequenceDiagram
+    participant nemo_desktop as Nemo Assistant desktop
+    participant store_markdown_vault as Markdown Vault
+    participant db_sqlite as SQLite application databases
+    nemo_desktop->>store_markdown_vault: Writes the Markdown content<br/>str {content}
+    nemo_desktop->>db_sqlite: Updates indexed note metadata<br/>UPDATE notes (table)

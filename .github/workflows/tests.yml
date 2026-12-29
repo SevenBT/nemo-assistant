@@ -36,6 +36,9 @@ jobs:
       - name: Run repository checks
         run: uv run python scripts/check_repo.py
 
+      - name: Check architecture model coverage
+        run: uv run python scripts/check_architecture_model.py
+
       - name: Run tests
         run: uv run pytest -q
 

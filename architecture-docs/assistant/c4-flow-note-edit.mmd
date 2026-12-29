@@ -1,0 +1,14 @@
+---
+title: "User edits a Markdown note"
+---
+sequenceDiagram
+    actor desktop_user as Desktop user
+    participant nemo_desktop as Nemo Assistant desktop
+    participant store_markdown_vault as Markdown Vault
+    participant db_sqlite as SQLite application databases
+    desktop_user->>nemo_desktop: Opens the notes workspace and selects a note [Qt desktop UI]
+    nemo_desktop->>store_markdown_vault: Reads the Markdown body and attachment metadata [MarkdownVault]
+    nemo_desktop->>db_sqlite: Reads the indexed note and folder metadata [SQLite]
+    desktop_user->>nemo_desktop: Commits an edit from the Markdown editor [QWebChannel]
+    nemo_desktop->>store_markdown_vault: Atomically writes the updated Markdown file [Atomic filesystem replace]
+    nemo_desktop->>db_sqlite: Updates the note index and revision state [SQLite]
