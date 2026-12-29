@@ -39,7 +39,7 @@ Nemo 已停止支持用户自定义脚本工具和 AI 生成工具。相关加�
 
 ## 当前默认值
 
-需要 API Key 的搜索服务商会把 Key 存入 keyring；若配置的 Key 缺失，网页搜索会回退到 DuckDuckGo。当选择 Keenable 时，查询会发送给 Keenable，并按其默认数据政策记录（无论是否使用密钥）；仅企业零数据保留协议例外（https://docs.keenable.ai/data-privacy）。
+需要 API Key 的搜索服务商会把 Key 存入 keyring；若配置的 Key 缺失，网页搜索会回退到 DuckDuckGo。当选择 Keenable 时，查询会发送给 Keenable，并按其默认数据政策记录（无论是否使用密钥）；仅企业零数据保留协议例外（https://docs.keenable.ai/data-privacy）。当选择 SearchApi 时，查询会发送给 SearchApi，历史搜索可在该账户的搜索历史中查看（https://www.searchapi.io/docs/search-history-api）。
 
 ## 贡献者检查清单
 

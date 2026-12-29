@@ -9,6 +9,7 @@
   - 博查 AI 搜索: 需要博查 API Key（支持 AI 摘要、时间范围、站点过滤）
   - Keenable: 需要 Keenable API Key
   - Firecrawl: 需要 Firecrawl API Key（搜索结果可附带页面 Markdown）
+  - SearchApi: 需要 SearchApi API Key（Google 搜索结果）
 
 搜索引擎选择逻辑：
   优先使用用户配置的引擎 + API Key，如果 Key 为空则回退到 DuckDuckGo。
@@ -102,6 +103,8 @@ class WebSearchTool(BuiltinTool):
                 results = self._search_keenable(query, count, api_key)
             elif provider == "firecrawl" and api_key:
                 results = self._search_firecrawl(query, count, api_key)
+            elif provider == "searchapi" and api_key:
+                results = self._search_searchapi(query, count, api_key)
             else:
                 # 无 Key 或未知引擎，回退到免费的 DuckDuckGo
                 results = self._search_ddg(query, count)
@@ -199,6 +202,48 @@ class WebSearchTool(BuiltinTool):
                 entry["content"] = markdown[:4000]
             results.append(entry)
         return results
+
+    def _search_searchapi(self, query: str, count: int, api_key: str) -> list[dict]:
+        """SearchApi（Google 搜索结果）。错误信息会返回给模型，因此不包含 Key 或响应正文。"""
+        import httpx
+        api_key = api_key.strip()
+        # httpx 会在异常中回显无法编码的请求头，先行检查以免泄露 Key。
+        if not api_key.isascii() or not api_key.isprintable():
+            raise ValueError("SearchApi API key contains invalid characters")
+        resp = httpx.get(
+            "https://www.searchapi.io/api/v1/search",
+            headers={"Authorization": f"Bearer {api_key}"},
+            params={"engine": "google", "q": query},
+            timeout=self._timeout + 5,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"SearchApi returned HTTP {resp.status_code}")
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("SearchApi returned an unexpected response")
+        if error := data.get("error"):
+            if error == "Google didn't return any results.":
+                return []
+            raise RuntimeError("SearchApi could not complete the search")
+        rows = data.get("organic_results")
+        if rows is None and data.get("search_metadata"):
+            return []
+        if not isinstance(rows, list):
+            raise ValueError("SearchApi returned an unexpected response")
+        results = []
+        for item in rows:
+            if not isinstance(item, dict) or not item.get("link"):
+                continue
+            title = item.get("title") or ""
+            # Google 跳转链接会隐藏目标网站，因此在标题中注明域名。
+            if item.get("link_token") and item.get("domain"):
+                title = f"{title} ({item['domain']})".strip()
+            results.append(
+                {"title": title, "url": item["link"], "snippet": item.get("snippet") or ""}
+            )
+        if rows and not results:
+            raise ValueError("SearchApi returned an unexpected response")
+        return results[:count]
 
     def _search_brave(self, query: str, count: int, api_key: str) -> list[dict]:
         """Brave Search API。"""
