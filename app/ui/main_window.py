@@ -54,7 +54,6 @@ from app.ui.sidebar_metrics import (
     normalize_sidebar_width,
 )
 from app.ui.settings_window import SettingsWindow
-from app.ui.sticky_note_controller import StickyNoteController
 from app.ui.style import (
     DEFAULT_THEME,
     THEMES,
@@ -123,6 +122,7 @@ class MainWindow(FluentWindow):
         self._sessions = desktop_runtime.sessions
         self._scheduler = desktop_runtime.scheduler
         self._notes = desktop_runtime.notes
+        self._notes_feature = desktop_runtime.notes_feature
         self._registry = desktop_runtime.registry
         self._trace_store = desktop_runtime.trace_store
         self._llm_gateway = desktop_runtime.llm_gateway
@@ -141,17 +141,14 @@ class MainWindow(FluentWindow):
             self,
             ocr_engine_service=self._ocr_engine_service,
         )
-        self._sticky_note_controller = StickyNoteController(
-            note_mgr=self._notes,
+        self._notes_feature.attach(
             parent=self,
+            on_note_updated=self._on_note_updated,
+            on_reminders_due=self._show_sticky_reminders,
         )
-        self._sticky_note_controller.note_updated.connect(self._on_note_updated)
-        from app.desktop.sticky_reminders import StickyReminderService
-        self._sticky_reminders = StickyReminderService(self._notes, self._scheduler, self)
-        self._sticky_note_controller.reminders = self._sticky_reminders
-        self._sticky_reminders.changed.connect(self._sticky_note_controller._settings_changed)
+        self._sticky_note_controller = self._notes_feature.sticky_controller
+        self._sticky_reminders = self._notes_feature.reminders
         self._sticky_reminder_cards = []
-        self._sticky_reminders.due.connect(self._show_sticky_reminders)
         self._init_tools()
         self._init_memory()
         self._prompt_builder = ConversationPromptBuilder(
@@ -606,13 +603,20 @@ class MainWindow(FluentWindow):
         self._switch_view(_NOTES_VIEW_INDEX)
 
     def _ensure_notes_workspace(self):
-        if self._notes_workspace is None:
+        notes_feature = getattr(self, "_notes_feature", None)
+        if notes_feature is not None:
+            self._notes_workspace = notes_feature.ensure_workspace(
+                notes_page=self._notes_page,
+                llm_gateway=self._llm_gateway,
+                on_note_updated=self._on_note_updated,
+                on_assistant_visibility=self._title_bar.set_notes_assistant_visible,
+                on_sidebar_visibility=self._title_bar.set_notes_list_visible,
+            )
+        elif self._notes_workspace is None:
             from app.ui.notes_workspace import NotesWorkspace
 
             self._notes_workspace = NotesWorkspace(
-                self._notes_page,
-                self._notes,
-                self._llm_gateway,
+                self._notes_page, self._notes, self._llm_gateway,
             )
             self._notes_workspace.note_updated.connect(self._on_note_updated)
             self._notes_workspace.assistantVisibilityChanged.connect(
@@ -679,12 +683,19 @@ class MainWindow(FluentWindow):
         if not self.isActiveWindow():
             self._show_window()
         if self._sticky_drawer is None:
-            from app.ui.sticky_note_drawer import StickyNoteDrawer
+            notes_feature = getattr(self, "_notes_feature", None)
+            if notes_feature is not None:
+                self._sticky_drawer = notes_feature.create_drawer(
+                    parent=self.stackedWidget,
+                    on_close=self._close_sticky_manager,
+                )
+            else:
+                from app.ui.sticky_note_drawer import StickyNoteDrawer
 
-            self._sticky_drawer = StickyNoteDrawer(
-                self._notes, self._sticky_note_controller, self.stackedWidget,
-            )
-            self._sticky_drawer.close_requested.connect(self._close_sticky_manager)
+                self._sticky_drawer = StickyNoteDrawer(
+                    self._notes, self._sticky_note_controller, self.stackedWidget,
+                )
+                self._sticky_drawer.close_requested.connect(self._close_sticky_manager)
             self.stackedWidget.installEventFilter(self)
 
         self._position_sticky_drawer()
@@ -763,12 +774,11 @@ class MainWindow(FluentWindow):
             self._canvas_library.toggle_sidebar()
 
     def _refresh_notes_workspace(self):
-        if self._notes_workspace is not None and self._notes_workspace.isVisible():
-            self._notes_workspace.refresh()
+        self._notes_feature.refresh_workspace()
 
     def _on_note_trash_changed(self):
         self._refresh_notes_workspace()
-        self._sticky_note_controller.reconcile()
+        self._notes_feature.reconcile()
 
     def _new_markdown_note(self):
         self._open_notes()
@@ -851,7 +861,7 @@ class MainWindow(FluentWindow):
         self._input.focus()
 
     def _restore_pinned_notes(self):
-        self._sticky_note_controller.restore_pinned()
+        self._notes_feature.restore_pinned()
 
     def _on_note_updated(self, note_id: int, title: str, content: str):
         """笔记内容更新时，通知相关的桌面浮窗。"""
@@ -1027,8 +1037,8 @@ class MainWindow(FluentWindow):
             # Register desktop entry points when the main window becomes usable.
             self._setup_tray()
             self._setup_hotkeys()
-            self._restore_pinned_notes()
-            QTimer.singleShot(0, self._sticky_reminders.start)
+            self._notes_feature.restore_pinned()
+            QTimer.singleShot(0, self._notes_feature.start_reminders)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -1338,11 +1348,9 @@ class MainWindow(FluentWindow):
         if self._canvas_library is not None:
             if not self._canvas_library.close_editors():
                 return False
-        if self._notes_workspace is not None and not self._notes_workspace.shutdown():
+        if not self._notes_feature.shutdown():
             return False
         self._hotkey_mgr.stop()
-        self._sticky_reminders.stop()
-        self._sticky_note_controller.shutdown()
         if hasattr(self, "_selection_monitor"):
             self._selection_monitor.stop()
         self._chat_session_controller.cleanup()

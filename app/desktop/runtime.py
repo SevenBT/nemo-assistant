@@ -8,6 +8,7 @@ from app.config.config import cfg
 from app.conversation.consolidator import Consolidator
 from app.conversation.dream import Dream
 from app.desktop.agent_factory import create_agent_worker
+from app.desktop.notes_runtime import NotesFeatureRuntime
 from app.desktop.scheduler import SchedulerManager
 from app.llm.llm_gateway import LLMGateway
 from app.observability.trace_store import TraceStore
@@ -40,6 +41,7 @@ class DesktopRuntime:
         self.sessions = session_mgr
         self.scheduler = scheduler
         self.notes = note_mgr
+        self.notes_feature = NotesFeatureRuntime(self.notes, self.scheduler)
         self.trace_store = trace_store or TraceStore()
         self.trace_store.prune()
         self.llm_gateway = llm_gateway or LLMGateway(trace_sink=self.trace_store)
