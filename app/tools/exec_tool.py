@@ -17,6 +17,7 @@ from typing import Any, Callable, TYPE_CHECKING
 from app.tools.base import BuiltinTool
 from app.tools.schema import Int, Str, tool_params
 from app.tools._path_utils import resolve_safe
+from app.tools.command_policy import LOCAL_MODE, build_restricted_argv, normalize_exec_mode
 from app.tools.exec_security import is_dangerous_command
 from app.i18n import t
 
@@ -31,15 +32,22 @@ _MAX_OUTPUT = 32_000  # stdout/stderr 各最大字符数
 class ExecTool(BuiltinTool):
     """在工作目录内执行 shell 命令。"""
 
-    def __init__(self, workspace: Path, confirm_action: Callable[[str, str], bool] | None = None):
+    def __init__(
+        self,
+        workspace: Path,
+        confirm_action: Callable[[str, str], bool] | None = None,
+        exec_mode: str = "restricted",
+    ):
         self._workspace = workspace.resolve()
         self._confirm_action = confirm_action
+        self._exec_mode = normalize_exec_mode(exec_mode)
 
     @classmethod
     def create(cls, ctx: "ToolContext") -> "ExecTool":
         return cls(
             workspace=ctx.workspace,
             confirm_action=getattr(ctx, "confirm_action", None),
+            exec_mode=getattr(ctx, "exec_mode", "restricted"),
         )
 
     @property
@@ -82,22 +90,53 @@ class ExecTool(BuiltinTool):
         if not cwd.exists() or not cwd.is_dir():
             return {"status": "error", "data": {"message": t("tool.exec.msg.working_dir_not_found", path=working_dir_str)}}
 
-        # 安全检查
         dangerous, pattern = is_dangerous_command(command)
-        if dangerous:
+        if dangerous and self._exec_mode != LOCAL_MODE:
             if not self._confirm_action:
                 return {"status": "error", "data": {"message": t("tool.exec.msg.dangerous_blocked", pattern=pattern)}}
             if not self._confirm_action(t("tool.exec.msg.confirm_title"), t("tool.exec.msg.confirm_body", command=command)):
                 return {"status": "error", "data": {"message": t("tool.exec.msg.user_cancelled")}}
 
+        restricted_args = None
+        if self._exec_mode == LOCAL_MODE:
+            if not self._confirm_action:
+                return {"status": "error", "data": {"message": t("tool.exec.msg.local_mode_disabled")}}
+            if not self._confirm_action(
+                t("tool.exec.msg.confirm_title"),
+                t("tool.exec.msg.local_mode_confirm_body", command=command),
+            ):
+                return {"status": "error", "data": {"message": t("tool.exec.msg.user_cancelled")}}
+        else:
+            try:
+                restricted_args = build_restricted_argv(command, cwd)
+            except ValueError as exc:
+                return {
+                    "status": "error",
+                    "data": {"message": t("tool.exec.msg.restricted_blocked", reason=str(exc))},
+                }
+
         # 执行
         # Windows 用 cmd，其他用 bash
-        if sys.platform == "win32":
-            args = ["cmd", "/c", command]
+        if self._exec_mode == LOCAL_MODE and sys.platform == "win32":
+            args = ["cmd", "/d", "/s", "/c", command]
             shell = False
-        else:
+        elif self._exec_mode == LOCAL_MODE:
             args = command
             shell = True
+        elif restricted_args[0].casefold() == "echo":
+            return {
+                "status": "success",
+                "data": {
+                    "stdout": " ".join(restricted_args[1:]) + "\n",
+                    "stderr": "",
+                    "return_code": 0,
+                    "stdout_truncated": False,
+                    "stderr_truncated": False,
+                },
+            }
+        else:
+            args = restricted_args
+            shell = False
 
         try:
             result = subprocess.run(

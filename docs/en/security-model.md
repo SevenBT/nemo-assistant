@@ -37,6 +37,8 @@ The following tool classes need extra care:
 
 Users can enable tools as needed in **Settings → Tools**.
 
+The `exec` tool uses Restricted mode by default. Restricted mode allows only approved executables, rejects PowerShell and shell operators, and validates path arguments against the configured workspace. Local mode preserves full shell execution and requires confirmation for every command. Local mode grants the current user's process permissions and does not provide a workspace sandbox.
+
 ## Current Defaults
 
 Search providers that require API keys store those keys in keyring; if a configured key is missing, web search falls back to DuckDuckGo. When Keenable is selected, search queries are sent to Keenable and are logged under its default data policy, with or without a key; only an Enterprise zero-data-retention agreement differs (https://docs.keenable.ai/data-privacy). When SearchApi is selected, search queries are sent to SearchApi, and past searches stay available in the account's search history (https://www.searchapi.io/docs/search-history-api).

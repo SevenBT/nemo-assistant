@@ -1,6 +1,7 @@
 """ExecTool.execute 校验分支测试 — 不实际执行子进程，只覆盖前置校验与确认逻辑。"""
 import tempfile
 import unittest
+import sys
 from pathlib import Path
 
 from app.tools.exec_tool import ExecTool
@@ -55,6 +56,53 @@ class ExecToolValidationTest(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertIn("hello", result["data"]["stdout"])
         self.assertEqual(result["data"]["return_code"], 0)
+
+    def test_restricted_mode_blocks_workspace_escape(self):
+        outside = self.ws.parent / "outside-workspace"
+        result = ExecTool(workspace=self.ws).execute({
+            "command": f"git -C \"{outside}\" status",
+        })
+        self.assertEqual(result["status"], "error")
+        self.assertIn("outside the workspace", result["data"]["message"])
+
+    def test_restricted_mode_blocks_powershell(self):
+        result = ExecTool(workspace=self.ws).execute({
+            "command": "powershell -NoProfile -Command Write-Output hi",
+        })
+        self.assertEqual(result["status"], "error")
+        self.assertIn("restricted mode", result["data"]["message"])
+
+    def test_restricted_mode_blocks_pipeline(self):
+        result = ExecTool(workspace=self.ws).execute({
+            "command": "echo hi | findstr hi",
+        })
+        self.assertEqual(result["status"], "error")
+        self.assertIn("shell syntax", result["data"]["message"])
+
+    def test_local_mode_is_disabled_without_confirmation(self):
+        result = ExecTool(workspace=self.ws, exec_mode="local").execute({
+            "command": "echo hi",
+        })
+        self.assertEqual(result["status"], "error")
+        self.assertIn("Local mode", result["data"]["message"])
+
+    def test_local_mode_executes_after_confirmation(self):
+        tool = ExecTool(
+            workspace=self.ws,
+            exec_mode="local",
+            confirm_action=lambda _title, _message: True,
+        )
+        result = tool.execute({"command": "echo hello"})
+        self.assertEqual(result["status"], "success")
+        self.assertIn("hello", result["data"]["stdout"])
+
+    def test_restricted_mode_times_out_a_workspace_process(self):
+        script = self.ws / "slow.py"
+        script.write_text("import time\ntime.sleep(2)\n", encoding="utf-8")
+        command = f'"{sys.executable}" "{script.name}"'
+        result = ExecTool(workspace=self.ws).execute({"command": command, "timeout": 1})
+        self.assertEqual(result["status"], "error")
+        self.assertTrue(result["data"]["timed_out"])
 
 
 if __name__ == "__main__":

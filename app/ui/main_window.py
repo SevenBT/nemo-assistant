@@ -231,6 +231,7 @@ class MainWindow(FluentWindow):
                 note_created=self._note_created_signal.emit,
             ),
             confirm_action=self._confirm_action,
+            exec_mode=cfg.get(cfg.execMode),
             extra={"memory_mgr": self._memory_mgr},
         )
         load_builtin_tools(ctx, self._registry)

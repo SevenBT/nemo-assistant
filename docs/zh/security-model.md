@@ -37,6 +37,8 @@ Nemo 已停止支持用户自定义脚本工具和 AI 生成工具。相关加�
 
 用户可在 **设置 → 工具** 中按需启用工具。
 
+`exec` 工具默认使用受限模式。受限模式只允许登记的程序，拒绝 PowerShell 和 Shell 操作符，并校验命令参数中的路径是否位于工作区。本机模式保留完整 Shell 执行能力，每次命令都需要确认。本机模式使用当前用户的进程权限，不提供工作区级别的操作系统沙箱。
+
 ## 当前默认值
 
 需要 API Key 的搜索服务商会把 Key 存入 keyring；若配置的 Key 缺失，网页搜索会回退到 DuckDuckGo。当选择 Keenable 时，查询会发送给 Keenable，并按其默认数据政策记录（无论是否使用密钥）；仅企业零数据保留协议例外（https://docs.keenable.ai/data-privacy）。当选择 SearchApi 时，查询会发送给 SearchApi，历史搜索可在该账户的搜索历史中查看（https://www.searchapi.io/docs/search-history-api）。

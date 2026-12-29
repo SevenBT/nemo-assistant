@@ -47,6 +47,7 @@ class ToolContext:
       http_timeout:    HTTP 请求超时秒数，供网络工具使用
       proxy:           HTTP 代理地址（预留）
       confirm_action:  危险操作确认回调，(title, message) -> bool
+      exec_mode:       命令工具模式，restricted 或 local
       extra:           扩展字典，用于传递非标准依赖
     """
     config: Any  # AppConfig 实例（避免循环导入，用 Any）
@@ -61,5 +62,6 @@ class ToolContext:
     http_timeout: int = 20
     proxy: str | None = None
     confirm_action: Callable[[str, str], bool] | None = None
+    exec_mode: str = "restricted"
 
     extra: dict[str, Any] = field(default_factory=dict)

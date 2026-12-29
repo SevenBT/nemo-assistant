@@ -98,6 +98,19 @@ class ToolsPage(QScrollArea):
         save_layout.addWidget(browse_btn)
         form.addRow(t("settings.tools.saveDir"), save_row)
 
+        self._exec_mode = QComboBox()
+        self._exec_mode.addItem(t("settings.tools.execModeRestricted"), "restricted")
+        self._exec_mode.addItem(t("settings.tools.execModeLocal"), "local")
+        self._exec_mode_config = getattr(cfg, "execMode", None)
+        current_mode = cfg.get(self._exec_mode_config) if self._exec_mode_config is not None else "restricted"
+        current_index = max(0, self._exec_mode.findData(current_mode))
+        self._exec_mode.setCurrentIndex(current_index)
+        self._exec_mode.currentIndexChanged.connect(self._save_exec_mode)
+        form.addRow(t("settings.tools.execMode"), self._exec_mode)
+        mode_hint = QLabel(t("settings.tools.execModeHint"))
+        mode_hint.setWordWrap(True)
+        form.addRow("", mode_hint)
+
         layout.addLayout(form)
 
         layout.addStretch()
@@ -189,6 +202,10 @@ class ToolsPage(QScrollArea):
 
     def _save_dir_changed(self):
         cfg.set(cfg.saveDir, self._save_dir.text().strip())
+
+    def _save_exec_mode(self, index: int):
+        if self._exec_mode_config is not None:
+            cfg.set(self._exec_mode_config, self._exec_mode.itemData(index))
 
     def _browse_save_dir(self):
         current = self._save_dir.text().strip() or str(Path.home() / "Downloads")
