@@ -16,7 +16,7 @@ Layout:
 import logging
 import threading
 
-from PyQt6.QtCore import QDeadlineTimer, QEvent, QRect, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QEvent, QRect, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
     QApplication,
@@ -31,7 +31,6 @@ from PyQt6.QtWidgets import (
 from app.config.config import cfg
 from app.i18n import t
 from app.conversation.conversation_prompt_builder import ConversationPromptBuilder
-from app.content.ocr_engine import OcrEngineState
 from app.desktop.runtime import DesktopRuntime
 from app.models.session import SOURCE_MANUAL
 from app.ui.chat_session_controller import ChatSessionController
@@ -233,63 +232,19 @@ class MainWindow(FluentWindow):
         self._dream_timer.start(3600_000)
 
     def prepare_first_show(self, timeout_ms: int = 2000) -> None:
-        """Let Qt finish local engine startup while the window is hidden."""
+        """Show the shell immediately and load heavy features on demand.
+
+        OCR and Qt WebEngine are only needed after the user starts OCR or opens
+        a WebEngine-backed page. Constructing either during startup keeps its
+        native allocations resident for the entire tray lifetime, so startup
+        deliberately does not preload them.
+
+        ``timeout_ms`` remains accepted for callers from older integrations.
+        """
         if getattr(self, "_first_show_started", False):
             return
         self._first_show_started = True
-        deadline = QDeadlineTimer(max(0, timeout_ms), Qt.TimerType.PreciseTimer)
-        check_timer = QTimer(self)
-        check_timer.setInterval(25)
-        workspace = None
-        editor_finished = False
-        waiting = True
-
-        def check_startup() -> None:
-            nonlocal waiting
-            if not waiting:
-                return
-            ocr_finished = self._ocr_engine_service.state in (OcrEngineState.READY, OcrEngineState.FAILED)
-            if not (editor_finished and ocr_finished) and not deadline.hasExpired():
-                return
-            waiting = False
-            check_timer.stop()
-            check_timer.deleteLater()
-            if workspace is not None:
-                workspace.editor_startup_finished.disconnect(on_editor_finished)
-                workspace.finish_editor_preload()
-            if not (editor_finished and ocr_finished):
-                logger.info("Showing main window at startup timeout (editor=%s, OCR=%s)",
-                            editor_finished, self._ocr_engine_service.state.value)
-            self.show()
-
-        def on_editor_finished(_ready: bool) -> None:
-            nonlocal editor_finished
-            editor_finished = True
-            check_startup()
-
-        check_timer.timeout.connect(check_startup)
-        if self._ocr_engine_service.state is OcrEngineState.UNINITIALIZED:
-            self._ocr_engine_service.warm_async()
-        try:
-            workspace = self._ensure_notes_workspace()
-        except (ImportError, OSError, RuntimeError, ValueError):
-            logger.exception("Could not prepare the note editor before showing the window")
-            editor_finished = True
-        else:
-            workspace.editor_startup_finished.connect(on_editor_finished)
-        if getattr(self, "_canvas_feature", None) is not None:
-            try:
-                self._ensure_canvas_library()
-            except (ImportError, OSError, RuntimeError, ValueError):
-                logger.exception("Could not prepare the canvas library before showing the window")
-        check_timer.start()
-        if workspace is not None:
-            try:
-                workspace.start_editor_loading()
-            except (OSError, RuntimeError):
-                logger.exception("Could not start loading the hidden note editor")
-                editor_finished = True
-        check_startup()
+        QTimer.singleShot(0, self.show)
 
     def _run_dream(self):
         """在后台线程执行 Dream，避免阻塞 UI。"""

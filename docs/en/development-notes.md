@@ -56,7 +56,7 @@ Embedded settings pages use the themed Qt message box in `app.ui.message_boxes` 
 
 ## Startup
 
-OCR warms on its shared background thread while Qt loads the hidden Markdown editor. The main window appears when both engines report completion or after a two-second wait. The Markdown host reports readiness after CodeMirror is constructed, and the first visit to Notes loads the vault contents. With no saved main-window size, the window starts maximized to the screen's available area; saved size and maximize state are restored. The Canvas library stays in the main window, and opening a document loads its WebEngine editor into that page on demand.
+The main shell appears without preloading OCR or the WebEngine-backed Markdown editor. OCR starts in a private worker process when OCR or image text extraction is first requested. The first visit to Notes creates the editor and loads the vault contents. With no saved main-window size, the window starts maximized to the screen's available area; saved size and maximize state are restored. The Canvas library stays in the main window, and opening a document loads its WebEngine editor into that page on demand.
 
 ## Drag Reordering
 

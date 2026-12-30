@@ -2005,6 +2005,7 @@ class ScreenshotOverlay(QWidget):
         self.hide()
         self._guide_fade.stop()
         self._clear_resize_cursor()
+        self._ocr_request += 1
         self._hide_ocr_panel()
         for preview in self._previews:
             preview.deleteLater()
