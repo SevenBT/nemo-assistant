@@ -277,6 +277,11 @@ class MainWindow(FluentWindow):
             editor_finished = True
         else:
             workspace.editor_startup_finished.connect(on_editor_finished)
+        if getattr(self, "_canvas_feature", None) is not None:
+            try:
+                self._ensure_canvas_library()
+            except (ImportError, OSError, RuntimeError, ValueError):
+                logger.exception("Could not prepare the canvas library before showing the window")
         check_timer.start()
         if workspace is not None:
             try:
@@ -655,6 +660,35 @@ class MainWindow(FluentWindow):
         if callable(is_visible):
             self._title_bar.set_canvas_ai_visible(bool(is_visible()))
 
+    def _ensure_canvas_library(self):
+        if self._canvas_library is not None:
+            return self._canvas_library
+        page = self._canvas_page
+        canvas_feature = getattr(self, "_canvas_feature", None)
+        if canvas_feature is not None:
+            self._canvas_library = canvas_feature.ensure_library(
+                page=page,
+                llm_gateway=self._llm_gateway,
+                on_editor_changed=self._on_canvas_editor_changed,
+                on_sidebar_visibility=self._title_bar.set_canvas_list_visible,
+            )
+        else:
+            from app.ui.canvas_library import CanvasLibrary
+
+            self._canvas_library = CanvasLibrary(
+                store=getattr(self, "_canvas_store", None),
+                llm_gateway=self._llm_gateway,
+                parent=page,
+            )
+            self._canvas_library.currentEditorChanged.connect(
+                self._on_canvas_editor_changed
+            )
+            self._canvas_library.sidebarVisibilityChanged.connect(
+                self._title_bar.set_canvas_list_visible
+            )
+            page.layout().addWidget(self._canvas_library)
+        return self._canvas_library
+
     def _on_canvas_editor_changed(self, editor) -> None:
         self._active_canvas_editor = editor
         if editor is None:
@@ -993,27 +1027,7 @@ class MainWindow(FluentWindow):
                 self._notes_workspace.is_assistant_visible()
             )
         if index == _CANVAS_VIEW_INDEX and self._canvas_library is None:
-            canvas_feature = getattr(self, "_canvas_feature", None)
-            if canvas_feature is not None:
-                self._canvas_library = canvas_feature.ensure_library(
-                    page=page,
-                    llm_gateway=self._llm_gateway,
-                    on_editor_changed=self._on_canvas_editor_changed,
-                    on_sidebar_visibility=self._title_bar.set_canvas_list_visible,
-                )
-            else:
-                from app.ui.canvas_library import CanvasLibrary
-
-                self._canvas_library = CanvasLibrary(
-                    store=getattr(self, "_canvas_store", None),
-                    llm_gateway=self._llm_gateway,
-                    parent=page,
-                )
-                self._canvas_library.currentEditorChanged.connect(self._on_canvas_editor_changed)
-                self._canvas_library.sidebarVisibilityChanged.connect(
-                    self._title_bar.set_canvas_list_visible
-                )
-                page.layout().addWidget(self._canvas_library)
+            self._ensure_canvas_library()
             self._title_bar.set_canvas_list_visible(
                 self._canvas_library.is_sidebar_visible()
             )

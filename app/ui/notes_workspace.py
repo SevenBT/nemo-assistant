@@ -449,6 +449,10 @@ class NotesWorkspace(QWidget):
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setInterval(30_000)
         self._refresh_timer.timeout.connect(self._request_workspace_refresh)
+        self._show_refresh_timer = QTimer(self)
+        self._show_refresh_timer.setSingleShot(True)
+        self._show_refresh_timer.timeout.connect(self._refresh_after_show)
+        self._refresh_on_show = True
         self._workspace_state_timer = QTimer(self)
         self._workspace_state_timer.setSingleShot(True)
         self._workspace_state_timer.setInterval(250)
@@ -2148,18 +2152,28 @@ class NotesWorkspace(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if self._current_note_id is None:
-            self._refresh_select_first = True
-            self._request_workspace_refresh()
-        else:
-            self._request_workspace_refresh(force_sync=False)
+        if self._refresh_on_show:
+            self._refresh_on_show = False
+            self._show_refresh_timer.start(0)
         self._refresh_timer.start()
         self._sync_vault_watches()
 
     def hideEvent(self, event) -> None:
         self._refresh_timer.stop()
         self._watch_debounce_timer.stop()
+        self._show_refresh_timer.stop()
+        self._refresh_on_show = True
         watched = self._vault_watcher.directories()
         if watched:
             self._vault_watcher.removePaths(watched)
         super().hideEvent(event)
+
+    def _refresh_after_show(self) -> None:
+        if not self.isVisible():
+            self._refresh_on_show = True
+            return
+        if self._current_note_id is None:
+            self._refresh_select_first = True
+            self._request_workspace_refresh()
+        else:
+            self._request_workspace_refresh(force_sync=False)

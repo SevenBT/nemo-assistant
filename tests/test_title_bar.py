@@ -645,9 +645,12 @@ def test_main_navigation_preserves_the_page_when_opening_stickies(qtbot, qapp, n
     qtbot.mouseClick(nav["canvas"], Qt.MouseButton.LeftButton)
     assert window._canvas_library is library
     assert library.isVisible()
-    assert any(
-        library._documents.item(row).data(Qt.ItemDataRole.UserRole) == created_from_chat.document_id
-        for row in range(library._documents.count())
+    qtbot.waitUntil(
+        lambda: any(
+            library._documents.item(row).data(Qt.ItemDataRole.UserRole)
+            == created_from_chat.document_id
+            for row in range(library._documents.count())
+        )
     )
 
 
