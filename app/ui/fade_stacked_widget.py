@@ -135,7 +135,9 @@ def install_fade_transition(window) -> bool:
     except (TypeError, RuntimeError):
         pass
     container.hBoxLayout.replaceWidget(old_view, new_view)
-    old_view.setParent(None)
+    # Keep the old view under the container until deferred deletion. Removing
+    # it from the layout already detaches it from the visible hierarchy.
+    old_view.hide()
     old_view.deleteLater()
     container.view = new_view
     new_view.currentChanged.connect(container.currentChanged)
