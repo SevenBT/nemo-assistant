@@ -86,6 +86,7 @@ class ChatSessionController(QObject):
         self._current_ai_bubble = None
         self._current_ai_msg: Message | None = None
         self._current_ai_text = ""
+        self._loading_session_id: str | None = None
 
     @property
     def current_session_id(self) -> str | None:
@@ -331,18 +332,16 @@ class ChatSessionController(QObject):
 
         session = self._sessions.get(sid)
         if session:
-            self._chat.load_session(session.messages)
+            self._loading_session_id = sid
+            self._chat.load_session(
+                session.messages,
+                on_complete=partial(self._restore_loaded_session, sid),
+            )
+        else:
+            self._restore_loaded_session(sid)
 
         live = self._session_live.get(sid)
         if live:
-            self._current_ai_msg = live["ai_msg"]
-            self._current_ai_text = live["ai_text"]
-            last = self._chat.last_bubble()
-            if last and not last.is_user:
-                self._current_ai_bubble = last
-                self._current_ai_bubble.bind_message(live["ai_msg"])
-            else:
-                self._current_ai_bubble = None
             if sid in self._cancelling_sessions:
                 self._input.set_cancelling(True)
             else:
@@ -353,6 +352,23 @@ class ChatSessionController(QObject):
             self._input.set_running(False)
 
         self._input.focus()
+
+    def _restore_loaded_session(self, sid: str) -> None:
+        """Restore the live response target after the session view is rebuilt."""
+        if sid != self._current_session_id:
+            return
+        self._loading_session_id = None
+        live = self._session_live.get(sid)
+        if live is None:
+            return
+        self._current_ai_msg = live["ai_msg"]
+        self._current_ai_text = live["ai_text"]
+        last = self._chat.last_bubble()
+        if last and not last.is_user:
+            self._current_ai_bubble = last
+            self._current_ai_bubble.bind_message(live["ai_msg"])
+        else:
+            self._current_ai_bubble = None
 
     def on_files_attached(self, attachments: list):
         # 附件统一交给输入框的待发预览条管理（单一来源）。
@@ -378,8 +394,16 @@ class ChatSessionController(QObject):
         last_user_idx = self._last_user_index(session.messages) if session else None
         if edit_idx is not None and edit_idx == last_user_idx:
             session.messages = session.messages[:edit_idx]
-            self._chat.load_session(session.messages)
+            self._chat.load_session(
+                session.messages,
+                on_complete=partial(self._submit_after_session_load, sid, text),
+            )
+            return
         self._submit_turn(sid, text)
+
+    def _submit_after_session_load(self, sid: str, text: str) -> None:
+        if sid == self._current_session_id:
+            self._submit_turn(sid, text)
 
     def cancel_edit(self) -> None:
         sid = self._current_session_id
@@ -489,8 +513,14 @@ class ChatSessionController(QObject):
         self._current_ai_msg = ai_msg
         self._current_ai_bubble = None
         self._current_ai_text = ""
-        self._chat.load_session(session.messages[:-1])
-        self._begin_turn(sid)
+        self._chat.load_session(
+            session.messages[:-1],
+            on_complete=partial(self._begin_turn_after_session_load, sid),
+        )
+
+    def _begin_turn_after_session_load(self, sid: str) -> None:
+        if sid == self._current_session_id:
+            self._begin_turn(sid)
 
     def edit_last(self, message: Message):
         """Enter explicit edit mode for the current session's last user message."""
@@ -613,6 +643,8 @@ class ChatSessionController(QObject):
             self._chat.stop_typing()
             live["first_chunk_sent"] = True
         self._current_ai_text = live["ai_text"]
+        if self._loading_session_id == sid:
+            return
         if self._current_ai_bubble is None and self._current_ai_msg:
             self._current_ai_bubble = self._chat.add_message(self._current_ai_msg)
         try:
@@ -657,7 +689,11 @@ class ChatSessionController(QObject):
                 live["ai_msg"].tool_calls.append(tool_call)
                 if is_cancelling:
                     self._sessions.save_session(sid)
-            if is_cancelling or sid != self._current_session_id:
+            if (
+                is_cancelling
+                or sid != self._current_session_id
+                or self._loading_session_id == sid
+            ):
                 return
             # 工具执行期间保持亮条转动——执行本身就是「任务进行中」，
             # 不要 stop_typing，否则长耗时工具（如 websearch）期间界面没有

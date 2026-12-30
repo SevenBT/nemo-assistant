@@ -53,6 +53,78 @@ def test_preferences_and_reminders_survive_reload_without_mutating_content(notes
     assert reopened.get_sticky_reminder(note.id) is None
 
 
+def test_sticky_metadata_can_be_loaded_for_the_list_in_one_query(notes):
+    first = notes.create("first", "one", "sticky")
+    second = notes.create("second", "two", "sticky")
+    notes.set_sticky_settings(first.id, color="green")
+    when = datetime.now(timezone.utc) + timedelta(hours=1)
+    notes.set_sticky_reminder(first.id, {"repeat": "once"}, when.isoformat())
+
+    metadata = notes.get_sticky_metadata([first.id, second.id])
+
+    assert metadata[first.id][0]["color"] == "green"
+    assert metadata[first.id][1]["next_at"] == when.isoformat()
+    assert metadata[second.id][0]["color"] == "auto"
+    assert metadata[second.id][1] is None
+
+
+def test_notes_panel_uses_bulk_sticky_metadata_for_list_rows(desktop, notes, monkeypatch):
+    panel, _controller = desktop
+    notes.create("first", "one", "sticky")
+    notes.create("second", "two", "sticky")
+    bulk = Mock(wraps=notes.get_sticky_metadata)
+    settings = Mock(wraps=notes.get_sticky_settings)
+    reminders = Mock(wraps=notes.get_sticky_reminder)
+    monkeypatch.setattr(notes, "get_sticky_metadata", bulk)
+    monkeypatch.setattr(notes, "get_sticky_settings", settings)
+    monkeypatch.setattr(notes, "get_sticky_reminder", reminders)
+
+    panel._current_tab = "sticky"
+    panel._load()
+
+    assert bulk.call_count == 1
+    assert settings.call_count == 0
+    assert reminders.call_count == 0
+
+
+def test_notes_panel_loads_large_sticky_lists_in_batches(desktop, notes, qtbot, monkeypatch):
+    panel, _controller = desktop
+    panel._STICKY_LOAD_BATCH_SIZE = 2
+    for index in range(5):
+        notes.create(f"sticky {index}", "body", "sticky")
+    bulk = Mock(wraps=notes.get_sticky_metadata)
+    monkeypatch.setattr(notes, "get_sticky_metadata", bulk)
+
+    panel._current_tab = "sticky"
+    panel._load()
+
+    assert 0 < panel._list.count() < 5
+    assert panel._sticky_load_timer.isActive()
+    qtbot.waitUntil(lambda: panel._list.count() == 5)
+    assert bulk.call_count == 1
+    assert not panel._sticky_load_timer.isActive()
+
+
+def test_notes_panel_cancels_deferred_sticky_batches_on_tab_switch(desktop, notes, qtbot):
+    panel, _controller = desktop
+    panel._STICKY_LOAD_BATCH_SIZE = 2
+    for index in range(5):
+        notes.create(f"sticky {index}", "body", "sticky")
+    regular = notes.create("regular", "body", "note")
+
+    panel._current_tab = "sticky"
+    panel._load()
+    assert panel._sticky_load_timer.isActive()
+
+    panel._current_tab = "note"
+    panel._load()
+    qtbot.wait(50)
+
+    assert not panel._sticky_load_timer.isActive()
+    assert panel._list.count() == 1
+    assert panel._list.item(0).data(Qt.ItemDataRole.UserRole) == regular.id
+
+
 @pytest.mark.parametrize("paste", [False, True])
 def test_legacy_checklists_become_plain_paragraphs_and_round_trip(qtbot, paste):
     editor = StickyEditor()

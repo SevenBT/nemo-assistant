@@ -4,7 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PyQt6.QtGui import QCloseEvent
+from PyQt6.QtCore import QRect
+from PyQt6.QtGui import QCloseEvent, QImage, QPainter
+from PyQt6.QtWidgets import QStyle, QStyleOptionViewItem
 
 from app.config.config import DEFAULT_HOTKEYS
 from app.ui.style import DEFAULT_THEME, THEMES, _build_custom_qss
@@ -114,3 +116,20 @@ def test_settings_navigation_uses_shadow_delegate_without_item_border(settings):
     selected_item = qss.split("#settingsNavigation::item:selected", 1)[1].split("}", 1)[0]
     assert "border: none;" in selected_item
     assert "outline: none;" in selected_item
+
+
+def test_settings_navigation_shadow_stays_inside_item_rect(settings):
+    window, _config, _registrations = settings
+    image = QImage(200, 80, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(0)
+    painter = QPainter(image)
+    option = QStyleOptionViewItem()
+    option.rect = QRect(20, 20, 140, 36)
+    option.state = QStyle.StateFlag.State_Active | QStyle.StateFlag.State_Selected
+    option.widget = window._nav
+    window._nav.itemDelegate().paint(
+        painter, option, window._nav.model().index(0, 0)
+    )
+    painter.end()
+
+    assert image.pixelColor(80, 19).alpha() == 0

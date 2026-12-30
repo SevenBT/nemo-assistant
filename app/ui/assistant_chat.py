@@ -304,8 +304,9 @@ class _ConversationMessage(QFrame):
             chip.apply_theme(text_color=text_color, background=code_background)
         self._fit_content()
 
-    def _fit_content(self) -> None:
-        available = max(100, self.parentWidget().width() - 28)
+    def _fit_content(self, container_width: int | None = None) -> None:
+        parent_width = container_width if container_width is not None else self.parentWidget().width()
+        available = max(100, parent_width - 28)
         for chip in self._chips:
             chip.set_max_width(available)
         if self._is_user:
@@ -337,7 +338,9 @@ class _ConversationMessage(QFrame):
         if self._chips:
             self._attachment_box.setFixedWidth(width)
             self._attachment_box.adjustSize()
-        self._bubble.layout().invalidate()
+        bubble_layout = self._bubble.layout()
+        bubble_layout.invalidate()
+        bubble_layout.activate()
         layout = self.layout()
         layout.invalidate()
         layout.activate()
@@ -510,17 +513,17 @@ class AssistantConversationHistory(QScrollArea):
     def _refresh_layout(self) -> None:
         scrollbar = self.verticalScrollBar()
         follows = scrollbar.value() >= scrollbar.maximum() - 2
-        for message in self._visual_content.findChildren(_ConversationMessage):
-            message._fit_content()
+        viewport_width = self.viewport().width()
+        if self._visual_content.width() != viewport_width:
+            self._visual_content.resize(viewport_width, self._visual_content.height())
+            self._fit_messages_to_width(viewport_width)
         content_height = self._message_column_height()
-        self._visual_content.adjustSize()
         self._visual_content.setMinimumHeight(content_height)
-        self._visual_content.resize(self.viewport().width(), content_height)
-        self._visual_layout.setGeometry(QRect(0, 0, self.viewport().width(), content_height))
+        self._visual_content.resize(viewport_width, content_height)
+        self._visual_layout.setGeometry(QRect(0, 0, viewport_width, content_height))
         scrollbar.setRange(0, max(0, content_height - self.viewport().height()))
         if follows:
             scrollbar.setValue(scrollbar.maximum())
-        self._schedule_relayout()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -534,13 +537,17 @@ class AssistantConversationHistory(QScrollArea):
 
     def _relayout_messages(self) -> None:
         self._relayout_pending = False
-        for message in self._visual_content.findChildren(_ConversationMessage):
-            message._fit_content()
+        viewport_width = self.viewport().width()
+        self._fit_messages_to_width(viewport_width)
         height = self._message_column_height()
         self._visual_content.setMinimumHeight(height)
-        self._visual_content.resize(self.viewport().width(), height)
-        self._visual_layout.setGeometry(QRect(0, 0, self.viewport().width(), height))
+        self._visual_content.resize(viewport_width, height)
+        self._visual_layout.setGeometry(QRect(0, 0, viewport_width, height))
         self.verticalScrollBar().setRange(0, max(0, height - self.viewport().height()))
+
+    def _fit_messages_to_width(self, viewport_width: int) -> None:
+        for message in self._visual_messages:
+            message._fit_content(viewport_width)
 
     def _message_column_height(self) -> int:
         layout = self._visual_layout

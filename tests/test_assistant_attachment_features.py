@@ -15,6 +15,7 @@ from app.models.attachment import Attachment
 from app.storage.canvas_store import CanvasDocumentStore
 from app.storage.note_conversation_store import NoteConversationStore
 from app.ui.attachment_intake import attachments_from_paths
+from app.ui.assistant_chat import AssistantConversationHistory
 from app.ui.canvas_ai_panel import CanvasAIPanel, CanvasEditorSurface
 from app.ui.canvas_preview import CanvasPreview
 from app.ui.canvas_window import CanvasWindow
@@ -28,6 +29,40 @@ def _write_text(tmp_path: Path, name: str = "context.txt", content: str = "alpha
     path = tmp_path / name
     path.write_text(content, encoding="utf-8")
     return path
+
+
+def test_assistant_history_append_does_not_schedule_a_second_full_layout(qtbot):
+    history = AssistantConversationHistory()
+    qtbot.addWidget(history)
+    history.append_message("user", "first")
+
+    scheduled = Mock()
+    history._schedule_relayout = scheduled
+    history.append_message("assistant", "second")
+
+    scheduled.assert_not_called()
+    assert history.toPlainText().endswith("AI: second")
+
+
+def test_assistant_history_measures_first_message_and_resizes_existing_messages(qtbot):
+    history = AssistantConversationHistory()
+    qtbot.addWidget(history)
+    history.resize(360, 400)
+    history.show()
+    qtbot.waitUntil(lambda: history.viewport().width() > 0)
+
+    history.append_message("assistant", "word " * 300)
+
+    message = history._visual_messages[0]
+    assert message._content.width() <= history.viewport().width() - 20
+    assert history.verticalScrollBar().maximum() > 0
+    initial_content_height = history._visual_content.height()
+
+    history.resize(720, 400)
+    qtbot.waitUntil(
+        lambda: history._visual_content.height() < initial_content_height
+    )
+    assert history.verticalScrollBar().maximum() > 0
 
 
 def test_new_notes_get_numbered_untitled_titles_per_folder(qtbot, notes, monkeypatch):

@@ -32,6 +32,7 @@ class _SettingsNavigationDelegate(QStyledItemDelegate):
         if item_option.state & QStyle.StateFlag.State_Selected:
             rect = item_option.rect.adjusted(4, 1, -4, -1)
             painter.save()
+            painter.setClipRect(item_option.rect)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(Qt.PenStyle.NoPen)
             for spread in range(4, 0, -1):

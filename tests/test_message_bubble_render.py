@@ -185,7 +185,7 @@ class MessageBubbleStreamingRenderTest(_QtWidgetTestCase):
 
 
 class ChatWidgetSessionLoadBatchingTest(_QtWidgetTestCase):
-    """会话批量加载只在全部气泡就绪后统一完成派生 UI 工作。"""
+    """会话加载分批执行，并且新请求可以取消旧请求。"""
 
     @staticmethod
     def _conversation() -> list[Message]:
@@ -196,6 +196,15 @@ class ChatWidgetSessionLoadBatchingTest(_QtWidgetTestCase):
             Message(role=MessageRole.ASSISTANT, content="answer 2"),
         ]
 
+    @staticmethod
+    def _drain_session_load(chat: ChatWidget) -> None:
+        for _ in range(20):
+            QApplication.processEvents()
+            if not chat._session_load_timer.isActive():
+                return
+            QTest.qWait(1)
+        raise AssertionError("session load did not finish")
+
     def test_load_session_refreshes_action_targets_once(self):
         chat = self.make_widget(ChatWidget)
 
@@ -205,48 +214,86 @@ class ChatWidgetSessionLoadBatchingTest(_QtWidgetTestCase):
             wraps=chat._refresh_action_targets,
         ) as refresh_action_targets:
             chat.load_session(self._conversation())
+            self._drain_session_load(chat)
 
         refresh_action_targets.assert_called_once_with()
 
-    def test_load_session_queues_only_final_scroll_and_anchor_rebuild(self):
+    def test_load_session_defers_view_refresh_until_the_final_batch(self):
         chat = self.make_widget(ChatWidget)
-        scheduled = []
-
-        with patch(
-            "app.ui.chat_widget.QTimer.singleShot",
-            side_effect=lambda _delay, callback: scheduled.append(callback),
-        ):
-            chat.load_session(self._conversation())
-
-        self.assertEqual(
-            scheduled,
-            [chat._scroll_bottom, chat._rebuild_anchors],
-        )
+        chat.load_session(self._conversation())
+        self.assertEqual(chat._layout.count(), 0)
+        chat._session_load_timer.stop()
+        chat._load_session_batch()
+        self.assertEqual(len(chat._bubbles), 4)
+        self.assertTrue(chat._session_view_timer.isActive())
 
     def test_add_message_keeps_realtime_refresh_and_scheduling(self):
         chat = self.make_widget(ChatWidget)
-        scheduled = []
         message = Message(role=MessageRole.USER, content="live question")
 
-        with (
-            patch.object(
-                chat,
-                "_refresh_action_targets",
-                wraps=chat._refresh_action_targets,
-            ) as refresh_action_targets,
-            patch(
-                "app.ui.chat_widget.QTimer.singleShot",
-                side_effect=lambda _delay, callback: scheduled.append(callback),
-            ),
-        ):
+        with patch.object(
+            chat,
+            "_refresh_action_targets",
+            wraps=chat._refresh_action_targets,
+        ) as refresh_action_targets:
             bubble = chat.add_message(message)
 
         self.assertIs(chat.last_bubble(), bubble)
         refresh_action_targets.assert_called_once_with()
-        self.assertEqual(
-            scheduled,
-            [chat._scroll_bottom, chat._rebuild_anchors],
-        )
+        self.assertTrue(chat._scroll_timer.isActive())
+        self.assertTrue(chat._anchor_timer.isActive())
+
+    def test_clear_removes_old_bubbles_from_layout_immediately(self):
+        chat = self.make_widget(ChatWidget)
+        chat.load_session(self._conversation())
+        self._drain_session_load(chat)
+        self.assertEqual(chat._layout.count(), 4)
+
+        chat.clear()
+
+        self.assertEqual(chat._layout.count(), 0)
+        self.assertEqual(chat._bubbles, [])
+
+    def test_new_load_cancels_old_batches_and_keeps_layout_stable(self):
+        chat = self.make_widget(ChatWidget)
+        first = [
+            Message(role=MessageRole.USER, content=f"old {i}")
+            for i in range(12)
+        ]
+        second = [
+            Message(role=MessageRole.USER, content=f"new {i}")
+            for i in range(2)
+        ]
+        completed = []
+
+        chat.load_session(first, on_complete=lambda: completed.append("old"))
+        first_generation = chat._session_load_generation
+        chat.load_session(second, on_complete=lambda: completed.append("new"))
+        second_generation = chat._session_load_generation
+        self.assertGreater(second_generation, first_generation)
+        self.assertEqual(chat._layout.count(), 0)
+
+        self._drain_session_load(chat)
+
+        self.assertEqual(chat._layout.count(), 2)
+        self.assertEqual([bubble.text for bubble in chat._bubbles], ["new 0", "new 1"])
+        self.assertEqual(completed, ["new"])
+
+    def test_reloading_session_does_not_promote_old_bubbles_to_windows(self):
+        chat = self.make_widget(ChatWidget)
+        chat.show()
+        chat.load_session(self._conversation())
+        self._drain_session_load(chat)
+
+        existing_windows = set(QApplication.topLevelWidgets())
+        chat.load_session(self._conversation())
+
+        promoted = [
+            widget
+            for widget in QApplication.topLevelWidgets()
+            if widget not in existing_windows
+        ]
+        self.assertEqual(promoted, [])
 
 
 class ChatWidgetAutoFollowTest(_QtWidgetTestCase):
