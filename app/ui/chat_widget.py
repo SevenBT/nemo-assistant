@@ -451,6 +451,7 @@ class ChatWidget(QWidget):
     _PANEL_RAIL_GAP = 6       # 锚点面板与轨道之间的间隙
     _PANEL_CONTENT_GAP = 16   # 锚点面板与对话内容右边缘的最小间隙
     _SESSION_LOAD_BATCH_SIZE = 4
+    _SESSION_LOAD_YIELD_MS = 1
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -539,6 +540,18 @@ class ChatWidget(QWidget):
         self._hide_panel_timer.setInterval(150)
         self._hide_panel_timer.timeout.connect(self._anchor_panel.hide)
 
+        # 会话切换期间遮住尚未稳定的布局，避免用户看到旧内容被逐步替换，
+        # 或看到文本高度连续调整。加载结束后在同一个呈现步骤中隐藏。
+        self._session_loading_cover = QFrame(self._scroll.viewport())
+        self._session_loading_cover.setObjectName("sessionLoadingCover")
+        self._session_loading_cover.setAttribute(
+            Qt.WidgetAttribute.WA_StyledBackground, True
+        )
+        self._session_loading_cover.setStyleSheet(
+            "#sessionLoadingCover { background: #ffffff; }"
+        )
+        self._session_loading_cover.hide()
+
         # 打字指示器在底部（滚动区域外）
         self._typing = TypingIndicator()
         root.addWidget(self._typing)
@@ -552,6 +565,7 @@ class ChatWidget(QWidget):
             if event_type == QEvent.Type.Resize:
                 self._update_inner_margins(event.size().width())
                 self._reposition_rail()
+                self._resize_session_loading_cover()
             elif event_type == QEvent.Type.Wheel:
                 # 在底部继续向下滚不改变位置，应继续跟随；向上滚或尚未到底
                 # 时滚动，才表示用户接管位置。
@@ -583,6 +597,17 @@ class ChatWidget(QWidget):
         self._anchor_rail.relayout()
         if self._anchor_panel.isVisible():
             self._position_anchor_panel()
+
+    def _resize_session_loading_cover(self):
+        """让切换遮罩始终覆盖聊天视口，避免布局调整过程闪现。"""
+        if hasattr(self, "_session_loading_cover"):
+            self._session_loading_cover.setGeometry(self._scroll.viewport().rect())
+
+    def _begin_session_view_transition(self):
+        """在重建会话视图前显示不透明遮罩。"""
+        self._resize_session_loading_cover()
+        self._session_loading_cover.show()
+        self._session_loading_cover.raise_()
 
     # -- 锚点面板联动 -----------------------------------------------------
 
@@ -743,7 +768,10 @@ class ChatWidget(QWidget):
         self._session_load_index = 0
         self._session_load_callback = None
         self._remove_bubbles()
+        self._layout.setEnabled(True)
+        self._inner.setUpdatesEnabled(True)
         self._anchor_rail.set_anchors([])
+        self._session_loading_cover.hide()
 
     def _remove_bubbles(self) -> None:
         """Remove old bubbles from the layout before scheduling their deletion."""
@@ -781,6 +809,11 @@ class ChatWidget(QWidget):
         self._session_load_index = 0
         self._session_load_callback = on_complete
         self._auto_follow_stream = True
+        self._begin_session_view_transition()
+        # 批量创建气泡时暂停父布局和内容绘制，避免每个 widget 加入后都
+        # 触发一次完整的垂直布局计算。最终呈现前统一恢复并激活布局。
+        self._layout.setEnabled(False)
+        self._inner.setUpdatesEnabled(False)
         self._remove_bubbles()
         self._anchor_rail.set_anchors([])
 
@@ -801,7 +834,9 @@ class ChatWidget(QWidget):
                 if group:
                     self._session_load_entries.append(("assistant", group))
 
-        self._session_load_timer.start(0)
+        # 给鼠标、绘制和窗口事件留出处理机会。零延迟定时器会在多个批次
+        # 之间连续占用主线程，快速点击时容易让列表选择事件排在队列后面。
+        self._session_load_timer.start(self._SESSION_LOAD_YIELD_MS)
 
     def _load_session_batch(self) -> None:
         generation = self._session_load_generation
@@ -820,7 +855,7 @@ class ChatWidget(QWidget):
         self._session_load_index = end
 
         if end < len(self._session_load_entries):
-            self._session_load_timer.start(0)
+            self._session_load_timer.start(self._SESSION_LOAD_YIELD_MS)
             return
 
         self._session_load_entries.clear()
@@ -828,16 +863,22 @@ class ChatWidget(QWidget):
         self._refresh_action_targets()
         self._session_view_generation = generation
         self._session_view_timer.start(80)
-        callback = self._session_load_callback
-        self._session_load_callback = None
-        if callback is not None and generation == self._session_load_generation:
-            callback()
 
     def _finish_session_view_update(self) -> None:
         generation = self._session_view_generation
         if generation == self._session_load_generation:
+            # 强制激活一次最终布局，让 QTextBrowser 的高度和滚动范围在
+            # 遮罩隐藏前稳定下来。
+            self._layout.setEnabled(True)
+            self._inner.setUpdatesEnabled(True)
+            self._layout.activate()
             self._scroll_bottom()
             self._rebuild_anchors()
+            self._session_loading_cover.hide()
+            callback = self._session_load_callback
+            self._session_load_callback = None
+            if callback is not None:
+                callback()
 
     def _add_assistant_group(self, group: list[Message]):
         """将连续的 assistant 消息合并为单个气泡，收集所有工具调用。"""

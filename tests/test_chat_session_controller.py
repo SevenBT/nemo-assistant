@@ -362,6 +362,37 @@ class ChatSessionControllerTest(unittest.TestCase):
         callbacks[1]()
         self.assertIsNone(self.controller._loading_session_id)
 
+    def test_rapid_switch_uses_only_latest_completion(self):
+        sessions = {
+            "s1": self.sessions.session,
+            "s2": SimpleNamespace(
+                id="s2",
+                messages=[],
+                title="second",
+                system_prompt="",
+                loaded_tool_ids=[],
+            ),
+        }
+        self.sessions.get = lambda sid: sessions.get(sid)
+        callbacks = []
+
+        def defer_chat_load(_messages, *, on_complete=None):
+            callbacks.append(on_complete)
+
+        self.chat.load_session.side_effect = defer_chat_load
+
+        self.controller.switch_session("s1")
+        self.controller.switch_session("s2")
+        self.controller.switch_session("s1")
+
+        callbacks[0]()
+        callbacks[1]()
+        self.assertEqual(self.controller.current_session_id, "s1")
+        self.assertEqual(self.controller._loading_session_id, "s1")
+
+        callbacks[2]()
+        self.assertIsNone(self.controller._loading_session_id)
+
     def test_switching_back_to_cancelling_session_stops_typing_when_finished(self):
         self.controller.switch_session("s1")
         self.input.take_pending_attachments.return_value = []

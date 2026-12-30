@@ -87,6 +87,7 @@ class ChatSessionController(QObject):
         self._current_ai_msg: Message | None = None
         self._current_ai_text = ""
         self._loading_session_id: str | None = None
+        self._session_switch_generation = 0
 
     @property
     def current_session_id(self) -> str | None:
@@ -318,6 +319,8 @@ class ChatSessionController(QObject):
             self._input.set_cancelling(True)
 
     def switch_session(self, sid: str):
+        self._session_switch_generation += 1
+        switch_generation = self._session_switch_generation
         # 切走即放弃未重发的编辑：待生效下标只对发起编辑时的那条消息有效。
         prev = self._current_session_id
         if prev is not None and prev != sid:
@@ -335,10 +338,12 @@ class ChatSessionController(QObject):
             self._loading_session_id = sid
             self._chat.load_session(
                 session.messages,
-                on_complete=partial(self._restore_loaded_session, sid),
+                on_complete=partial(
+                    self._restore_loaded_session, sid, switch_generation
+                ),
             )
         else:
-            self._restore_loaded_session(sid)
+            self._restore_loaded_session(sid, switch_generation)
 
         live = self._session_live.get(sid)
         if live:
@@ -353,9 +358,12 @@ class ChatSessionController(QObject):
 
         self._input.focus()
 
-    def _restore_loaded_session(self, sid: str) -> None:
+    def _restore_loaded_session(self, sid: str, switch_generation: int) -> None:
         """Restore the live response target after the session view is rebuilt."""
-        if sid != self._current_session_id:
+        if (
+            sid != self._current_session_id
+            or switch_generation != self._session_switch_generation
+        ):
             return
         self._loading_session_id = None
         live = self._session_live.get(sid)

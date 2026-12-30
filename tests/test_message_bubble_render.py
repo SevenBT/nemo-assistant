@@ -198,9 +198,12 @@ class ChatWidgetSessionLoadBatchingTest(_QtWidgetTestCase):
 
     @staticmethod
     def _drain_session_load(chat: ChatWidget) -> None:
-        for _ in range(20):
+        for _ in range(120):
             QApplication.processEvents()
-            if not chat._session_load_timer.isActive():
+            if (
+                not chat._session_load_timer.isActive()
+                and not chat._session_view_timer.isActive()
+            ):
                 return
             QTest.qWait(1)
         raise AssertionError("session load did not finish")
@@ -226,6 +229,32 @@ class ChatWidgetSessionLoadBatchingTest(_QtWidgetTestCase):
         chat._load_session_batch()
         self.assertEqual(len(chat._bubbles), 4)
         self.assertTrue(chat._session_view_timer.isActive())
+
+    def test_load_session_presents_only_after_final_layout(self):
+        chat = self.make_widget(ChatWidget)
+        chat.show()
+        completed = []
+
+        chat.load_session(
+            self._conversation(),
+            on_complete=lambda: completed.append(
+                chat._session_loading_cover.isVisible()
+            ),
+        )
+
+        self.assertTrue(chat._session_loading_cover.isVisible())
+        self.assertFalse(chat._layout.isEnabled())
+        chat._session_load_timer.stop()
+        chat._load_session_batch()
+        self.assertTrue(chat._session_loading_cover.isVisible())
+        self.assertEqual(completed, [])
+
+        chat._session_view_timer.stop()
+        chat._finish_session_view_update()
+
+        self.assertFalse(chat._session_loading_cover.isVisible())
+        self.assertTrue(chat._layout.isEnabled())
+        self.assertEqual(completed, [False])
 
     def test_add_message_keeps_realtime_refresh_and_scheduling(self):
         chat = self.make_widget(ChatWidget)
