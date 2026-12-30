@@ -5,13 +5,24 @@ from __future__ import annotations
 import html
 import math
 
-from PyQt6.QtCore import QRect, QRectF, QSize, QTimer, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QKeyEvent, QPainter, QPalette, QPen
+from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, QTimer, Qt, pyqtSignal
+from PyQt6.QtGui import (
+    QColor,
+    QIcon,
+    QKeyEvent,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QPixmap,
+)
 from PyQt6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QTextBrowser,
@@ -21,13 +32,209 @@ from PyQt6.QtWidgets import (
 from qfluentwidgets import FluentIcon, TransparentToolButton
 
 from app.conversation.attachment_content import coerce_attachment
-from app.i18n import current_language
-from app.ui.style import get_current_theme
+from app.i18n import current_language, t
+from app.ui import style
 
 try:
     import markdown as _markdown
 except ImportError:
     _markdown = None
+
+
+def _new_conversation_pixmap(
+    size: int, device_pixel_ratio: float, color: QColor,
+) -> QPixmap:
+    pixel_size = max(1, round(size * device_pixel_ratio))
+    pixmap = QPixmap(pixel_size, pixel_size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.scale(pixel_size / 24.0, pixel_size / 24.0)
+    pen = QPen(color, 1.9)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    bubble = QPainterPath()
+    bubble.moveTo(20.5, 11.5)
+    bubble.lineTo(20.5, 17.5)
+    bubble.cubicTo(20.5, 18.61, 19.61, 19.5, 18.5, 19.5)
+    bubble.lineTo(9.0, 19.5)
+    bubble.lineTo(4.0, 22.0)
+    bubble.lineTo(4.0, 6.5)
+    bubble.cubicTo(4.0, 5.39, 4.89, 4.5, 6.0, 4.5)
+    bubble.lineTo(13.5, 4.5)
+    painter.drawPath(bubble)
+    painter.drawLine(QPointF(18.5, 3.5), QPointF(18.5, 9.5))
+    painter.drawLine(QPointF(15.5, 6.5), QPointF(21.5, 6.5))
+    painter.end()
+    pixmap.setDevicePixelRatio(device_pixel_ratio)
+    return pixmap
+
+
+def new_conversation_icon(normal: QColor, disabled: QColor, size: int = 16) -> QIcon:
+    """Return the compact message-plus icon used by both assistant headers."""
+    icon = QIcon()
+    for ratio in (1.0, 1.5, 2.0):
+        normal_pixmap = _new_conversation_pixmap(size, ratio, normal)
+        disabled_pixmap = _new_conversation_pixmap(size, ratio, disabled)
+        for mode in (QIcon.Mode.Normal, QIcon.Mode.Active, QIcon.Mode.Selected):
+            icon.addPixmap(normal_pixmap, mode, QIcon.State.Off)
+        icon.addPixmap(disabled_pixmap, QIcon.Mode.Disabled, QIcon.State.Off)
+    return icon
+
+
+def new_conversation_confirm_qss(theme: dict) -> str:
+    surface = theme["surface_solid"]
+    ink = style.theme_text_color("text", theme, background=surface)
+    muted = style.theme_text_color("text_secondary", theme, background=surface)
+    border = theme["border_solid"]
+    accent = style.readable_color(theme["accent"], surface, minimum=3)
+    accent_ink = style.contrasting_text(accent)
+    accent_hover = QColor(accent).lighter(108).name()
+    accent_pressed = QColor(accent).darker(108).name()
+    hover = theme.get("selected", theme.get("accent_light", "#eeeeee"))
+    return f"""
+        QFrame#assistantNewConversationConfirm {{
+            background: {surface};
+            border: 1px solid {border};
+            border-radius: 12px;
+        }}
+        QLabel#assistantNewConversationTitle {{
+            background: transparent; color: {ink}; font-weight: bold;
+        }}
+        QLabel#assistantNewConversationBody {{
+            background: transparent; color: {muted};
+        }}
+        QPushButton#assistantNewConversationCancel {{
+            background: {surface}; color: {ink}; border: 1px solid {border};
+            border-radius: 7px; padding: 0 10px;
+        }}
+        QPushButton#assistantNewConversationCancel:hover {{ background: {hover}; }}
+        QPushButton#assistantNewConversationCancel:focus {{ border-color: {accent}; }}
+        QPushButton#assistantNewConversationAccept {{
+            background: {accent}; color: {accent_ink}; border: 1px solid transparent;
+            border-radius: 7px; font-weight: bold; padding: 0 12px;
+        }}
+        QPushButton#assistantNewConversationAccept:hover {{ background: {accent_hover}; }}
+        QPushButton#assistantNewConversationAccept:pressed {{ background: {accent_pressed}; }}
+        QPushButton#assistantNewConversationAccept:focus {{ border: 2px solid {surface}; }}
+    """
+
+
+class NewConversationConfirm(QFrame):
+    """Embedded confirmation popover shared by the note and canvas panels."""
+
+    confirmed = pyqtSignal()
+    cancelled = pyqtSignal()
+
+    def __init__(self, parent: QWidget, *, anchor: QWidget):
+        super().__init__(parent)
+        self._anchor = anchor
+        self.setObjectName("assistantNewConversationConfirm")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(15, 14, 15, 14)
+        layout.setSpacing(8)
+
+        self._title = QLabel(self)
+        self._title.setObjectName("assistantNewConversationTitle")
+        self._title.setWordWrap(True)
+        layout.addWidget(self._title)
+
+        self._body = QLabel(self)
+        self._body.setObjectName("assistantNewConversationBody")
+        self._body.setWordWrap(True)
+        self._body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self._body)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 5, 0, 0)
+        actions.setSpacing(8)
+        actions.addStretch(1)
+        self._cancel = QPushButton(t("common.cancel"), self)
+        self._cancel.setObjectName("assistantNewConversationCancel")
+        self._cancel.setFixedHeight(30)
+        self._cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cancel.setAutoDefault(False)
+        self._cancel.clicked.connect(lambda: self._dismiss(restore_focus=True))
+        actions.addWidget(self._cancel)
+        self._accept = QPushButton(t("session.newConversation.confirm"), self)
+        self._accept.setObjectName("assistantNewConversationAccept")
+        self._accept.setFixedHeight(30)
+        self._accept.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._accept.setAutoDefault(False)
+        self._accept.clicked.connect(self._on_accept)
+        actions.addWidget(self._accept)
+        layout.addLayout(actions)
+        self.hide()
+
+    def set_content(self, *, title: str, body: str) -> None:
+        self._title.setText(title)
+        self._body.setText(body)
+        self.setAccessibleName(title)
+        self._title.setAccessibleName(title)
+        self._body.setAccessibleName(body)
+
+    def preferred_height(self, width: int) -> int:
+        self.setFixedWidth(width)
+        layout = self.layout()
+        layout.invalidate()
+        layout.activate()
+        if layout.hasHeightForWidth():
+            return layout.heightForWidth(width)
+        return layout.sizeHint().height()
+
+    def focus_accept(self) -> None:
+        if self.isVisible():
+            self._accept.setFocus(Qt.FocusReason.PopupFocusReason)
+
+    def _dismiss(self, *, restore_focus: bool = False) -> None:
+        self.hide()
+        if (
+            restore_focus
+            and self._anchor.isVisible()
+            and self._anchor.isEnabled()
+        ):
+            self._anchor.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.cancelled.emit()
+
+    def _on_accept(self) -> None:
+        self.hide()
+        self.confirmed.emit()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+    def hideEvent(self, event) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        super().hideEvent(event)
+
+    def eventFilter(self, watched, event) -> bool:
+        if not self.isVisible():
+            return super().eventFilter(watched, event)
+        event_type = event.type()
+        if event_type in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+            point = event.globalPosition().toPoint()
+            in_popup = self.rect().contains(self.mapFromGlobal(point))
+            in_anchor = self._anchor.isVisible() and self._anchor.rect().contains(
+                self._anchor.mapFromGlobal(point)
+            )
+            if not in_popup and not in_anchor:
+                self._dismiss()
+        elif event_type == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+            self._dismiss(restore_focus=True)
+            return True
+        elif event_type == QEvent.Type.WindowDeactivate and watched is self.window():
+            self._dismiss()
+        return super().eventFilter(watched, event)
 
 
 class PromptEdit(QPlainTextEdit):
@@ -110,7 +317,7 @@ class ComposerAttachButton(TransparentToolButton):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        theme = get_current_theme()
+        theme = style.get_current_theme()
         light = QColor(theme["surface_solid"]).lightness() >= 128
         base = QColor(theme["surface_raised"])
         if not light:
@@ -420,6 +627,9 @@ class AssistantConversationHistory(QScrollArea):
         self._streaming = False
         self._remove_visual_messages()
         self._refresh_layout()
+
+    def has_messages(self) -> bool:
+        return bool(self._messages)
 
     def isReadOnly(self) -> bool:
         """Keep the read-only query used by the existing panel tests."""

@@ -263,6 +263,10 @@ EN: dict[str, str] = {
     # ── Session panel ──
     "session.title": "Sessions",
     "session.new": "New session",
+    "session.newConversation.title": "Start a new conversation?",
+    "session.newConversation.noteBody": "The current conversation will be removed from this note's context. The note itself will not change.",
+    "session.newConversation.canvasBody": "The current conversation will be removed from this canvas's context. The canvas itself will not change.",
+    "session.newConversation.confirm": "New chat",
     "session.tab.mine": "My sessions",
     "session.tab.quick": "Quick sessions",
     "session.menu.setReading": "Set as continuous reading",

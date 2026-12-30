@@ -263,6 +263,10 @@ ZH: dict[str, str] = {
     # ── 会话面板 ──
     "session.title": "会话",
     "session.new": "新建会话",
+    "session.newConversation.title": "开始新会话？",
+    "session.newConversation.noteBody": "当前对话会从这条笔记的上下文中移除，笔记内容不会改变。",
+    "session.newConversation.canvasBody": "当前对话会从这幅画布的上下文中移除，画布内容不会改变。",
+    "session.newConversation.confirm": "开始新会话",
     "session.tab.mine": "我的会话",
     "session.tab.quick": "快速会话",
     "session.menu.setReading": "设为连续阅读",

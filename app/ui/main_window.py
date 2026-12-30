@@ -968,6 +968,12 @@ class MainWindow(FluentWindow):
 
     # ──────────────────────────────────────────── 对话框 / 窗口操作
     def _open_settings(self):
+        existing = getattr(self, "_settings_dialog", None)
+        if existing is not None and existing.isVisible():
+            existing.raise_()
+            existing.activateWindow()
+            return
+
         dlg = SettingsWindow(
             hotkey_mgr=self._hotkey_mgr,
             registry=self._registry,
@@ -978,8 +984,13 @@ class MainWindow(FluentWindow):
             trace_store=self._trace_store,
             parent=self,
         )
-        result = dlg.exec()
-        dlg.deleteLater()
+        self._settings_dialog = dlg
+        try:
+            result = dlg.exec()
+        finally:
+            if getattr(self, "_settings_dialog", None) is dlg:
+                self._settings_dialog = None
+            dlg.deleteLater()
         if result:
             if self._snap_mgr is not None:
                 self._snap_mgr.set_enabled(cfg.get(cfg.edgeSnap))

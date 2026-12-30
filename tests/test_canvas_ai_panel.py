@@ -1,7 +1,7 @@
 import sys
 
 import pytest
-from PyQt6.QtCore import QEvent, QPointF, Qt
+from PyQt6.QtCore import QEvent, QPointF, QSize, Qt
 from PyQt6.QtGui import QMouseEvent, QTextCursor
 from PyQt6.QtWidgets import QLabel, QPushButton, QWidget
 
@@ -159,13 +159,98 @@ def test_selecting_history_keeps_editor_above_preview(
         controller.deleteLater()
 
 
-def test_panel_header_has_no_collapse_button(qapp, qtbot):
+def test_panel_header_has_new_conversation_button_and_no_collapse_button(qapp, qtbot):
     panel = CanvasAIPanel()
     qtbot.addWidget(panel)
     assert {button.objectName() for button in panel.findChildren(QPushButton)} == {
         "canvasAISend",
+        "canvasAINewConversationButton",
+        "assistantNewConversationCancel",
+        "assistantNewConversationAccept",
     }
+    assert [
+        button.objectName()
+        for button in panel._header.findChildren(QPushButton)
+    ] == ["canvasAINewConversationButton"]
+    assert panel._new_conversation_button.size() == QSize(30, 30)
+    assert panel._new_conversation_button.toolTip() == t("session.new")
     assert panel.findChild(QPushButton, "canvasAICollapse") is None
+
+
+def test_canvas_new_conversation_confirms_cancels_and_can_be_resized(qapp, qtbot):
+    panel = CanvasAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    panel.append_message("user", "Create a mind map")
+    panel.append_message("assistant", "What should it contain?")
+    panel._prompt.setPlainText("draft")
+    requested = []
+    panel.newConversationRequested.connect(lambda: requested.append(True))
+
+    qtbot.mouseClick(panel._new_conversation_button, Qt.MouseButton.LeftButton)
+    popup = panel._reset_confirm
+    qtbot.waitUntil(panel.is_new_conversation_confirm_visible)
+    assert panel.rect().contains(popup.geometry())
+    assert not requested
+    assert popup._body.text() == t("session.newConversation.canvasBody")
+
+    panel.resize(260, 440)
+    qtbot.wait(30)
+    assert panel.rect().contains(popup.geometry())
+    qtbot.mouseClick(popup._cancel, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: not panel.is_new_conversation_confirm_visible())
+    assert not requested
+    assert "Create a mind map" in panel._history.toPlainText()
+    assert panel._prompt.toPlainText() == "draft"
+
+    qtbot.mouseClick(panel._new_conversation_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(panel.is_new_conversation_confirm_visible)
+    qtbot.keyClick(popup._accept, Qt.Key.Key_Escape)
+    qtbot.waitUntil(lambda: not panel.is_new_conversation_confirm_visible())
+    assert not requested
+    assert "Create a mind map" in panel._history.toPlainText()
+
+    qtbot.mouseClick(panel._new_conversation_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(panel.is_new_conversation_confirm_visible)
+    qtbot.mouseClick(popup._accept, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: requested == [True])
+    assert not panel.is_new_conversation_confirm_visible()
+
+
+def test_canvas_new_conversation_is_unavailable_while_running(qapp, qtbot):
+    panel = CanvasAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    panel.append_message("assistant", "A reply")
+    panel._new_conversation_button.click()
+    qtbot.waitUntil(panel.is_new_conversation_confirm_visible)
+
+    panel.set_running(True)
+
+    assert not panel._new_conversation_button.isEnabled()
+    assert not panel.is_new_conversation_confirm_visible()
+    panel.set_running(False)
+    assert panel._new_conversation_button.isEnabled()
+
+
+def test_canvas_new_conversation_without_history_skips_confirmation_and_clears_draft(
+    qapp, qtbot,
+):
+    panel = CanvasAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    panel._prompt.setPlainText("draft")
+    requested = []
+    panel.newConversationRequested.connect(lambda: requested.append(True))
+
+    qtbot.mouseClick(panel._new_conversation_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: requested == [True])
+
+    assert not panel.is_new_conversation_confirm_visible()
+    assert panel._prompt.toPlainText() == ""
 
 
 def test_prompt_submission_trims_input_and_emits_text(qapp, qtbot):

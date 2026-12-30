@@ -618,6 +618,7 @@ class NotesWorkspace(QWidget):
         self._assistant.setMaximumWidth(600)
         self._assistant.promptSubmitted.connect(self._submit_agent_prompt)
         self._assistant.cancelRequested.connect(self._cancel_agent)
+        self._assistant.newConversationRequested.connect(self._start_new_note_conversation)
         self._assistant.conversationListRequested.connect(self._show_note_conversations)
         self._assistant.conversationSelected.connect(self._request_open_note)
         self._splitter.addWidget(self._assistant)
@@ -1778,6 +1779,7 @@ class NotesWorkspace(QWidget):
     def _render_conversation(self) -> None:
         # Reconstruct the compact side panel after changing the active note.
         self._assistant.hide_conversation_list()
+        self._assistant.hide_new_conversation_confirm()
         self._assistant.clear_history()
         for message in self._conversation:
             self._assistant.append_message(
@@ -1836,6 +1838,32 @@ class NotesWorkspace(QWidget):
             except OSError:
                 logger.exception("Could not save note conversation %s", self._current_note_id)
                 self._status.setText(t("notes.workspace.saveFailed"))
+
+    def _start_new_note_conversation(self) -> None:
+        if (
+            self._worker is not None
+            or self._note_move_pending
+            or self._current_note_id is None
+        ):
+            return
+        note_id = self._current_note_id
+        self._assistant.hide_conversation_list()
+        self._assistant.hide_new_conversation_confirm()
+        self._assistant.clear_history()
+        self._assistant.clear_prompt()
+        self._assistant.take_pending_attachments()
+        self._assistant.set_status("")
+        self._conversation = []
+        self._prompt_by_note[note_id] = ""
+        self._queued_prompt = ""
+        self._queued_attachments = []
+        self._agent_snapshot_note_id = None
+        try:
+            self._conversation_store.clear(note_id)
+        except OSError:
+            logger.exception("Could not clear note conversation %s", note_id)
+            self._status.setText(t("notes.workspace.saveFailed"))
+        self._assistant.focus_input()
 
     def _submit_agent_prompt(self, prompt: str) -> None:
         if self._worker is not None or self._note_move_pending or self._current_note_id is None:
