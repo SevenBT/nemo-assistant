@@ -20,7 +20,14 @@ from qfluentwidgets import FluentIcon
 from app.config.config import cfg
 from app.i18n import current_language, t
 from app.ui import style
-from app.ui.assistant_chat import ComposerAttachButton, PromptEdit, attachment_display_names
+from app.ui.assistant_chat import (
+    ComposerAttachButton,
+    NewConversationConfirm,
+    PromptEdit,
+    attachment_display_names,
+    new_conversation_confirm_qss,
+    new_conversation_icon,
+)
 from app.ui.message_boxes import show_message
 from app.ui.pending_attachment_bar import PendingAttachmentBar
 
@@ -162,6 +169,7 @@ class CanvasAIPanel(QWidget):
 
     promptSubmitted = pyqtSignal(str)
     cancelRequested = pyqtSignal()
+    newConversationRequested = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -199,6 +207,19 @@ class CanvasAIPanel(QWidget):
             }}
             QLabel#canvasAIHeading {{ font-weight: bold; }}
             QLabel#canvasAIStatus {{ color: {theme['text']}; }}
+            QPushButton#canvasAINewConversationButton {{
+                background: transparent; color: {card_ink};
+                border: 1px solid transparent; border-radius: 7px;
+            }}
+            QPushButton#canvasAINewConversationButton:hover {{
+                background: {theme['accent_light']};
+            }}
+            QPushButton#canvasAINewConversationButton:focus {{
+                border-color: {action_bg};
+            }}
+            QPushButton#canvasAINewConversationButton:disabled {{
+                background: transparent; border-color: transparent;
+            }}
             QPlainTextEdit#canvasConversationHistory {{
                 background: {surface}; color: {theme['text']}; border: none;
             }}
@@ -219,6 +240,7 @@ class CanvasAIPanel(QWidget):
             QPushButton#canvasAISend:pressed {{ background: {send_pressed}; }}
             QPushButton#canvasAISend:focus {{ border: 2px solid {surface}; }}
             QPushButton#canvasAISend:disabled {{ background: {card}; border: none; }}
+            {new_conversation_confirm_qss(theme)}
         """)
         for edit in (self._prompt, self._history):
             edit.setPalette(palette)
@@ -226,6 +248,9 @@ class CanvasAIPanel(QWidget):
         self._disabled_action_color = QColor(theme["text_muted"])
         self._update_send_icon()
         self._attach_button.update()
+        self._new_conversation_button.setIcon(
+            new_conversation_icon(QColor(card_ink), QColor(theme["text_muted"]))
+        )
 
     def _text(self, english: str, chinese: str) -> str:
         return english if self._english else chinese
@@ -236,6 +261,7 @@ class CanvasAIPanel(QWidget):
         root.setSpacing(0)
 
         header = QWidget(self)
+        self._header = header
         header.setObjectName("canvasAIHeader")
         header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         header_layout = QHBoxLayout(header)
@@ -244,6 +270,15 @@ class CanvasAIPanel(QWidget):
         heading.setObjectName("canvasAIHeading")
         header_layout.addWidget(heading)
         header_layout.addStretch(1)
+        self._new_conversation_button = QPushButton(header)
+        self._new_conversation_button.setObjectName("canvasAINewConversationButton")
+        self._new_conversation_button.setFixedSize(30, 30)
+        self._new_conversation_button.setIconSize(QSize(16, 16))
+        self._new_conversation_button.setToolTip(t("session.new"))
+        self._new_conversation_button.setAccessibleName(t("session.new"))
+        self._new_conversation_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._new_conversation_button.clicked.connect(self._request_new_conversation)
+        header_layout.addWidget(self._new_conversation_button)
         root.addWidget(header)
 
         body = QVBoxLayout()
@@ -310,6 +345,64 @@ class CanvasAIPanel(QWidget):
         self._send.setAccessibleName(t("canvas.ai.send"))
         self._send.setEnabled(False)
         self._pending_bar.changed.connect(self._update_send_enabled)
+
+        self._reset_confirm = NewConversationConfirm(
+            self, anchor=self._new_conversation_button,
+        )
+        self._reset_confirm.confirmed.connect(self._confirm_new_conversation)
+
+    def is_new_conversation_confirm_visible(self) -> bool:
+        return self._reset_confirm.isVisible()
+
+    def hide_new_conversation_confirm(self) -> None:
+        self._reset_confirm.hide()
+
+    def _request_new_conversation(self) -> None:
+        if self._running or self._applying:
+            return
+        if self._reset_confirm.isVisible():
+            self.hide_new_conversation_confirm()
+            return
+        if self._history.toPlainText().strip():
+            self._show_new_conversation_confirm()
+            return
+        self.hide_new_conversation_confirm()
+        self.clear_prompt()
+        self._pending_bar.clear()
+        self.newConversationRequested.emit()
+        self.focus_input()
+
+    def _show_new_conversation_confirm(self) -> None:
+        self._reset_confirm.set_content(
+            title=t("session.newConversation.title"),
+            body=t("session.newConversation.canvasBody"),
+        )
+        self._position_new_conversation_confirm()
+        self._reset_confirm.show()
+        self._reset_confirm.raise_()
+        self._reset_confirm.focus_accept()
+
+    def _position_new_conversation_confirm(self) -> None:
+        width = min(306, max(80, self.width() - 20))
+        height = self._reset_confirm.preferred_height(width)
+        header_bottom = self._header.geometry().bottom() + 1
+        top = header_bottom + 8
+        y = min(top, max(top, self.height() - height - 10))
+        x = max(0, self.width() - 10 - width)
+        self._reset_confirm.setGeometry(x, y, width, height)
+
+    def _confirm_new_conversation(self) -> None:
+        self.hide_new_conversation_confirm()
+        self.newConversationRequested.emit()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._reset_confirm.isVisible():
+            self._position_new_conversation_confirm()
+
+    def hideEvent(self, event) -> None:
+        self.hide_new_conversation_confirm()
+        super().hideEvent(event)
 
     def focus_input(self) -> None:
         target = self._prompt if self._prompt.isEnabled() else self._history
@@ -432,8 +525,10 @@ class CanvasAIPanel(QWidget):
         self._send.setAccessibleName(action)
         if running:
             self.set_status(t("canvas.ai.applying" if applying else "canvas.ai.working"))
+            self.hide_new_conversation_confirm()
         self._prompt.setEnabled(not running)
         self._attach_button.setEnabled(not running)
+        self._new_conversation_button.setEnabled(not running)
         self._update_send_enabled()
 
     def set_status(self, message: str) -> None:

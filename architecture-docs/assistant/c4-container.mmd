@@ -1,0 +1,31 @@
+---
+title: "Nemo Assistant · Containers"
+---
+flowchart TB
+    desktop_user("Desktop user<br/>[Person]<br/>Uses the floating assistant, local<br/>notes and optional provider-backed<br/>AI features.")
+    evaluation_maintainer("Evaluation maintainer<br/>[Person]<br/>Runs offline and live evaluation<br/>suites against the assistant<br/>contracts.")
+    subgraph boundary["Nemo Assistant [Software System]"]
+        nemo_desktop["Nemo Assistant desktop<br/>[Container: Python, PyQt6, Qt WebEngine]<br/>The Windows desktop application<br/>that composes the Agent core,<br/>provider gateway, built-in tools,<br/>notes, screenshots, canvas and<br/>local persistence."]
+        nemo_eval["nemo-eval<br/>[Container: Python, CLI]<br/>An independent evaluator that<br/>validates assistant behavior<br/>through offline and live suites."]
+        db_sqlite[("SQLite application databases<br/>[Container: SQLite]<br/>Local SQLite databases for notes,<br/>memories, sticky state and trace<br/>observations.")]
+        store_markdown_vault[("Markdown Vault<br/>[Container: Markdown files and attachments]<br/>The user-selected file-backed note<br/>source, including Markdown bodies,<br/>attachments and trash state.")]
+    end
+    ext_llm_providers["Configured LLM providers<br/>[Software System]<br/>Provider APIs selected by the user<br/>for chat, note assistance, canvas<br/>assistance and other model-backed<br/>workflows."]
+    ext_search_providers["Configured web search providers<br/>[Software System]<br/>Optional search and page-fetch<br/>services used by the built-in web<br/>search tool."]
+    desktop_user -->|"Uses chat, notes,<br/>screenshots, canvas and<br/>local tools through<br/>[Qt desktop UI]"| nemo_desktop
+    evaluation_maintainer -->|"Runs evaluation suites with<br/>[CLI]"| nemo_eval
+    nemo_eval -->|"Exercises assistant<br/>contracts through an<br/>independent evaluation<br/>adapter<br/>[Python package and offline client]"| nemo_desktop
+    nemo_desktop -->|"Stores notes, memories,<br/>sticky state, sessions and<br/>traces in<br/>[sqlite3]"| db_sqlite
+    nemo_desktop -->|"Reads and atomically updates<br/>Markdown notes and<br/>attachments in<br/>[Local filesystem]"| store_markdown_vault
+    nemo_desktop -->|"Sends model requests through<br/>[HTTPS, provider adapters]"| ext_llm_providers
+    nemo_desktop -->|"Sends optional search<br/>requests through<br/>[HTTPS, httpx]"| ext_search_providers
+    classDef person fill:#08427b,stroke:#052e56,color:#ffffff
+    classDef container fill:#1168bd,stroke:#0b4884,color:#ffffff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#ffffff
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000000
+    classDef external fill:#999999,stroke:#6b6b6b,color:#ffffff
+    classDef shared fill:#dbe9f6,stroke:#5d82a8,color:#000000,stroke-dasharray:4 3
+    class desktop_user,evaluation_maintainer person
+    class nemo_desktop,nemo_eval,db_sqlite,store_markdown_vault container
+    class ext_llm_providers,ext_search_providers external
+    style boundary fill:none,stroke:#444444,stroke-dasharray:6 4

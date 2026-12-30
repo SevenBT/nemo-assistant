@@ -118,6 +118,7 @@ class ChatSessionControllerTest(unittest.TestCase):
         self.sessions = FakeSessionManager()
         self.chat = Mock()
         self.chat.last_bubble.return_value = None
+        self.chat.load_session.side_effect = self._complete_chat_load
         self.input = Mock()
         self.session_panel = Mock()
         self.tool_status = Mock()
@@ -134,6 +135,11 @@ class ChatSessionControllerTest(unittest.TestCase):
             session_panel=self.session_panel,
             tool_status=self.tool_status,
         )
+
+    @staticmethod
+    def _complete_chat_load(_messages, *, on_complete=None):
+        if on_complete is not None:
+            on_complete()
 
     def test_resolve_reading_session_force_new_creates_session(self):
         # 回归：_resolve_reading_session 曾引用未定义的 READING_SESSION_TITLE，
@@ -326,6 +332,66 @@ class ChatSessionControllerTest(unittest.TestCase):
         self.assertIn("s1", self.controller._pending_edit)
         self.controller.switch_session("s2")  # 切到别的会话丢弃
         self.assertNotIn("s1", self.controller._pending_edit)
+
+    def test_stale_session_load_completion_does_not_restore_old_session(self):
+        second = SimpleNamespace(
+            id="s2",
+            messages=[],
+            title="second",
+            system_prompt="",
+            loaded_tool_ids=[],
+        )
+        original_get = self.sessions.get
+        self.sessions.get = lambda sid: (
+            second if sid == "s2" else original_get(sid)
+        )
+        callbacks = []
+
+        def defer_chat_load(_messages, *, on_complete=None):
+            callbacks.append(on_complete)
+
+        self.chat.load_session.side_effect = defer_chat_load
+
+        self.controller.switch_session("s1")
+        self.controller.switch_session("s2")
+        callbacks[0]()
+
+        self.assertEqual(self.controller.current_session_id, "s2")
+        self.assertEqual(self.controller._loading_session_id, "s2")
+
+        callbacks[1]()
+        self.assertIsNone(self.controller._loading_session_id)
+
+    def test_rapid_switch_uses_only_latest_completion(self):
+        sessions = {
+            "s1": self.sessions.session,
+            "s2": SimpleNamespace(
+                id="s2",
+                messages=[],
+                title="second",
+                system_prompt="",
+                loaded_tool_ids=[],
+            ),
+        }
+        self.sessions.get = lambda sid: sessions.get(sid)
+        callbacks = []
+
+        def defer_chat_load(_messages, *, on_complete=None):
+            callbacks.append(on_complete)
+
+        self.chat.load_session.side_effect = defer_chat_load
+
+        self.controller.switch_session("s1")
+        self.controller.switch_session("s2")
+        self.controller.switch_session("s1")
+
+        callbacks[0]()
+        callbacks[1]()
+        self.assertEqual(self.controller.current_session_id, "s1")
+        self.assertEqual(self.controller._loading_session_id, "s1")
+
+        callbacks[2]()
+        self.assertIsNone(self.controller._loading_session_id)
 
     def test_switching_back_to_cancelling_session_stops_typing_when_finished(self):
         self.controller.switch_session("s1")

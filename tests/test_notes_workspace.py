@@ -10,8 +10,10 @@ from PyQt6.QtWidgets import (
     QApplication, QMenu, QPushButton, QStackedWidget, QStyle, QStyleOptionTab, QWidget,
 )
 
+from app.i18n import t
 from app.storage.db_manager import DatabaseManager
 from app.storage.note_manager import NoteManager
+from app.ui.attachment_intake import attachments_from_paths
 from app.ui.note_ai_panel import NoteAIPanel
 from app.ui.notes_workspace import NotesWorkspace, _EditRequest
 from app.ui.style import THEMES, _build_custom_qss
@@ -55,16 +57,116 @@ def test_note_chat_bubbles_stay_inside_the_panel_window(qtbot):
     assert all(child.window() is panel.window() for child in panel._history.findChildren(QWidget))
 
 
-def test_note_panel_header_has_only_the_conversation_button(qtbot):
+def test_note_panel_header_has_new_conversation_and_history_buttons(qtbot):
     panel = NoteAIPanel()
     qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    qtbot.wait(20)
 
     assert panel.findChild(QPushButton, "noteAICollapse") is None
     assert not hasattr(panel, "_collapse")
     assert [
         button.objectName()
         for button in panel._header.findChildren(QPushButton)
-    ] == ["noteAIConversationListButton"]
+    ] == ["noteAINewConversationButton", "noteAIConversationListButton"]
+    assert panel._new_conversation_button.size().width() == 30
+    assert panel._new_conversation_button.size().height() == 30
+    assert panel._new_conversation_button.toolTip() == t("session.new")
+    assert (
+        panel._new_conversation_button.geometry().right()
+        < panel._conversation_selector.geometry().left()
+    )
+
+
+def test_note_new_conversation_confirms_and_clears_only_the_current_note(
+    qtbot, notes, tmp_path,
+):
+    note = notes.create("Conversation note", "Body")
+    other = notes.create("Other note", "Keep")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace.resize(900, 600)
+    workspace._refresh_on_show = False
+    workspace.show()
+    qtbot.wait(20)
+    workspace._set_note_available(True)
+    workspace._current_note_id = note.id
+    workspace._note_summaries = {note.id: note, other.id: other}
+    workspace._conversation = [
+        {"role": "user", "content": "Summarize this note"},
+        {"role": "assistant", "content": "A summary"},
+    ]
+    workspace._conversation_store.save(note.id, workspace._conversation)
+    workspace._conversation_store.save(other.id, [{"role": "user", "content": "Other"}])
+    workspace._render_conversation()
+    panel = workspace._assistant
+    panel.set_prompt("draft question")
+    attachment_path = tmp_path / "context.txt"
+    attachment_path.write_text("context", encoding="utf-8")
+    panel.add_pending_attachments(attachments_from_paths([str(attachment_path)]))
+
+    qtbot.mouseClick(panel._new_conversation_button, Qt.MouseButton.LeftButton)
+    popup = panel._reset_confirm
+    qtbot.waitUntil(panel.is_new_conversation_confirm_visible)
+    assert panel.rect().contains(popup.geometry())
+    assert workspace._conversation
+    assert "Summarize this note" in panel._history.toPlainText()
+
+    workspace.resize(760, 520)
+    qtbot.wait(30)
+    assert panel.rect().contains(popup.geometry())
+
+    qtbot.mouseClick(popup._cancel, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: not panel.is_new_conversation_confirm_visible())
+    assert workspace._conversation
+    assert panel.current_prompt() == "draft question"
+    assert panel.has_pending_attachments()
+
+    qtbot.mouseClick(panel._new_conversation_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(panel.is_new_conversation_confirm_visible)
+    qtbot.mouseClick(popup._accept, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: not workspace._conversation)
+
+    assert not panel._history.has_messages()
+    assert panel.current_prompt() == ""
+    assert not panel.has_pending_attachments()
+    assert workspace._conversation_store.load(note.id) == []
+    assert workspace._conversation_store.load(other.id) == [{"role": "user", "content": "Other"}]
+    assert notes.get(note.id).content == "Body"
+
+
+def test_note_new_conversation_is_unavailable_while_running(qtbot):
+    panel = NoteAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    panel.append_message("user", "Summarize this note")
+    panel._new_conversation_button.click()
+    qtbot.waitUntil(panel.is_new_conversation_confirm_visible)
+
+    panel.set_running(True)
+
+    assert not panel._new_conversation_button.isEnabled()
+    assert not panel.is_new_conversation_confirm_visible()
+    panel.set_running(False)
+    assert panel._new_conversation_button.isEnabled()
+
+
+def test_note_new_conversation_without_history_skips_confirmation(qtbot):
+    panel = NoteAIPanel()
+    qtbot.addWidget(panel)
+    panel.resize(360, 480)
+    panel.show()
+    panel.set_prompt("draft question")
+    requested = []
+    panel.newConversationRequested.connect(lambda: requested.append(True))
+
+    qtbot.mouseClick(panel._new_conversation_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: requested == [True])
+
+    assert not panel.is_new_conversation_confirm_visible()
+    assert panel.current_prompt() == ""
 
 
 def test_note_chat_bubbles_use_tight_text_height_with_symmetric_padding(qtbot):

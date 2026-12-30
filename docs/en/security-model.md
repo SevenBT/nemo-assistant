@@ -6,7 +6,7 @@ Nemo Assistant is local-first, but it can still perform powerful actions on the 
 
 ## Trust Boundaries
 
-- Markdown notes and their attachments live in the user's selected local vault, defaulting to `data/notes/vault/`. Stickies, long-term memories, sessions, traces, screenshots, and config live under local `data/` and `config/` directories.
+- Markdown notes and their attachments live in the user's selected local vault, defaulting to `data/notes/vault/` in a source checkout. In a frozen Windows build, config, databases, sessions, traces, screenshots, logs, and other mutable state live under `%LOCALAPPDATA%\\Nemo Assistant`, while bundled assets remain read-only resources beside or inside the executable.
 - Provider API keys and search API keys are stored through the operating system keyring.
 - Built-in tools run inside the local desktop app process unless the tool explicitly creates a subprocess.
 - The application loads only built-in tools shipped with it and does not load user-defined scripts.
@@ -36,6 +36,8 @@ The following tool classes need extra care:
 - Note and memory mutation.
 
 Users can enable tools as needed in **Settings → Tools**.
+
+The `exec` tool uses Restricted mode by default. Restricted mode allows a small set of read-only commands, blocks interpreters and test runners, rejects PowerShell and shell operators, rejects Git mutation and external-preprocessor options, resolves binaries outside the workspace, sanitizes child environment variables, and validates path arguments against the configured workspace. Local mode preserves full shell execution and asks for confirmation by default. Users can disable that confirmation in Settings → Tools. Local mode grants the current user's process permissions and does not provide a workspace sandbox.
 
 ## Current Defaults
 

@@ -22,9 +22,7 @@ from qfluentwidgets import (
     TransparentToolButton,
     ToolTipFilter,
     ToolTipPosition,
-    Action,
 )
-from app.ui.components.context_menu import ContextMenu
 from app.i18n import t
 from app.ui.style import get_current_theme, theme_text_color
 
@@ -373,10 +371,19 @@ class TitleBar(QWidget):
             self._toggle_canvas_ai,
         )
         tools_layout.addWidget(self._canvas_ai_button)
+        settings_label = t("tray.settings")
+        self._settings_button = self._make_tool_btn(
+            FluentIcon.SETTING,
+            settings_label,
+            getattr(self._win, "_open_settings", lambda: None),
+        )
+        self._settings_button.setProperty("titleSettingsButton", True)
+        tools_layout.addWidget(self._settings_button)
+        tools_layout.setAlignment(Qt.AlignmentFlag.AlignRight)
 
         # Keep sticky notes and screenshot in a right-aligned capsule. The
-        # assistant-panel slot stays reserved in every view, so the capsule
-        # never shifts when that toggle appears or disappears.
+        # assistant-panel slot and settings button stay reserved in every view,
+        # so the capsule remains stable when the assistant toggle changes.
         self._utility_tools = QWidget(nav_row)
         self._utility_tools.setObjectName("titleUtilityCapsule")
         self._utility_tools.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -540,23 +547,17 @@ class TitleBar(QWidget):
         self._leading.move(leading_x, button_y)
         self._leading.raise_()
 
-        visible_assistants = [
-            button for button in (self._notes_assistant_button, self._canvas_ai_button)
-            if not button.isHidden()
-        ]
-        tools_width = (
-            len(visible_assistants) * button_size
-            + max(0, len(visible_assistants) - 1) * 2
-        )
+        tools_width = button_size * 2 + 2
         self._tools.setFixedSize(tools_width, button_size)
-        self._tools.setVisible(bool(visible_assistants))
-        tools_x = width - captions_total - (tools_width + 6 if visible_assistants else 0)
+        self._tools.setVisible(True)
+        tools_caption_gap = 4 if very_narrow else (0 if width < 720 else 6)
+        tools_x = width - captions_total - tools_width - tools_caption_gap
         self._tools.move(tools_x, button_y)
         self._tools.raise_()
 
         # Reserve the assistant-toggle slot in every view so module tabs and
         # utility tools keep the same position while switching pages.
-        right_edge = width - captions_total - button_size - 12
+        right_edge = tools_x - (8 if very_narrow else 6)
         left_edge = leading_x + button_size + (4 if very_narrow else (6 if compact else 12))
         available_module_width = max(80, right_edge - left_edge)
         module_gap = 1 if very_narrow else 2
@@ -567,7 +568,7 @@ class TitleBar(QWidget):
 
         utility_width = button_size * 2 + 8
         utility_height = button_size + 6
-        min_gap = 6 if compact else 24
+        min_gap = 6 if compact else (8 if width < 720 else 24)
         chosen_font = None
         chosen_widths = None
         budgets = (
@@ -647,7 +648,6 @@ class TitleBar(QWidget):
     # ── Drag + right-click ────────────────────────────────────────────
     def mousePressEvent(self, e: QMouseEvent):
         if e.button() == Qt.MouseButton.RightButton:
-            self._show_context_menu(e.globalPosition().toPoint())
             e.accept()
             return
         if e.button() == Qt.MouseButton.LeftButton:
@@ -657,19 +657,6 @@ class TitleBar(QWidget):
                 handle = self._win.windowHandle()
                 if handle:
                     handle.startSystemMove()
-
-    def _show_context_menu(self, global_pos):
-        menu = ContextMenu(parent=self)
-
-        menu.addAction(Action(FluentIcon.CLIPPING_TOOL, t("titlebar.menu.screenshot"), triggered=self._win._start_screenshot))
-        menu.addAction(Action(FluentIcon.SETTING, t("titlebar.menu.settings"), triggered=self._win._open_settings))
-        menu.addSeparator()
-
-        menu.addAction(Action(FluentIcon.MINIMIZE, t("titlebar.menu.minimizeToTray"), triggered=self._win._hide_to_tray))
-        menu.addSeparator()
-        menu.addAction(Action(FluentIcon.CLOSE, t("titlebar.menu.quit"), triggered=self._win._on_quit))
-
-        menu.exec(global_pos)
 
     def update_max_btn(self, is_maximized: bool):
         """Update the maximize/restore button icon and tooltip."""

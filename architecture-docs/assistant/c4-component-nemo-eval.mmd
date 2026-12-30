@@ -1,0 +1,45 @@
+---
+title: "nemo-eval"
+---
+flowchart TB
+    subgraph boundary["nemo-eval [Container]"]
+        nemo_assistant["nemo-assistant<br/>[Component]<br/>Production package surface<br/>exercised by evaluation adapters."]
+        nemo_eval["nemo-eval<br/>[Component]<br/>Evaluation CLI, suites, validators<br/>and result reporting."]
+    end
+    nemo_eval --> nemo_assistant
+    db_sqlite[("SQLite application databases<br/>[Container: SQLite]<br/>Local SQLite databases for notes,<br/>memories, sticky state and trace<br/>observations.")]
+    nemo_assistant -->|"Uses"| db_sqlite
+    nemo_eval -->|"Uses"| db_sqlite
+    ext_llm_providers["Configured LLM providers<br/>[Software System]<br/>Provider APIs selected by the user<br/>for chat, note assistance, canvas<br/>assistance and other model-backed<br/>workflows."]
+    nemo_assistant -->|"Uses"| ext_llm_providers
+    ext_search_providers["Configured web search providers<br/>[Software System]<br/>Optional search and page-fetch<br/>services used by the built-in web<br/>search tool."]
+    nemo_assistant -->|"Uses"| ext_search_providers
+    nemo_assistant -->|"Uses"| ext_llm_providers
+    nemo_assistant -->|"Uses"| ext_llm_providers
+    nemo_assistant -->|"Uses"| ext_search_providers
+    nemo_assistant -->|"Uses"| ext_search_providers
+    nemo_assistant -->|"Uses"| ext_llm_providers
+    nemo_assistant -->|"Uses"| ext_llm_providers
+    nemo_assistant -->|"Uses"| ext_search_providers
+    nemo_assistant -->|"Uses"| ext_search_providers
+    nemo_assistant -->|"Uses"| ext_llm_providers
+    nemo_assistant -->|"Uses"| ext_llm_providers
+    nemo_assistant -->|"Uses"| ext_search_providers
+    nemo_assistant -->|"Uses"| ext_llm_providers
+    nemo_assistant -->|"Uses"| ext_search_providers
+    nemo_assistant -->|"Uses"| ext_search_providers
+    evaluation_maintainer("Evaluation maintainer<br/>[Person]<br/>Runs offline and live evaluation<br/>suites against the assistant<br/>contracts.")
+    evaluation_maintainer -->|"Runs evaluation suites with<br/>[CLI]"| boundary
+    nemo_desktop["Nemo Assistant desktop<br/>[Container: Python, PyQt6, Qt WebEngine]<br/>The Windows desktop application<br/>that composes the Agent core,<br/>provider gateway, built-in tools,<br/>notes, screenshots, canvas and<br/>local persistence."]
+    boundary -->|"Exercises assistant<br/>contracts through an<br/>independent evaluation<br/>adapter<br/>[Python package and offline client]"| nemo_desktop
+    classDef person fill:#08427b,stroke:#052e56,color:#ffffff
+    classDef container fill:#1168bd,stroke:#0b4884,color:#ffffff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#ffffff
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000000
+    classDef external fill:#999999,stroke:#6b6b6b,color:#ffffff
+    classDef shared fill:#dbe9f6,stroke:#5d82a8,color:#000000,stroke-dasharray:4 3
+    class nemo_assistant,nemo_eval component
+    class db_sqlite,nemo_desktop container
+    class ext_llm_providers,ext_search_providers external
+    class evaluation_maintainer person
+    style boundary fill:none,stroke:#444444,stroke-dasharray:6 4

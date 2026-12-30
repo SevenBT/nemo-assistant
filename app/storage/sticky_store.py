@@ -31,6 +31,50 @@ def normalize_settings(saved):
 class StickyStore:
     """Mixin sharing NoteManager's SQLite connection lifecycle."""
 
+    def get_sticky_metadata(self, note_ids):
+        """Load settings and reminders for several stickies in one query."""
+        ids = tuple(dict.fromkeys(int(note_id) for note_id in note_ids))
+        if not ids:
+            return {}
+
+        metadata = {}
+        with self.db.get_connection() as conn:
+            for chunk_start in range(0, len(ids), 500):
+                chunk = ids[chunk_start:chunk_start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT n.id, ss.settings, sr.rule, sr.next_at, sr.enabled
+                    FROM notes n
+                    LEFT JOIN sticky_settings ss ON ss.note_id = n.id
+                    LEFT JOIN sticky_reminders sr ON sr.note_id = n.id
+                    WHERE n.id IN ({placeholders})
+                    """,
+                    chunk,
+                ).fetchall()
+
+                for row in rows:
+                    try:
+                        saved = json.loads(row["settings"]) if row["settings"] else {}
+                    except (ValueError, TypeError):
+                        saved = {}
+                    settings = normalize_settings(saved)
+
+                    reminder = None
+                    if row["rule"] is not None:
+                        try:
+                            rule = json.loads(row["rule"])
+                        except (ValueError, TypeError):
+                            rule = {}
+                        reminder = {
+                            "note_id": row["id"],
+                            "rule": rule,
+                            "next_at": row["next_at"],
+                            "enabled": bool(row["enabled"]),
+                        }
+                    metadata[int(row["id"])] = (settings, reminder)
+        return metadata
+
     def get_sticky_settings(self, note_id):
         with self.db.get_connection() as conn:
             row = conn.execute("SELECT settings FROM sticky_settings WHERE note_id=?", (int(note_id),)).fetchone()

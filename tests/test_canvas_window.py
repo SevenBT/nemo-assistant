@@ -310,6 +310,29 @@ def test_canvas_bridge_persists_latest_snapshot(qapp, qtbot, tmp_path):
     bridge.deleteLater()
 
 
+def test_canvas_bridge_clear_conversation_persists_without_changing_elements(
+    qapp, qtbot, tmp_path,
+):
+    from app.storage.canvas_store import CanvasDocumentStore
+
+    store = CanvasDocumentStore(tmp_path / "documents")
+    document = store.create("Bridge")
+    document.elements = [{"id": "node-1", "type": "text"}]
+    document.conversation = [
+        {"role": "user", "content": "Old prompt"},
+        {"role": "assistant", "content": "Old reply"},
+    ]
+    store.save(document)
+    bridge = _CanvasDocumentBridge(document, store)
+
+    assert bridge.clear_conversation() is True
+
+    loaded = store.load(document.document_id)
+    assert loaded.conversation == []
+    assert loaded.elements == [{"id": "node-1", "type": "text"}]
+    bridge.deleteLater()
+
+
 def test_canvas_bridge_keeps_pending_snapshot_after_save_failure(qapp, qtbot, tmp_path, monkeypatch):
     from app.storage.canvas_store import CanvasDocumentStore
 
@@ -643,6 +666,49 @@ def test_canvas_ai_sends_current_context_in_one_request(qtbot, tmp_path, select_
         ("user", "Change the rectangle's fill"),
         ("assistant", answer),
     ]
+    window.close()
+
+
+def test_canvas_new_conversation_clears_transcript_and_keeps_document(qtbot, tmp_path):
+    from app.storage.canvas_store import CanvasDocumentStore
+
+    dist = tmp_path / "drawnix"
+    dist.mkdir()
+    (dist / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    store = CanvasDocumentStore(tmp_path / "documents")
+    document = store.create("Board")
+    document.elements = [{"id": "node-1", "type": "text"}]
+    document.conversation = [
+        {"role": "user", "content": "Old prompt"},
+        {"role": "assistant", "content": "Old reply"},
+        {"role": "tool", "content": "hidden tool output"},
+    ]
+    store.save(document)
+    window = CanvasWindow(document=document, store=store, dist_dir=dist)
+    qtbot.addWidget(window)
+    with qtbot.waitSignal(window._view.loadFinished, timeout=15000):
+        window.show()
+    panel = window._ai_panel
+    assert "Old prompt" in panel._history.toPlainText()
+    panel._prompt.setPlainText("draft")
+
+    qtbot.mouseClick(panel._new_conversation_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(panel.is_new_conversation_confirm_visible)
+    qtbot.mouseClick(panel._reset_confirm._accept, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: not window._document.conversation)
+
+    assert panel._history.toPlainText() == ""
+    assert panel._prompt.toPlainText() == ""
+    assert panel._status.text() == ""
+    saved = store.load(document.document_id)
+    assert saved.conversation == []
+    assert saved.elements == [{"id": "node-1", "type": "text"}]
+
+    window._document.conversation.append({"role": "user", "content": "keep while busy"})
+    window._ai_worker = Mock()
+    window._start_new_canvas_conversation()
+    assert window._document.conversation == [{"role": "user", "content": "keep while busy"}]
+    window._ai_worker = None
     window.close()
 
 

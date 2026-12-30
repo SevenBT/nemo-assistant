@@ -1,0 +1,134 @@
+---
+title: "nemo-eval · nemo-assistant"
+config:
+  class:
+    hideEmptyMembersBox: true
+---
+classDiagram
+    direction LR
+    class NoteManager {
+        +vault_dir() Path
+        +serialized_vault_access()
+        +note_file_path(note_id) Path | None
+        +note_asset_directory(note_id) Path | None
+        +add_note_attachment(note_id, data, filename) str
+        +get_by_path(path) Note | None
+        +duplicate(note_id, title) Note | None
+        +set_vault_dir(path) None
+        …(38 more)
+    }
+    class BuiltinTool {
+        <<abstract>>
+        +name() str
+        +description() str
+        +parameters() dict[str, Any]
+        +execute(params) dict[str, Any]
+        +execute_with_cancellation(params, cancel_token) dict[str, Any]
+        +read_only() bool
+        +retry_safe() bool
+        +enabled() bool
+        …(6 more)
+    }
+    class AgentContext {
+        <<record>>
+        +composite_hook() CompositeHook | None
+        +is_cancelled() bool
+        +cancel() None
+    }
+    class DesktopRuntime {
+        +create() DesktopRuntime
+        +initialize_tools(confirm_action, note_created, scheduler_result, canvas_conversion) None
+        +start() None
+        +close() None
+    }
+    class LLMGateway {
+        +close() None
+        +chat_stream(messages, tools, cancel_token, trace_id, seq, stream_timeout) Iterator[dict]
+    }
+    class ThemedDialog {
+        +showEvent(event) None
+    }
+    class ToolRegistry {
+        +register(tool) None
+        +unregister(name) None
+        +get(name) BuiltinTool | None
+        +get_all() list[BuiltinTool]
+        +get_enabled() list[BuiltinTool]
+        +get_openai_functions() list[dict[str, Any]]
+        +apply_saved_states(states) None
+        +seed_default_off(names, states) dict[str, bool]
+        …(4 more)
+    }
+    class MainWindow {
+        +prepare_first_show(timeout_ms) None
+        +eventFilter(watched, event)
+        +showEvent(e)
+        +resizeEvent(e)
+        +is_maximized() bool
+        +nativeEvent(eventType, message)
+        +moveEvent(event)
+        +enterEvent(event)
+        …(4 more)
+    }
+    class AgentHook {
+        +before_execute_tools(ctx) list[ToolDecision] | None
+        +before_turn(ctx) list[dict[str, Any]] | None
+        +after_iteration(ctx) None
+    }
+    class CanvasDocumentStore {
+        +create(title, elements, conversation) CanvasDocument
+        +list_documents() list[CanvasDocument]
+        +get(document_id) CanvasDocument | None
+        +load(document_id) CanvasDocument | None
+        +save(document) CanvasDocument
+        +rename(document_id, title) CanvasDocument
+        +delete(document_id) bool
+        +load_thumbnail(document_id) bytes | None
+        …(2 more)
+    }
+    class Schema["_Schema"] {
+        +to_dict() dict[str, Any]
+    }
+    class MemoryManager {
+        +add(content, category, scope, session_id, importance, source) Memory
+        +update(memory_id, content, category, importance, is_processed) bool
+        +delete(memory_id) bool
+        +get_by_id(memory_id) Optional[Memory]
+        +get_global(category) list[Memory]
+        +get_for_session(session_id) list[Memory]
+        +get_context_memories(session_id) list[Memory]
+        +get_unprocessed_archives() list[Memory]
+        …(4 more)
+    }
+    class QDialog {
+        <<external>>
+    }
+    class FluentWindow {
+        <<external>>
+    }
+    AgentContext ..> AgentHook
+    AgentContext ..> LLMGateway
+    AgentContext ..> ToolRegistry
+    DesktopRuntime ..> CanvasDocumentStore
+    DesktopRuntime ..> LLMGateway
+    DesktopRuntime ..> MemoryManager
+    DesktopRuntime ..> NoteManager
+    DesktopRuntime ..> ToolRegistry
+    QDialog <|-- ThemedDialog
+    FluentWindow <|-- MainWindow
+    MainWindow ..> DesktopRuntime
+    MainWindow ..> NoteManager
+    style NoteManager fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style BuiltinTool fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style AgentContext fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style DesktopRuntime fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style LLMGateway fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style ThemedDialog fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style ToolRegistry fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style MainWindow fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style AgentHook fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style CanvasDocumentStore fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style Schema fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style MemoryManager fill:#85bbf0,stroke:#5d82a8,color:#000000
+    style QDialog fill:#dbe9f6,stroke:#5d82a8,color:#000000,stroke-dasharray:4 3
+    style FluentWindow fill:#dbe9f6,stroke:#5d82a8,color:#000000,stroke-dasharray:4 3

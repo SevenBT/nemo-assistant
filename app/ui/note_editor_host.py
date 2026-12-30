@@ -14,7 +14,7 @@ from threading import Lock, Thread
 from urllib.parse import quote, unquote, urlsplit
 
 from PyQt6.QtCore import QMetaObject, QObject, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices, QPainter, QPalette, QPixmap
+from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices, QImage, QPainter, QPalette, QPixmap
 from PyQt6.QtQuickWidgets import QQuickWidget
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineCore import (
@@ -25,11 +25,11 @@ from PyQt6.QtWebEngineCore import (
     QWebEngineUrlRequestInterceptor,
 )
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QApplication, QLabel, QStackedLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QStackedLayout, QVBoxLayout, QWidget
 from qfluentwidgets import Theme
 
 from app.config.runtime_paths import BUNDLE_DIR
-from app.i18n import current_language
+from app.i18n import current_language, t
 from app.storage.markdown_vault import MarkdownVault
 from app.ui.style import contrasting_text, get_current_theme, theme_text_color
 
@@ -40,6 +40,25 @@ _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
 _CHANNEL_SCRIPT_PATH = "/qtwebchannel/qwebchannel.js"
 _MISSING_RESOURCE = "__nemo_missing_note_editor_resource__"
 MAX_IMAGE_ATTACHMENT_BYTES = 20 * 1024 * 1024
+MAX_RENDER_RECOVERY_ATTEMPTS = 1
+
+
+def _frame_is_usable(frame: QImage, background: QColor) -> bool:
+    """Reject missing or obviously black native WebEngine frames."""
+    if frame.isNull() or frame.width() < 2 or frame.height() < 2:
+        return False
+    sample_points = (
+        (frame.width() // 2, frame.height() // 2),
+        (frame.width() // 4, frame.height() // 4),
+        (frame.width() * 3 // 4, frame.height() // 4),
+        (frame.width() // 4, frame.height() * 3 // 4),
+        (frame.width() * 3 // 4, frame.height() * 3 // 4),
+    )
+    colors = [frame.pixelColor(x, y) for x, y in sample_points]
+    return not (
+        background.lightness() > 8
+        and all(color.red() < 8 and color.green() < 8 and color.blue() < 8 for color in colors)
+    )
 
 
 def _same_origin(url: QUrl, origin: QUrl) -> bool:
@@ -417,13 +436,40 @@ def _stop_server(server: ThreadingHTTPServer, thread: Thread) -> None:
 
 
 class _EditorCover(QWidget):
+    retry_requested = pyqtSignal()
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._snapshot = QPixmap()
+        self._message = QLabel(self)
+        self._message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._message.setWordWrap(True)
+        self._message.hide()
+        self._retry = QPushButton(self)
+        self._retry.clicked.connect(self.retry_requested.emit)
+        self._retry.hide()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(12)
+        layout.addStretch()
+        layout.addWidget(self._message)
+        layout.addWidget(self._retry, 0, Qt.AlignmentFlag.AlignCenter)
+        layout.addStretch()
 
     def set_snapshot(self, snapshot: QPixmap) -> None:
         self._snapshot = snapshot if not snapshot.isNull() else QPixmap()
         self.update()
+
+    def show_error(self, message: str, retry_text: str) -> None:
+        self._message.setText(message)
+        self._retry.setText(retry_text)
+        self._message.show()
+        self._retry.show()
+        self.raise_()
+
+    def clear_error(self) -> None:
+        self._message.hide()
+        self._retry.hide()
 
     def paintEvent(self, event) -> None:
         # autoFillBackground would let Qt skip drawing the view underneath.
@@ -478,6 +524,7 @@ class NoteEditorHost(QWidget):
         self._load_failed = False
         self._startup_finished = False
         self._retry_on_show = False
+        self._render_recovery_attempts = 0
         self._pre_render_window: QWidget | None = None
         self._pre_render_timer = QTimer(self)
         self._pre_render_timer.setInterval(33)
@@ -548,6 +595,7 @@ class NoteEditorHost(QWidget):
 
         # Keep the view visible so WebEngine can produce a frame beneath the cover.
         self._cover = _EditorCover(self)
+        self._cover.retry_requested.connect(self._retry_after_failure)
         layout.addWidget(self._cover)
         layout.setCurrentWidget(self._cover)
         self._apply_palette()
@@ -600,6 +648,7 @@ class NoteEditorHost(QWidget):
             self._finish_startup(False)
             return
         self._load_failed = False
+        self._cover.clear_error()
         self._cover.show()
         self._view.load(self._editor_url)
 
@@ -680,11 +729,20 @@ class NoteEditorHost(QWidget):
                 self._frame_connection = None
             self._presentation_timer.start(220)
             return
+        surface = self._native_paint_surface()
+        if surface is None or not _frame_is_usable(
+            surface.grabFramebuffer(), self._page.backgroundColor()
+        ):
+            if self._retry_render():
+                return
+            self._show_render_error()
+            return
         document_generation = self._presentation_generation
         self._cancel_presentation()
         if not self.isVisible() or document_generation != self._document_generation:
             return
         self._presented_once = True
+        self._render_recovery_attempts = 0
         self._resume_presentation_pending = False
         self._cover.hide()
         self._cover.set_snapshot(QPixmap())
@@ -700,9 +758,41 @@ class NoteEditorHost(QWidget):
         self._cancel_presentation()
         self.finish_pre_render()
         self._load_failed = True
-        self._cover.hide()
+        self._cover.show()
+        if _args and self.isVisible() and self._retry_render():
+            return
+        self._retry_on_show = not self.isVisible()
+        self._show_render_error()
+
+    def _retry_render(self) -> bool:
+        if self._render_recovery_attempts >= MAX_RENDER_RECOVERY_ATTEMPTS:
+            return False
+        if self._view is None or self._editor_url is None:
+            return False
+        self._render_recovery_attempts += 1
+        self._load_failed = False
+        self._cover.clear_error()
+        self._cover.show()
+        self._cancel_presentation()
+        self._view.load(self._editor_url)
+        return True
+
+    def _retry_after_failure(self) -> None:
+        if self._view is None or self._editor_url is None:
+            return
+        self._render_recovery_attempts = 0
+        self._load_started = True
+        self._load_failed = False
+        self._retry_on_show = False
+        self._bridge.reset_editor()
+        self._cover.clear_error()
+        self._cover.show()
+        self._cancel_presentation()
+        self._view.load(self._editor_url)
+
+    def _show_render_error(self) -> None:
+        self._cover.show_error(t("notes.editor.renderFailed"), t("notes.editor.retry"))
         if not self._startup_finished:
-            self._retry_on_show = not self.isVisible()
             self._finish_startup(False)
 
     def _finish_startup(self, ok: bool) -> None:

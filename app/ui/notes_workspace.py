@@ -449,6 +449,10 @@ class NotesWorkspace(QWidget):
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setInterval(30_000)
         self._refresh_timer.timeout.connect(self._request_workspace_refresh)
+        self._show_refresh_timer = QTimer(self)
+        self._show_refresh_timer.setSingleShot(True)
+        self._show_refresh_timer.timeout.connect(self._refresh_after_show)
+        self._refresh_on_show = True
         self._workspace_state_timer = QTimer(self)
         self._workspace_state_timer.setSingleShot(True)
         self._workspace_state_timer.setInterval(250)
@@ -614,6 +618,7 @@ class NotesWorkspace(QWidget):
         self._assistant.setMaximumWidth(600)
         self._assistant.promptSubmitted.connect(self._submit_agent_prompt)
         self._assistant.cancelRequested.connect(self._cancel_agent)
+        self._assistant.newConversationRequested.connect(self._start_new_note_conversation)
         self._assistant.conversationListRequested.connect(self._show_note_conversations)
         self._assistant.conversationSelected.connect(self._request_open_note)
         self._splitter.addWidget(self._assistant)
@@ -1774,6 +1779,7 @@ class NotesWorkspace(QWidget):
     def _render_conversation(self) -> None:
         # Reconstruct the compact side panel after changing the active note.
         self._assistant.hide_conversation_list()
+        self._assistant.hide_new_conversation_confirm()
         self._assistant.clear_history()
         for message in self._conversation:
             self._assistant.append_message(
@@ -1832,6 +1838,32 @@ class NotesWorkspace(QWidget):
             except OSError:
                 logger.exception("Could not save note conversation %s", self._current_note_id)
                 self._status.setText(t("notes.workspace.saveFailed"))
+
+    def _start_new_note_conversation(self) -> None:
+        if (
+            self._worker is not None
+            or self._note_move_pending
+            or self._current_note_id is None
+        ):
+            return
+        note_id = self._current_note_id
+        self._assistant.hide_conversation_list()
+        self._assistant.hide_new_conversation_confirm()
+        self._assistant.clear_history()
+        self._assistant.clear_prompt()
+        self._assistant.take_pending_attachments()
+        self._assistant.set_status("")
+        self._conversation = []
+        self._prompt_by_note[note_id] = ""
+        self._queued_prompt = ""
+        self._queued_attachments = []
+        self._agent_snapshot_note_id = None
+        try:
+            self._conversation_store.clear(note_id)
+        except OSError:
+            logger.exception("Could not clear note conversation %s", note_id)
+            self._status.setText(t("notes.workspace.saveFailed"))
+        self._assistant.focus_input()
 
     def _submit_agent_prompt(self, prompt: str) -> None:
         if self._worker is not None or self._note_move_pending or self._current_note_id is None:
@@ -2148,18 +2180,28 @@ class NotesWorkspace(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if self._current_note_id is None:
-            self._refresh_select_first = True
-            self._request_workspace_refresh()
-        else:
-            self._request_workspace_refresh(force_sync=False)
+        if self._refresh_on_show:
+            self._refresh_on_show = False
+            self._show_refresh_timer.start(0)
         self._refresh_timer.start()
         self._sync_vault_watches()
 
     def hideEvent(self, event) -> None:
         self._refresh_timer.stop()
         self._watch_debounce_timer.stop()
+        self._show_refresh_timer.stop()
+        self._refresh_on_show = True
         watched = self._vault_watcher.directories()
         if watched:
             self._vault_watcher.removePaths(watched)
         super().hideEvent(event)
+
+    def _refresh_after_show(self) -> None:
+        if not self.isVisible():
+            self._refresh_on_show = True
+            return
+        if self._current_note_id is None:
+            self._refresh_select_first = True
+            self._request_workspace_refresh()
+        else:
+            self._request_workspace_refresh(force_sync=False)

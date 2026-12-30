@@ -534,9 +534,15 @@ class NoteVaultSync:
                 ).fetchall()
                 for row in indexed:
                     relative = row["source_path"]
-                    if not relative or relative.startswith(".trash/") or row["id"] in seen:
+                    if not relative or row["id"] in seen:
                         continue
                     path = self.vault.resolve_path(relative)
+                    if row["is_deleted"] and relative.startswith(".trash/"):
+                        if not path.is_file():
+                            conn.execute("DELETE FROM notes WHERE id=?", (row["id"],))
+                        continue
+                    if relative.startswith(".trash/"):
+                        continue
                     if not path.is_file() and not row["is_deleted"]:
                         conn.execute(
                             "UPDATE notes SET is_deleted=1,deleted_at=? WHERE id=?",

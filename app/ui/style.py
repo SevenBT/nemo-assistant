@@ -1208,6 +1208,19 @@ QLabel[themeTextRole="warning"] {{ color: {theme_text_color('warning', theme)}; 
     border: 1px solid {theme["border_solid"]};
     border-radius: 18px;
 }}
+#titleBarNav QToolButton[titleSettingsButton="true"] {{
+    background: transparent;
+    color: {theme_text_color("text", theme, background=theme["surface_solid"])};
+    border: 1px solid transparent;
+    border-radius: 14px;
+    padding: 0;
+}}
+#titleBarNav QToolButton[titleSettingsButton="true"]:hover {{
+    background: {theme["surface_raised"]};
+}}
+#titleBarNav QToolButton[titleSettingsButton="true"]:focus {{
+    border: 1px solid {theme["border_solid"]};
+}}
 #titleBarNav QToolButton[mainModule="true"] {{
     background: transparent;
     color: {theme_text_color("text_secondary", theme)};

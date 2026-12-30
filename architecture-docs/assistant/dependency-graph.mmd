@@ -1,0 +1,16 @@
+---
+title: "assistant · Project dependency graph"
+---
+graph TD
+    nemo_assistant["nemo-assistant"]
+    nemo_eval["nemo-eval"]
+    subgraph group_drawnix_assets_canvas_catalog["drawnix/assets/canvas-catalog"]
+        icons__drawnix_assets_canvas_catalog_icons_package_json["icons (drawnix/assets/canvas-catalog/icons/package.json)"]
+    end
+    subgraph group_frontend["frontend"]
+        nemo_note_editor["nemo-note-editor"]
+    end
+    subgraph group_resources_drawnix_adapter_catalog["resources/drawnix-adapter/catalog"]
+        icons__resources_drawnix_adapter_catalog_icons_package_json["icons (resources/drawnix-adapter/catalog/icons/package.json)"]
+    end
+    nemo_eval --> nemo_assistant

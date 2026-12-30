@@ -1,0 +1,10 @@
+---
+title: "User sends a chat turn · Provider request fails"
+---
+sequenceDiagram
+    participant nemo_desktop as Nemo Assistant desktop
+    participant ext_llm_providers as Configured LLM providers
+    nemo_desktop->>nemo_desktop: Requests a model stream
+    nemo_desktop->>ext_llm_providers: Receives a provider error
+    nemo_desktop-->>nemo_desktop: Returns a normalized failure event after retry policy
+    nemo_desktop-->>nemo_desktop: Shows the failed turn and keeps the session available

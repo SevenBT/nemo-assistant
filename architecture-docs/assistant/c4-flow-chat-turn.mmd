@@ -1,0 +1,14 @@
+---
+title: "User sends a chat turn"
+---
+sequenceDiagram
+    actor desktop_user as Desktop user
+    participant nemo_desktop as Nemo Assistant desktop
+    participant ext_llm_providers as Configured LLM providers
+    participant db_sqlite as SQLite application databases
+    desktop_user->>nemo_desktop: Submits a prompt in the chat page [Qt signal]
+    nemo_desktop->>nemo_desktop: Starts an Agent worker with scoped tools and a prompt [AgentThread]
+    nemo_desktop->>nemo_desktop: Streams the model request [ModelStream]
+    nemo_desktop->>ext_llm_providers: Calls the configured provider adapter [HTTPS]
+    nemo_desktop->>db_sqlite: Writes trace and usage observations [SQLite]
+    nemo_desktop-->>nemo_desktop: Streams assistant text and tool status to the chat page

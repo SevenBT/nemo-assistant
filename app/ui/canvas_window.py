@@ -396,6 +396,13 @@ class _CanvasDocumentBridge(QObject):
         self._conversation_dirty = True
         return self.flush()
 
+    def clear_conversation(self) -> bool:
+        if self._document is None:
+            return False
+        self._document.conversation.clear()
+        self._conversation_dirty = True
+        return self.flush()
+
     def mark_last_conversation_turn_cancelled(self) -> bool:
         if self._document is None:
             return False
@@ -576,6 +583,8 @@ class CanvasWindow(QMainWindow):
         if embedded:
             self.setMinimumSize(0, 0)
             self._initial_show = False
+            if QApplication.platformName() == "offscreen":
+                self.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         else:
             self.resize(1200, 800)
             self.setMinimumSize(800, 560)
@@ -760,6 +769,7 @@ class CanvasWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+Shift+Space"), self, activated=editor.focus_composer)
         self._ai_panel.promptSubmitted.connect(self._submit_canvas_prompt)
         self._ai_panel.cancelRequested.connect(self._cancel_ai_request)
+        self._ai_panel.newConversationRequested.connect(self._start_new_canvas_conversation)
         self._bridge.selectionUpdated.connect(self._selection_updated)
         self._bridge.aiApplicationCompleted.connect(self._ai_application_completed)
         self._bridge.rendererChanged.connect(self._update_tool_actions)
@@ -1028,6 +1038,23 @@ class CanvasWindow(QMainWindow):
             self._report_ai_failure(t("canvas.ai.notReady"))
             return
         self._start_canvas_agent(prompt, uuid4().hex, attachments=attachments)
+
+    def _start_new_canvas_conversation(self) -> None:
+        if (
+            self._document is None
+            or self._bridge is None
+            or self._ai_worker is not None
+            or self._applying_ai_operations
+            or self._bridge.import_pending
+        ):
+            return
+        self._ai_panel.hide_new_conversation_confirm()
+        self._bridge.clear_conversation()
+        self._ai_panel.clear_history()
+        self._ai_panel.clear_prompt()
+        self._ai_panel.take_pending_attachments()
+        self._ai_panel.set_status("")
+        self._ai_panel.focus_input()
 
     def _start_canvas_agent(
         self, prompt: str, transaction_id: str, *, layout_only: bool = False, attachments=None

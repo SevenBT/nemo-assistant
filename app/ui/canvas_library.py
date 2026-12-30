@@ -149,6 +149,10 @@ class CanvasLibrary(QWidget):
         self._sidebar_drag_timer = QTimer(self)
         self._sidebar_drag_timer.setInterval(16)
         self._sidebar_drag_timer.timeout.connect(self._poll_sidebar_drag)
+        self._show_refresh_timer = QTimer(self)
+        self._show_refresh_timer.setSingleShot(True)
+        self._show_refresh_timer.timeout.connect(self._refresh_after_show)
+        self._refresh_on_show = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -346,10 +350,23 @@ class CanvasLibrary(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        self._refresh()
+        if self._refresh_on_show:
+            self._refresh_on_show = False
+            self._show_refresh_timer.start(0)
         self._position_open_button(self._details.width())
         self._update_metadata_text()
         self._preview.set_document(self._preview_document)
+
+    def hideEvent(self, event) -> None:
+        self._show_refresh_timer.stop()
+        self._refresh_on_show = True
+        super().hideEvent(event)
+
+    def _refresh_after_show(self) -> None:
+        if not self.isVisible():
+            self._refresh_on_show = True
+            return
+        self._refresh()
 
     def _position_open_button(self, width: int) -> None:
         # The details pane can also change width when the splitter is dragged.

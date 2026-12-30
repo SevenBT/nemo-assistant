@@ -1,0 +1,10 @@
+---
+title: "User sends a chat turn · Assistant reply completes"
+---
+sequenceDiagram
+    participant nemo_desktop as Nemo Assistant desktop
+    participant db_sqlite as SQLite application databases
+    nemo_desktop->>nemo_desktop: Starts a request with session messages and scoped tools<br/>dict {session_id, api_messages, scoped_tools}
+    nemo_desktop->>nemo_desktop: Streams normalized model events
+    nemo_desktop->>db_sqlite: Persists trace records<br/>INSERT traces.db (file)
+    nemo_desktop-->>nemo_desktop: Returns the completed assistant message

@@ -104,6 +104,22 @@ def _ink_colors(bg_hex: str) -> tuple[str, str, str]:
     )
 
 
+class _StickyTitleButton(QPushButton):
+    def mouseMoveEvent(self, event) -> None:
+        window = self.window()
+        clear_resize_cursor = getattr(window, "_clear_resize_cursor", None)
+        if callable(clear_resize_cursor):
+            clear_resize_cursor()
+        super().mouseMoveEvent(event)
+
+    def enterEvent(self, event) -> None:
+        window = self.window()
+        clear_resize_cursor = getattr(window, "_clear_resize_cursor", None)
+        if callable(clear_resize_cursor):
+            clear_resize_cursor()
+        super().enterEvent(event)
+
+
 class _TitleBar(QWidget):
     """Drag handle + close button for the sticky note."""
 
@@ -140,14 +156,14 @@ class _TitleBar(QWidget):
             ("+", "sticky.new", lambda: self.window().new_requested.emit("empty")),
             ("…", "sticky.more", lambda: self.window().show_note_menu(self.mapToGlobal(self.rect().bottomRight()))),
         ):
-            button = QPushButton(text)
+            button = _StickyTitleButton(text)
             button.setFixedSize(32, 28)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setToolTip(t(key))
             button.clicked.connect(callback)
             layout.addWidget(button)
 
-        close_btn = QPushButton("×")
+        close_btn = _StickyTitleButton("×")
         close_btn.setFixedSize(32, 28)
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.setToolTip(t("sticky.menu.hide"))
@@ -518,6 +534,15 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
             return False
         etype = event.type()
 
+        if (
+            etype in (QEvent.Type.Enter, QEvent.Type.HoverEnter, QEvent.Type.HoverMove)
+            and isinstance(obj, QWidget)
+            and self._title_bar.isAncestorOf(obj)
+            and not self._resize_active
+        ):
+            self._clear_resize_cursor()
+            return False
+
         # 过滤器装在 QApplication 上会收到所有顶层窗口的鼠标事件。本窗口被
         # 别的窗口遮挡时，鼠标落在被遮挡的矩形区域内不应触发本窗口的 resize。
         if etype in (
@@ -529,6 +554,10 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
                 self._clear_resize_cursor()
                 return False
             gpos = event.globalPosition().toPoint()
+            hovered = QApplication.widgetAt(gpos)
+            if hovered is not None and self._title_bar.isAncestorOf(hovered) and not self._resize_active:
+                self._clear_resize_cursor()
+                return False
             top = QApplication.topLevelAt(gpos)
             if top is not None and top is not self and not self._resize_active:
                 # 指针离开本窗口进入其它顶层窗口时，清掉可能残留的 resize
@@ -584,6 +613,9 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
         app = QApplication.instance()
         if app:
             app.installEventFilter(self)
+        self._title_bar.installEventFilter(self)
+        for child in self._title_bar.findChildren(QWidget):
+            child.installEventFilter(self)
 
     def moveEvent(self, event):
         """窗口移动时触发位置保存（防抖）。"""

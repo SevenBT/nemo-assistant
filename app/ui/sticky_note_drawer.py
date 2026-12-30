@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QPoint, QSize, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QPoint, QTimer, QSize, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut, QTextDocumentFragment
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton,
@@ -126,6 +126,17 @@ class StickyNoteDrawer(QWidget):
         self._controller = controller
         self._entries: list[_StickyEntry] = []
         self._expanded_note_id: int | None = None
+        self._refresh_generation = 0
+        self._pending_rows: list[_StickyEntry] = []
+        self._pending_row_index = 0
+        self._pending_scroll_position = 0
+        self._data_dirty = True
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.timeout.connect(self._refresh_after_show)
+        self._rows_timer = QTimer(self)
+        self._rows_timer.setSingleShot(True)
+        self._rows_timer.timeout.connect(self._build_rows_batch)
         self.setObjectName("stickyNoteDrawer")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setAccessibleName(t("sticky.drawer.title"))
@@ -154,7 +165,9 @@ class StickyNoteDrawer(QWidget):
         self._search.setObjectName("stickyDrawerSearch")
         self._search.setPlaceholderText(t("sticky.drawer.search"))
         self._search.setAccessibleName(t("sticky.drawer.search"))
-        self._search.textChanged.connect(self._filter_notes)
+        self._search.textChanged.connect(
+            lambda _text: self._filter_notes(defer_rows=True)
+        )
         layout.addWidget(self._search)
 
         self._scroll = QScrollArea(self)
@@ -184,7 +197,7 @@ class StickyNoteDrawer(QWidget):
         escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         escape.activated.connect(self.close_requested)
-        self._controller.notes_changed.connect(self._refresh_visible)
+        self._controller.notes_changed.connect(self._on_notes_changed)
         QApplication.instance().paletteChanged.connect(self._apply_theme)
         self._apply_theme()
 
@@ -203,13 +216,20 @@ class StickyNoteDrawer(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.refresh()
+        if self._data_dirty:
+            self._refresh_timer.start(0)
 
-    def _refresh_visible(self) -> None:
+    def _refresh_after_show(self) -> None:
+        if self.isVisible() and self._data_dirty:
+            self.refresh(defer_rows=True)
+
+    def _on_notes_changed(self) -> None:
+        self._data_dirty = True
         if self.isVisible():
             self.refresh()
 
-    def refresh(self) -> None:
+    def refresh(self, *, defer_rows: bool = False) -> None:
+        self._refresh_timer.stop()
         self._entries = [
             _StickyEntry(
                 note.id, note.title, _plain_body(note.content),
@@ -219,12 +239,12 @@ class StickyNoteDrawer(QWidget):
         ]
         if self._expanded_note_id not in {entry.note_id for entry in self._entries}:
             self._expanded_note_id = None
-        scrollbar = self._scroll.verticalScrollBar()
-        position = scrollbar.value()
-        self._filter_notes()
-        scrollbar.setValue(position)
+        self._data_dirty = False
+        self._filter_notes(defer_rows=defer_rows)
 
-    def _filter_notes(self) -> None:
+    def _filter_notes(self, *, defer_rows: bool = False) -> None:
+        self._refresh_generation += 1
+        self._rows_timer.stop()
         terms = self._search.text().casefold().split()
         visible = [
             entry for entry in self._entries
@@ -234,23 +254,39 @@ class StickyNoteDrawer(QWidget):
             self._expanded_note_id = None
         scrollbar = self._scroll.verticalScrollBar()
         position = scrollbar.value()
+        self._pending_scroll_position = position
         while self._rows_layout.count() > 1:
             widget = self._rows_layout.takeAt(0).widget()
             widget.hide()
             widget.deleteLater()
 
-        for entry in visible:
-            index = self._rows_layout.count() - 1
-            self._rows_layout.insertWidget(index, self._build_row(entry))
-        has_rows = self._rows_layout.count() > 1
+        self._pending_rows = visible
+        self._pending_row_index = 0
+        has_rows = bool(visible)
         self._scroll.setVisible(has_rows)
         self._empty.setText(t("sticky.drawer.noMatches" if terms else "sticky.drawer.noNotes"))
         self._empty.setVisible(not has_rows)
-        scrollbar.setValue(position)
+        if defer_rows and visible:
+            self._rows_timer.start(0)
+            return
+        self._build_rows_batch()
 
     def _toggle_expanded(self, note_id: int) -> None:
         self._expanded_note_id = None if self._expanded_note_id == note_id else note_id
-        self._filter_notes()
+        self._filter_notes(defer_rows=True)
+
+    def _build_rows_batch(self) -> None:
+        batch_end = min(self._pending_row_index + 12, len(self._pending_rows))
+        for entry in self._pending_rows[self._pending_row_index:batch_end]:
+            index = self._rows_layout.count() - 1
+            self._rows_layout.insertWidget(index, self._build_row(entry))
+        self._pending_row_index = batch_end
+        if batch_end < len(self._pending_rows):
+            self._rows_timer.start(0)
+            return
+        self._pending_rows = []
+        self._pending_row_index = 0
+        self._scroll.verticalScrollBar().setValue(self._pending_scroll_position)
 
     def _build_row(self, entry: _StickyEntry) -> QFrame:
         expanded = entry.note_id == self._expanded_note_id

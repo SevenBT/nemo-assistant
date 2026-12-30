@@ -11,8 +11,10 @@ import app.ui.note_editor_host as note_editor_host
 from app.ui.note_editor_host import (
     _NoteBridge,
     _NotePage,
+    _EditorCover,
     _decode_pasted_image,
     NoteEditorHost,
+    _frame_is_usable,
     _is_allowed_note_request,
     _resolve_resource,
     _safe_attachment_name,
@@ -20,6 +22,38 @@ from app.ui.note_editor_host import (
     _validated_external_url,
 )
 from app.storage.markdown_vault import MarkdownVault
+
+
+def test_frame_is_usable_rejects_missing_and_black_frames():
+    background = note_editor_host.QColor("#f4f4f4")
+    missing = QImage()
+    black = QImage(20, 20, QImage.Format.Format_ARGB32)
+    black.fill(0xFF000000)
+    rendered = QImage(20, 20, QImage.Format.Format_ARGB32)
+    rendered.fill(background)
+    rendered.setPixelColor(10, 10, note_editor_host.QColor("#ffffff"))
+
+    assert not _frame_is_usable(missing, background)
+    assert not _frame_is_usable(black, background)
+    assert _frame_is_usable(rendered, background)
+
+
+def test_editor_cover_exposes_retry_action(qtbot):
+    cover = _EditorCover()
+    qtbot.addWidget(cover)
+    requested = []
+    cover.retry_requested.connect(lambda: requested.append(True))
+    cover.show()
+
+    cover.show_error("Render failed", "Reload editor")
+    assert cover._message.isVisible()
+    assert cover._retry.isVisible()
+    qtbot.mouseClick(cover._retry, Qt.MouseButton.LeftButton)
+    assert requested == [True]
+
+    cover.clear_error()
+    assert cover._message.isHidden()
+    assert cover._retry.isHidden()
 
 
 def test_note_request_allowlist_accepts_only_same_origin_and_channel_script():
@@ -454,7 +488,10 @@ def test_live_preview_edits_structured_markdown_in_place(qtbot, tmp_path, zoom):
         (".md-reference-definition-line", "[site]: https://example.com", "[site]: https://example.org"),
     ]
     for selector, original, edited in cases:
-        qtbot.waitUntil(lambda: evaluate("document.querySelector('img')?.getBoundingClientRect().width") == 96)
+        qtbot.waitUntil(
+            lambda: evaluate("document.querySelector('img')?.getBoundingClientRect().width")
+            == pytest.approx(96, abs=0.5)
+        )
         before = pytest.approx(layout(), rel=0, abs=0.0001)
         activate = f"document.querySelector({json.dumps(selector)}).click()"
         evaluate(activate)

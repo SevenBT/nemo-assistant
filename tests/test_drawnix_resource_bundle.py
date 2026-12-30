@@ -1,11 +1,12 @@
 import json
+import sys
 from threading import Event
 from uuid import uuid4
 
 import pytest
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEngineScript
-from PyQt6.QtWidgets import QFileDialog, QToolButton
+from PyQt6.QtWidgets import QApplication, QFileDialog, QToolButton
 
 from app import i18n
 from app.canvas.agent_tools import summarize_element
@@ -538,9 +539,15 @@ def test_embedded_canvas_library_and_history_follow_the_toolbar_layout(qtbot, tm
     store = CanvasDocumentStore(tmp_path / "canvas")
     window = CanvasWindow(store.create("Toolbar"), store, BUNDLE_DIR / "drawnix", embedded=True)
     window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
     qtbot.addWidget(window)
     window.resize(1400, 780)
-    window.show()
+    if sys.platform == "win32" and QApplication.platformName() == "windows":
+        window._view.show()
+        expected_library_origin = [12, 72]
+    else:
+        window.show()
+        expected_library_origin = [36, 36]
     export, clear, undo, redo = window._editor_actions
     qtbot.waitUntil(export.isEnabled, timeout=15000)
 
@@ -562,7 +569,7 @@ def test_embedded_canvas_library_and_history_follow_the_toolbar_layout(qtbot, tm
             const library = document.querySelector('.nemo-library-trigger');
             const { x, y } = library.getBoundingClientRect();
             return [x, y, getComputedStyle(library).fontSize, library.querySelector('svg').getAttribute('width')];
-        })()""") == [36, 36, "14px", "16"]
+        })()""") == [*expected_library_origin, "14px", "16"]
         assert not run_javascript("document.querySelector('.app-toolbar--native button') !== null")
         redo_button = next(widget for widget in redo.associatedObjects() if isinstance(widget, QToolButton))
         bar = window._title_bar

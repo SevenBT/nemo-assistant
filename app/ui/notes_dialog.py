@@ -316,6 +316,7 @@ class NotesPanel(QWidget):
 
     _MAX_EDITOR_WIDTH = 760  # content column max width; centered when editor is wider
     _MIN_LIST_WIDTH = 210
+    _STICKY_LOAD_BATCH_SIZE = 80
 
     def __init__(self, note_mgr: NoteManager, parent=None):
         super().__init__(parent)
@@ -330,6 +331,12 @@ class NotesPanel(QWidget):
         self._preview_mode = False
         self._current_tab = _TAB_NOTE  # list filter: note | sticky
         self._sticky_controller = None
+        self._sticky_metadata: dict[int, tuple[dict, dict | None]] = {}
+        self._pending_sticky_notes = []
+        self._pending_sticky_index = 0
+        self._sticky_load_timer = QTimer(self)
+        self._sticky_load_timer.setSingleShot(True)
+        self._sticky_load_timer.timeout.connect(self._load_next_sticky_batch)
         self._build()
         self._load()
 
@@ -569,80 +576,123 @@ class NotesPanel(QWidget):
     def _load(self):
         if self._editor_dirty and self._flush_current() is False:
             return
+        self._sticky_load_timer.stop()
+        self._pending_sticky_notes = []
+        self._pending_sticky_index = 0
         self._sticky_filter.setVisible(self._current_tab == _TAB_STICKY)
         # Refresh the delegate's cached theme colors once per reload (cheap),
         # so a theme switch is picked up without per-paint theme lookups.
         self._delegate.refresh_theme()
         self._list.blockSignals(True)
+        self._list.setUpdatesEnabled(False)
         self._list.clear()
 
-        if self._current_search_keyword:
-            notes = self._mgr.search_notes(keyword=self._current_search_keyword, note_types=None)
-            for note in notes:
-                self._add_note_item(note, indent=False)
-        elif self._current_tab == _TAB_STICKY:
-            # 便签 tab: flat list of all stickies (no folder structure)
-            stickies = [n for n in self._mgr.get_notes() if n.note_type == _TAB_STICKY]
-            for note in stickies:
-                self._add_note_item(note, indent=False)
-        else:
-            # 笔记 tab — folders (with inline expansion) then uncategorized notes
-            folders = self._mgr.get_folders()
-            for folder in folders:
-                expanded = folder.id in self._expanded_folders
-                f_item = QListWidgetItem()
-                f_item.setData(_ROLE_ID, folder.id)
-                f_item.setData(_ROLE_KIND, "folder")
-                f_item.setData(_ROLE_TITLE, folder.name)
-                f_item.setData(_ROLE_EXPANDED, expanded)
-                # Folder headers are non-selectable, non-draggable and non-drop:
-                # they stay put during a native row move and serve as group
-                # boundaries. A note dragged below a header (into its run of
-                # child rows) is re-assigned to that folder by position in
-                # _on_rows_moved — so drag-into-folder works without Qt nesting.
-                f_item.setFlags(
-                    f_item.flags()
-                    & ~Qt.ItemFlag.ItemIsSelectable
-                    & ~Qt.ItemFlag.ItemIsDragEnabled
-                    & ~Qt.ItemFlag.ItemIsDropEnabled
-                )
-                self._list.addItem(f_item)
+        try:
+            if self._current_search_keyword:
+                notes = self._mgr.search_notes(keyword=self._current_search_keyword, note_types=None)
+                self._prepare_sticky_metadata(notes)
+                for note in notes:
+                    self._add_note_item(note, indent=False)
+            elif self._current_tab == _TAB_STICKY:
+                # 便签 tab: flat list of all stickies (no folder structure)
+                stickies = self._mgr.get_note_summaries([_TAB_STICKY])
+                self._prepare_sticky_metadata(stickies)
+                self._pending_sticky_notes = stickies
+                self._append_sticky_batch()
+                if self._pending_sticky_index < len(self._pending_sticky_notes):
+                    self._sticky_load_timer.start(0)
+                    return
+                self._pending_sticky_notes = []
+            else:
+                self._sticky_metadata.clear()
+                # 笔记 tab — folders (with inline expansion) then uncategorized notes
+                folders = self._mgr.get_folders()
+                for folder in folders:
+                    expanded = folder.id in self._expanded_folders
+                    f_item = QListWidgetItem()
+                    f_item.setData(_ROLE_ID, folder.id)
+                    f_item.setData(_ROLE_KIND, "folder")
+                    f_item.setData(_ROLE_TITLE, folder.name)
+                    f_item.setData(_ROLE_EXPANDED, expanded)
+                    # Folder headers are non-selectable, non-draggable and non-drop:
+                    # they stay put during a native row move and serve as group
+                    # boundaries. A note dragged below a header (into its run of
+                    # child rows) is re-assigned to that folder by position in
+                    # _on_rows_moved — so drag-into-folder works without Qt nesting.
+                    f_item.setFlags(
+                        f_item.flags()
+                        & ~Qt.ItemFlag.ItemIsSelectable
+                        & ~Qt.ItemFlag.ItemIsDragEnabled
+                        & ~Qt.ItemFlag.ItemIsDropEnabled
+                    )
+                    self._list.addItem(f_item)
 
-                if expanded:
-                    folder_notes = [
-                        n for n in self._mgr.get_notes_in_folder(folder.id)
-                        if n.note_type != _TAB_STICKY
-                    ]
-                    for note in folder_notes:
-                        self._add_note_item(note, indent=True)
+                    if expanded:
+                        folder_notes = [
+                            n for n in self._mgr.get_notes_in_folder(folder.id)
+                            if n.note_type != _TAB_STICKY
+                        ]
+                        for note in folder_notes:
+                            self._add_note_item(note, indent=True)
 
-            # Uncategorized notes (folder_id IS NULL), stickies excluded
-            all_notes = self._mgr.get_notes()
-            uncategorized = [
-                n for n in all_notes
-                if n.folder_id is None and n.note_type != _TAB_STICKY
-            ]
+                # Uncategorized notes (folder_id IS NULL), stickies excluded
+                all_notes = self._mgr.get_notes()
+                uncategorized = [
+                    n for n in all_notes
+                    if n.folder_id is None and n.note_type != _TAB_STICKY
+                ]
 
-            # "未分类" section header (purely a visual divider now — no longer a
-            # drop target, matching folders/notes; drag only reorders).
-            if folders:
-                uc_item = QListWidgetItem()
-                uc_item.setData(_ROLE_ID, None)
-                uc_item.setData(_ROLE_KIND, "uncategorized")
-                uc_item.setFlags(
-                    uc_item.flags()
-                    & ~Qt.ItemFlag.ItemIsSelectable
-                    & ~Qt.ItemFlag.ItemIsDragEnabled
-                    & ~Qt.ItemFlag.ItemIsDropEnabled
-                )
-                self._list.addItem(uc_item)
+                # "未分类" section header (purely a visual divider now — no longer a
+                # drop target, matching folders/notes; drag only reorders).
+                if folders:
+                    uc_item = QListWidgetItem()
+                    uc_item.setData(_ROLE_ID, None)
+                    uc_item.setData(_ROLE_KIND, "uncategorized")
+                    uc_item.setFlags(
+                        uc_item.flags()
+                        & ~Qt.ItemFlag.ItemIsSelectable
+                        & ~Qt.ItemFlag.ItemIsDragEnabled
+                        & ~Qt.ItemFlag.ItemIsDropEnabled
+                    )
+                    self._list.addItem(uc_item)
 
-            for note in uncategorized:
-                self._add_note_item(note, indent=False)
+                for note in uncategorized:
+                    self._add_note_item(note, indent=False)
+        finally:
+            self._list.blockSignals(False)
+            self._list.setUpdatesEnabled(True)
+            self._list.viewport().update()
 
-        self._list.blockSignals(False)
+        self._restore_list_selection()
 
-        # Restore selection
+    def _append_sticky_batch(self) -> None:
+        end = min(
+            self._pending_sticky_index + self._STICKY_LOAD_BATCH_SIZE,
+            len(self._pending_sticky_notes),
+        )
+        for note in self._pending_sticky_notes[self._pending_sticky_index:end]:
+            self._add_note_item(note, indent=False)
+        self._pending_sticky_index = end
+
+    def _load_next_sticky_batch(self) -> None:
+        if self._pending_sticky_index >= len(self._pending_sticky_notes):
+            return
+        self._list.blockSignals(True)
+        self._list.setUpdatesEnabled(False)
+        try:
+            self._append_sticky_batch()
+        finally:
+            self._list.blockSignals(False)
+            self._list.setUpdatesEnabled(True)
+            self._list.viewport().update()
+        if self._pending_sticky_index < len(self._pending_sticky_notes):
+            self._sticky_load_timer.start(0)
+            return
+        self._pending_sticky_notes = []
+        self._pending_sticky_index = 0
+        self._restore_list_selection(reload_editor=not self._editor_dirty)
+
+    def _restore_list_selection(self, *, reload_editor: bool = True) -> None:
         restore_item = None
         if self._current_note_id is not None:
             for i in range(self._list.count()):
@@ -651,15 +701,14 @@ class NotesPanel(QWidget):
                         and it.data(Qt.ItemDataRole.UserRole) == self._current_note_id):
                     restore_item = it
                     break
-
         if restore_item:
             self._list.blockSignals(True)
             self._list.setCurrentItem(restore_item)
             self._list.blockSignals(False)
-            self._load_note_into_editor(self._current_note_id)
+            if reload_editor:
+                self._load_note_into_editor(self._current_note_id)
         else:
             self._current_note_id = None
-
         self._update_editor_visibility()
         self._update_toolbar()
 
@@ -687,22 +736,36 @@ class NotesPanel(QWidget):
         item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
         self._list.addItem(item)
 
+    def _prepare_sticky_metadata(self, notes) -> None:
+        sticky_ids = [note.id for note in notes if note.note_type == _TAB_STICKY]
+        self._sticky_metadata = self._mgr.get_sticky_metadata(sticky_ids)
+
+    def _sticky_metadata_for(self, note_id: int) -> tuple[dict, dict | None]:
+        metadata = self._sticky_metadata.get(note_id)
+        if metadata is None:
+            metadata = (
+                self._mgr.get_sticky_settings(note_id),
+                self._mgr.get_sticky_reminder(note_id),
+            )
+            self._sticky_metadata[note_id] = metadata
+        return metadata
+
     def _matches_sticky_filter(self, note):
         key = self._sticky_filter.currentData()
         if key == "all" or self._current_tab != _TAB_STICKY:
             return True
-        settings = self._mgr.get_sticky_settings(note.id)
+        settings, reminder = self._sticky_metadata_for(note.id)
         visible = note.is_pinned and settings["visible"]
         if key == "visible":
             return visible
         if key == "hidden":
             return not visible
         if key == "reminders":
-            return self._mgr.get_sticky_reminder(note.id) is not None
+            return reminder is not None
         return True
 
     def _set_sticky_item_metadata(self, item, note):
-        settings = self._mgr.get_sticky_settings(note.id)
+        settings, reminder = self._sticky_metadata_for(note.id)
         key = settings["color"]
         if key == "auto":
             key = _STICKY_COLOR_NAMES[note.id % len(_STICKY_COLOR_NAMES)]
@@ -712,18 +775,26 @@ class NotesPanel(QWidget):
         item.setData(_ROLE_STICKY_COLOR, color)
         date_str = datetime.fromisoformat(note.updated_at).strftime("%m-%d %H:%M")
         parts = [note.title, date_str]
-        reminder = self._mgr.get_sticky_reminder(note.id)
         if reminder:
             parts.append(t("sticky.reminder.next", time=datetime.fromisoformat(reminder["next_at"]).astimezone().strftime("%m-%d %H:%M")) if reminder["enabled"] else t("sticky.reminder.paused"))
         item.setData(_ROLE_DATE, date_str)
         item.setToolTip("\n".join(parts))
 
     def _refresh_sticky_metadata(self):
+        sticky_ids = [
+            self._list.item(i).data(_ROLE_ID)
+            for i in range(self._list.count())
+            if self._list.item(i).data(_ROLE_KIND) == "note"
+        ]
+        self._sticky_metadata = self._mgr.get_sticky_metadata(sticky_ids)
+        notes_by_id = {
+            note.id: note for note in self._mgr.get_note_summaries([_TAB_STICKY])
+        }
         remove = []
         for i in range(self._list.count()):
             item = self._list.item(i)
             if item.data(_ROLE_KIND) == "note":
-                note = self._mgr.get(item.data(_ROLE_ID))
+                note = notes_by_id.get(item.data(_ROLE_ID))
                 if note and note.note_type == "sticky":
                     if not self._editor_dirty and not self._matches_sticky_filter(note):
                         remove.append(i)
@@ -819,7 +890,8 @@ class NotesPanel(QWidget):
         self._title_edit.blockSignals(True)
         self._title_edit.setText(note.title)
         self._title_edit.blockSignals(False)
-        locked = note.note_type == "sticky" and self._mgr.get_sticky_settings(note.id)["locked"]
+        sticky_metadata = self._sticky_metadata_for(note.id) if note.note_type == "sticky" else None
+        locked = sticky_metadata[0]["locked"] if sticky_metadata else False
         self._title_edit.setReadOnly(locked)
         note_path = self._mgr.note_file_path(note.id)
         asset_directory = self._mgr.note_asset_directory(note.id) if note_path else None
@@ -846,7 +918,7 @@ class NotesPanel(QWidget):
             self._apply_sticky_text_color()
             self._last_sticky_content = note.content
             self._sticky_edit.document().setModified(False)
-            self._sticky_edit.setReadOnly(self._mgr.get_sticky_settings(note.id)["locked"])
+            self._sticky_edit.setReadOnly(sticky_metadata[0]["locked"] if sticky_metadata else False)
             self._sticky_edit.blockSignals(False)
         elif note.note_type == "todo":
             # Legacy todo notes — show as plain text in markdown editor, read-only feel

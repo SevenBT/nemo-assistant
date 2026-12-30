@@ -163,6 +163,20 @@ def test_drawer_search_opens_and_creates_desktop_stickies(desktop_drawer, notes,
         qtbot.mouseClick(drawer.findChild(QAbstractButton, "stickyDrawerCloseButton"), Qt.MouseButton.LeftButton)
 
 
+def test_drawer_refresh_builds_rows_in_cancellable_batches(desktop_drawer, notes, qtbot):
+    drawer, _controller = desktop_drawer
+    drawer.hide()
+    for index in range(30):
+        notes.create(f"Note {index}", f"Body {index}", "sticky")
+    drawer._data_dirty = True
+
+    drawer.show()
+
+    assert not _rows(drawer)
+
+    qtbot.waitUntil(lambda: len(_rows(drawer)) == 30)
+
+
 def test_drawer_expands_one_note_at_a_time_without_opening_desktop_windows(
     desktop_drawer, notes, qtbot
 ):

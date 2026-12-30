@@ -1,0 +1,9 @@
+---
+title: "User edits a Markdown note · Note save needs recovery"
+---
+sequenceDiagram
+    participant nemo_desktop as Nemo Assistant desktop
+    participant store_markdown_vault as Markdown Vault
+    nemo_desktop->>store_markdown_vault: Attempts the atomic file write
+    store_markdown_vault-->>nemo_desktop: Returns a save error
+    nemo_desktop-->>nemo_desktop: Shows the recovery or conflict state

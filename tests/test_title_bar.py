@@ -138,8 +138,10 @@ def test_module_navigation_centers_and_keeps_labels_at_minimum_width(qapp, qtbot
             for key, button in bar._module_buttons.items():
                 assert button.text() == t(f"nav.{key}")
                 assert button.visibleRegion().contains(button.rect())
-                if width >= 640:
+                if width >= 1120:
                     assert button.font().pixelSize() == 17
+                elif width >= 640:
+                    assert 14 <= button.font().pixelSize() <= 17
                 else:
                     assert 8 <= button.font().pixelSize() <= 17
                 assert button.font().weight() == QFont.Weight.Bold
@@ -180,7 +182,7 @@ def test_top_level_tabs_and_tools_stay_fixed_across_views(qapp, qtbot, monkeypat
     window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
     for name in (
         "_minimize", "_toggle_maximize", "_hide_to_tray", "_toggle_session_panel",
-        "_start_screenshot", "_switch_view", "_toggle_sticky_manager",
+        "_start_screenshot", "_switch_view", "_toggle_sticky_manager", "_open_settings",
     ):
         setattr(window, name, Mock())
     bar = TitleBar(window)
@@ -214,6 +216,9 @@ def test_top_level_tabs_and_tools_stay_fixed_across_views(qapp, qtbot, monkeypat
     assert utility_rect.height() == 38
     assert bar._sticky_button._icon == FluentIcon.QUICK_NOTE
     assert bar._screenshot_btn._icon == FluentIcon.CLIPPING_TOOL
+    assert bar._settings_button._icon == FluentIcon.SETTING
+    assert bar._settings_button.isVisible()
+    assert bar._settings_button.accessibleName() == t("tray.settings")
     assert bar._sticky_button.iconSize().width() == 18
     assert bar._screenshot_btn.iconSize().width() == 18
 
@@ -232,6 +237,42 @@ def test_top_level_tabs_and_tools_stay_fixed_across_views(qapp, qtbot, monkeypat
     assert not bar._notes_assistant_button.isVisible()
     assert bounds(bar._utility_tools).getRect() == utility_rect.getRect()
     assert module_rect.center().x() == bar.rect().center().x()
+
+
+def test_settings_button_opens_settings_and_titlebar_right_click_has_no_menu(qapp, qtbot):
+    window = QWidget()
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    for name in (
+        "_minimize", "_toggle_maximize", "_hide_to_tray", "_toggle_session_panel",
+        "_start_screenshot", "_switch_view", "_open_settings",
+    ):
+        setattr(window, name, Mock())
+    bar = TitleBar(window)
+    qtbot.addWidget(window)
+    window.show()
+    qapp.processEvents()
+
+    qtbot.mouseClick(bar._settings_button, Qt.MouseButton.LeftButton)
+    window._open_settings.assert_called_once()
+
+    assert not hasattr(bar, "_show_context_menu")
+    qtbot.mouseClick(bar, Qt.MouseButton.RightButton)
+    assert QApplication.activePopupWidget() is None
+
+
+def test_open_settings_reuses_visible_settings_dialog():
+    from types import SimpleNamespace
+
+    from app.ui.main_window import MainWindow
+
+    dialog = Mock()
+    dialog.isVisible.return_value = True
+    window = SimpleNamespace(_settings_dialog=dialog)
+
+    MainWindow._open_settings(window)
+
+    dialog.raise_.assert_called_once_with()
+    dialog.activateWindow.assert_called_once_with()
 
 
 def test_utility_capsule_checked_state_uses_theme_tint(qapp, qtbot, monkeypatch):
@@ -645,9 +686,12 @@ def test_main_navigation_preserves_the_page_when_opening_stickies(qtbot, qapp, n
     qtbot.mouseClick(nav["canvas"], Qt.MouseButton.LeftButton)
     assert window._canvas_library is library
     assert library.isVisible()
-    assert any(
-        library._documents.item(row).data(Qt.ItemDataRole.UserRole) == created_from_chat.document_id
-        for row in range(library._documents.count())
+    qtbot.waitUntil(
+        lambda: any(
+            library._documents.item(row).data(Qt.ItemDataRole.UserRole)
+            == created_from_chat.document_id
+            for row in range(library._documents.count())
+        )
     )
 
 

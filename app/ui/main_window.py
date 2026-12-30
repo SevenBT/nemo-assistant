@@ -15,7 +15,6 @@ Layout:
 """
 import logging
 import threading
-from pathlib import Path
 
 from PyQt6.QtCore import QDeadlineTimer, QEvent, QRect, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QCursor
@@ -32,16 +31,9 @@ from PyQt6.QtWidgets import (
 from app.config.config import cfg
 from app.i18n import t
 from app.conversation.conversation_prompt_builder import ConversationPromptBuilder
-from app.llm.llm_gateway import LLMGateway
-from app.storage.note_manager import NoteManager
-from app.content.ocr_engine import OcrEngineState, get_shared_ocr_engine_service
-from app.desktop.scheduler import SchedulerManager
-from app.storage.session_manager import SessionManager
-from app.observability.trace_store import TraceStore
+from app.content.ocr_engine import OcrEngineState
+from app.desktop.runtime import DesktopRuntime
 from app.models.session import SOURCE_MANUAL
-from app.tools.context import ToolContext, ToolEvents
-from app.tools.loader import load_builtin_tools
-from app.tools.registry import DEFAULT_OFF_TOOLS, ToolRegistry
 from app.ui.chat_session_controller import ChatSessionController
 from app.ui.chat_widget import ChatWidget
 from app.ui.edge_snap import EdgeSnapManager
@@ -49,7 +41,6 @@ from app.ui.input_widget import InputWidget
 from app.desktop.hotkey_manager import HotkeyManager
 from app.desktop.hotkey_actions import GROUPS, get_hotkey_actions, read_hotkeys
 from app.ui.resize_filter import ResizeFilter
-from app.ui.screenshot_controller import ScreenshotController
 from app.ui.selection_controller import SelectionController
 from app.desktop.selection_monitor import SelectionMonitor
 from app.desktop.selection_scope import SelectionScope
@@ -62,7 +53,6 @@ from app.ui.sidebar_metrics import (
     normalize_sidebar_width,
 )
 from app.ui.settings_window import SettingsWindow
-from app.ui.sticky_note_controller import StickyNoteController
 from app.ui.style import (
     DEFAULT_THEME,
     THEMES,
@@ -95,9 +85,9 @@ class MainWindow(FluentWindow):
 
     def __init__(
         self,
-        session_mgr: SessionManager,
-        scheduler: SchedulerManager,
-        note_mgr: NoteManager,
+        runtime: DesktopRuntime,
+        scheduler=None,
+        note_mgr=None,
     ):
         super().__init__()
         # 替换 FluentWindow 默认的 FluentTitleBar。
@@ -117,16 +107,30 @@ class MainWindow(FluentWindow):
             btn.hide()
             btn.deleteLater()
 
-        self._sessions = session_mgr
-        self._scheduler = scheduler
-        self._notes = note_mgr
-        self._registry = ToolRegistry()
-        # 统一 trace 存储：贯穿 LLM 调用与工具调用，落独立 traces.db。
-        self._trace_store = TraceStore()
-        # 启动时清理一次历史 trace，防止 traces.db 无限增长耗尽磁盘。
-        self._trace_store.prune()
-        self._llm_gateway = LLMGateway(trace_sink=self._trace_store)
-        self._ocr_engine_service = get_shared_ocr_engine_service()
+        if isinstance(runtime, DesktopRuntime):
+            desktop_runtime = runtime
+        else:
+            if scheduler is None or note_mgr is None:
+                raise TypeError("MainWindow requires a DesktopRuntime")
+            desktop_runtime = DesktopRuntime(
+                session_mgr=runtime,
+                scheduler=scheduler,
+                note_mgr=note_mgr,
+            )
+        self._runtime = desktop_runtime
+        self._sessions = desktop_runtime.sessions
+        self._scheduler = desktop_runtime.scheduler
+        self._notes = desktop_runtime.notes
+        self._notes_feature = desktop_runtime.notes_feature
+        self._screenshot_feature = desktop_runtime.screenshot_feature
+        self._canvas_feature = desktop_runtime.canvas_feature
+        self._registry = desktop_runtime.registry
+        self._trace_store = desktop_runtime.trace_store
+        self._llm_gateway = desktop_runtime.llm_gateway
+        self._memory_mgr = desktop_runtime.memory
+        self._consolidator = desktop_runtime.consolidator
+        self._dream = desktop_runtime.dream
+        self._ocr_engine_service = self._screenshot_feature.ocr_engine_service
         self._snap_mgr: EdgeSnapManager | None = None
 
         self._build_window()
@@ -134,21 +138,19 @@ class MainWindow(FluentWindow):
         self._active_canvas_editor = None
         self._canvas_editor_listeners: set[int] = set()
         self._build_ui()
-        self._screenshot_controller = ScreenshotController(
-            self,
-            ocr_engine_service=self._ocr_engine_service,
-        )
-        self._sticky_note_controller = StickyNoteController(
-            note_mgr=self._notes,
+        self._screenshot_feature.attach(
             parent=self,
+            on_capture_state_changed=self._on_capture_state_changed,
         )
-        self._sticky_note_controller.note_updated.connect(self._on_note_updated)
-        from app.desktop.sticky_reminders import StickyReminderService
-        self._sticky_reminders = StickyReminderService(self._notes, self._scheduler, self)
-        self._sticky_note_controller.reminders = self._sticky_reminders
-        self._sticky_reminders.changed.connect(self._sticky_note_controller._settings_changed)
+        self._screenshot_controller = self._screenshot_feature.controller
+        self._notes_feature.attach(
+            parent=self,
+            on_note_updated=self._on_note_updated,
+            on_reminders_due=self._show_sticky_reminders,
+        )
+        self._sticky_note_controller = self._notes_feature.sticky_controller
+        self._sticky_reminders = self._notes_feature.reminders
         self._sticky_reminder_cards = []
-        self._sticky_reminders.due.connect(self._show_sticky_reminders)
         self._init_tools()
         self._init_memory()
         self._prompt_builder = ConversationPromptBuilder(
@@ -168,6 +170,7 @@ class MainWindow(FluentWindow):
             tool_status=self._tool_status,
             consolidator=self._consolidator,
             trace_store=self._trace_store,
+            agent_worker_factory=self._runtime.agent_worker_factory,
         )
         self._chat_session_controller.chat_view_requested.connect(
             lambda: self._switch_view(0)
@@ -181,8 +184,8 @@ class MainWindow(FluentWindow):
         self._chat.edit_message.connect(self._chat_session_controller.edit_last)
         self._chat.open_canvas_requested.connect(self._open_chat_canvas)
         # 识图：每次截图动作新建一个会话，附上图片并按动作处理（自动发送或等输入）
-        self._screenshot_controller.set_chat_callbacks(
-            vision_callback=self._chat_session_controller.start_vision_session,
+        self._screenshot_feature.set_chat_callback(
+            self._chat_session_controller.start_vision_session,
         )
         # 划词即行动：取词 → 弹动作条 → 分发到气泡/主窗/笔记库
         self._selection_scope = SelectionScope.from_config(cfg.get(cfg.selectionScope))
@@ -212,66 +215,18 @@ class MainWindow(FluentWindow):
     # ──────────────────────────────────────────── window setup
     # ──────────────────────────────────────────── window setup
     def _init_tools(self):
-        """初始化并加载内置工具。"""
-        # workspace：用户配置 > 默认 ~/Documents
-        ws_str = cfg.get(cfg.toolWorkspace)
-        workspace = Path(ws_str) if ws_str else Path.home() / "Documents"
-
-        # 记忆管理器（与 NoteManager 共用同一个 DatabaseManager）
-        from app.storage.memory_manager import MemoryManager
-        self._memory_mgr = MemoryManager(self._notes.db)
-
-        ctx = ToolContext(
-            config=cfg,
-            workspace=workspace,
-            note_mgr=self._notes,
-            scheduler=self._scheduler,
-            llm_gateway=self._llm_gateway,
-            events=ToolEvents(
-                note_created=self._note_created_signal.emit,
-            ),
+        self._canvas_feature.attach_converter(parent=self)
+        self._canvas_conversion = self._canvas_feature.conversion
+        self._canvas_store = self._canvas_feature.store
+        self._runtime.initialize_tools(
             confirm_action=self._confirm_action,
-            extra={"memory_mgr": self._memory_mgr},
+            note_created=self._note_created_signal.emit,
+            scheduler_result=self._on_scheduler_result,
+            canvas_conversion=self._canvas_conversion.convert,
         )
-        load_builtin_tools(ctx, self._registry)
-        from app.canvas.chat_creation import CreateCanvasFromChatTool
-        from app.storage.canvas_store import CanvasDocumentStore
-        from app.ui.canvas_conversion import CanvasConversionHost
-
-        self._canvas_store = CanvasDocumentStore()
-        self._canvas_conversion = CanvasConversionHost(self)
-        self._registry.register(CreateCanvasFromChatTool(
-            self._canvas_store, self._canvas_conversion.convert,
-        ))
-        # 全新用户首次启动：把高风险/有成本工具播种为默认关闭（只播一次，
-        # 之后尊重用户在设置页的选择）。必须在 apply_saved_states 之前，
-        # 让播种的默认值一并生效。
-        states = cfg.get(cfg.toolStates)
-        if not cfg.get(cfg.toolDefaultsSeeded):
-            states = self._registry.seed_default_off(DEFAULT_OFF_TOOLS, states)
-            cfg.set(cfg.toolStates, states)
-            cfg.set(cfg.toolDefaultsSeeded, True)
-        # 应用持久化的工具开关状态，使设置中的选择在首次请求前生效。
-        self._registry.apply_saved_states(states)
 
     def _init_memory(self):
         """初始化记忆系统：Consolidator + Dream 定时器。"""
-        from app.conversation.consolidator import Consolidator
-        from app.conversation.dream import Dream
-
-        # 获取当前模型名称用于上下文管理
-        model = cfg.get(cfg.litellmDefaultModel) or "default"
-
-        self._consolidator = Consolidator(
-            llm_gateway=self._llm_gateway,
-            memory_mgr=self._memory_mgr,
-            model=model,
-        )
-        self._dream = Dream(
-            llm_gateway=self._llm_gateway,
-            memory_mgr=self._memory_mgr,
-        )
-
         # Dream 定时器：每小时执行一次
         self._dream_timer = QTimer(self)
         self._dream_timer.timeout.connect(self._run_dream)
@@ -322,6 +277,11 @@ class MainWindow(FluentWindow):
             editor_finished = True
         else:
             workspace.editor_startup_finished.connect(on_editor_finished)
+        if getattr(self, "_canvas_feature", None) is not None:
+            try:
+                self._ensure_canvas_library()
+            except (ImportError, OSError, RuntimeError, ValueError):
+                logger.exception("Could not prepare the canvas library before showing the window")
         check_timer.start()
         if workspace is not None:
             try:
@@ -571,7 +531,6 @@ class MainWindow(FluentWindow):
         self._hotkey_mgr = HotkeyManager(self)
         self._hotkey_mgr.action_triggered.connect(self._on_hotkey_action)
         self._hotkey_mgr.selection_action_triggered.connect(self._on_selection_hotkey)
-        self._screenshot_controller.capture_state_changed.connect(self._on_capture_state_changed)
         self._tray.pause_hotkeys_requested.connect(self._toggle_hotkeys_paused)
         self._tray.shortcuts_requested.connect(self._show_shortcuts)
         self._hotkey_mgr.paused_changed.connect(self._tray.set_hotkeys_paused)
@@ -597,8 +556,8 @@ class MainWindow(FluentWindow):
         self._selection_controller.clear_popup()
 
     def _allows_selection_source(self, source: int) -> bool:
-        return (not self._screenshot_controller.active
-                and not self._screenshot_controller.is_pin_window(source)
+        return (not self._screenshot_feature.active
+                and not self._screenshot_feature.is_pin_window(source)
                 and self._selection_scope.allows(source))
 
     def _on_selection_gesture(self, x: int, y: int, text: str, source: int):
@@ -611,7 +570,7 @@ class MainWindow(FluentWindow):
             self._selection_controller.trigger_shortcut(action.split(":", 1)[1], source=source)
 
     def _on_hotkey_action(self, action: str):
-        if self._screenshot_controller.active:
+        if self._screenshot_feature.active:
             return
         handlers = {
             "screenshot": self._start_screenshot,
@@ -649,13 +608,20 @@ class MainWindow(FluentWindow):
         self._switch_view(_NOTES_VIEW_INDEX)
 
     def _ensure_notes_workspace(self):
-        if self._notes_workspace is None:
+        notes_feature = getattr(self, "_notes_feature", None)
+        if notes_feature is not None:
+            self._notes_workspace = notes_feature.ensure_workspace(
+                notes_page=self._notes_page,
+                llm_gateway=self._llm_gateway,
+                on_note_updated=self._on_note_updated,
+                on_assistant_visibility=self._title_bar.set_notes_assistant_visible,
+                on_sidebar_visibility=self._title_bar.set_notes_list_visible,
+            )
+        elif self._notes_workspace is None:
             from app.ui.notes_workspace import NotesWorkspace
 
             self._notes_workspace = NotesWorkspace(
-                self._notes_page,
-                self._notes,
-                self._llm_gateway,
+                self._notes_page, self._notes, self._llm_gateway,
             )
             self._notes_workspace.note_updated.connect(self._on_note_updated)
             self._notes_workspace.assistantVisibilityChanged.connect(
@@ -694,6 +660,35 @@ class MainWindow(FluentWindow):
         if callable(is_visible):
             self._title_bar.set_canvas_ai_visible(bool(is_visible()))
 
+    def _ensure_canvas_library(self):
+        if self._canvas_library is not None:
+            return self._canvas_library
+        page = self._canvas_page
+        canvas_feature = getattr(self, "_canvas_feature", None)
+        if canvas_feature is not None:
+            self._canvas_library = canvas_feature.ensure_library(
+                page=page,
+                llm_gateway=self._llm_gateway,
+                on_editor_changed=self._on_canvas_editor_changed,
+                on_sidebar_visibility=self._title_bar.set_canvas_list_visible,
+            )
+        else:
+            from app.ui.canvas_library import CanvasLibrary
+
+            self._canvas_library = CanvasLibrary(
+                store=getattr(self, "_canvas_store", None),
+                llm_gateway=self._llm_gateway,
+                parent=page,
+            )
+            self._canvas_library.currentEditorChanged.connect(
+                self._on_canvas_editor_changed
+            )
+            self._canvas_library.sidebarVisibilityChanged.connect(
+                self._title_bar.set_canvas_list_visible
+            )
+            page.layout().addWidget(self._canvas_library)
+        return self._canvas_library
+
     def _on_canvas_editor_changed(self, editor) -> None:
         self._active_canvas_editor = editor
         if editor is None:
@@ -722,12 +717,19 @@ class MainWindow(FluentWindow):
         if not self.isActiveWindow():
             self._show_window()
         if self._sticky_drawer is None:
-            from app.ui.sticky_note_drawer import StickyNoteDrawer
+            notes_feature = getattr(self, "_notes_feature", None)
+            if notes_feature is not None:
+                self._sticky_drawer = notes_feature.create_drawer(
+                    parent=self.stackedWidget,
+                    on_close=self._close_sticky_manager,
+                )
+            else:
+                from app.ui.sticky_note_drawer import StickyNoteDrawer
 
-            self._sticky_drawer = StickyNoteDrawer(
-                self._notes, self._sticky_note_controller, self.stackedWidget,
-            )
-            self._sticky_drawer.close_requested.connect(self._close_sticky_manager)
+                self._sticky_drawer = StickyNoteDrawer(
+                    self._notes, self._sticky_note_controller, self.stackedWidget,
+                )
+                self._sticky_drawer.close_requested.connect(self._close_sticky_manager)
             self.stackedWidget.installEventFilter(self)
 
         self._position_sticky_drawer()
@@ -806,12 +808,11 @@ class MainWindow(FluentWindow):
             self._canvas_library.toggle_sidebar()
 
     def _refresh_notes_workspace(self):
-        if self._notes_workspace is not None and self._notes_workspace.isVisible():
-            self._notes_workspace.refresh()
+        self._notes_feature.refresh_workspace()
 
     def _on_note_trash_changed(self):
         self._refresh_notes_workspace()
-        self._sticky_note_controller.reconcile()
+        self._notes_feature.reconcile()
 
     def _new_markdown_note(self):
         self._open_notes()
@@ -894,7 +895,7 @@ class MainWindow(FluentWindow):
         self._input.focus()
 
     def _restore_pinned_notes(self):
-        self._sticky_note_controller.restore_pinned()
+        self._notes_feature.restore_pinned()
 
     def _on_note_updated(self, note_id: int, title: str, content: str):
         """笔记内容更新时，通知相关的桌面浮窗。"""
@@ -967,6 +968,12 @@ class MainWindow(FluentWindow):
 
     # ──────────────────────────────────────────── 对话框 / 窗口操作
     def _open_settings(self):
+        existing = getattr(self, "_settings_dialog", None)
+        if existing is not None and existing.isVisible():
+            existing.raise_()
+            existing.activateWindow()
+            return
+
         dlg = SettingsWindow(
             hotkey_mgr=self._hotkey_mgr,
             registry=self._registry,
@@ -977,8 +984,13 @@ class MainWindow(FluentWindow):
             trace_store=self._trace_store,
             parent=self,
         )
-        result = dlg.exec()
-        dlg.deleteLater()
+        self._settings_dialog = dlg
+        try:
+            result = dlg.exec()
+        finally:
+            if getattr(self, "_settings_dialog", None) is dlg:
+                self._settings_dialog = None
+            dlg.deleteLater()
         if result:
             if self._snap_mgr is not None:
                 self._snap_mgr.set_enabled(cfg.get(cfg.edgeSnap))
@@ -1026,19 +1038,10 @@ class MainWindow(FluentWindow):
                 self._notes_workspace.is_assistant_visible()
             )
         if index == _CANVAS_VIEW_INDEX and self._canvas_library is None:
-            from app.ui.canvas_library import CanvasLibrary
-
-            self._canvas_library = CanvasLibrary(
-                store=getattr(self, "_canvas_store", None), llm_gateway=self._llm_gateway, parent=page,
-            )
-            self._canvas_library.currentEditorChanged.connect(self._on_canvas_editor_changed)
-            self._canvas_library.sidebarVisibilityChanged.connect(
-                self._title_bar.set_canvas_list_visible
-            )
+            self._ensure_canvas_library()
             self._title_bar.set_canvas_list_visible(
                 self._canvas_library.is_sidebar_visible()
             )
-            page.layout().addWidget(self._canvas_library)
         self.switchTo(page)
         self._title_bar.set_active_view(index)
         if index == _CANVAS_VIEW_INDEX:
@@ -1070,8 +1073,8 @@ class MainWindow(FluentWindow):
             # Register desktop entry points when the main window becomes usable.
             self._setup_tray()
             self._setup_hotkeys()
-            self._restore_pinned_notes()
-            QTimer.singleShot(0, self._sticky_reminders.start)
+            self._notes_feature.restore_pinned()
+            QTimer.singleShot(0, self._notes_feature.start_reminders)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -1133,7 +1136,7 @@ class MainWindow(FluentWindow):
 
     # ──────────────────────────────────────────── 截图
     def _start_screenshot(self):
-        self._screenshot_controller.start()
+        self._screenshot_feature.start()
 
     def _show_window(self):
         if self._snap_mgr is not None and self._snap_mgr.is_snapped:
@@ -1378,20 +1381,28 @@ class MainWindow(FluentWindow):
 
     def cleanup(self):
         """停止所有后台 worker，在应用退出前调用。"""
-        if self._canvas_library is not None:
-            if not self._canvas_library.close_editors():
+        from app.desktop.canvas_runtime import CanvasFeatureRuntime
+
+        canvas_feature = getattr(self, "_canvas_feature", None)
+        if not isinstance(canvas_feature, CanvasFeatureRuntime):
+            canvas_feature = None
+        if canvas_feature is not None:
+            if not canvas_feature.close_editors():
                 return False
-        if self._notes_workspace is not None and not self._notes_workspace.shutdown():
+        elif self._canvas_library is not None and not self._canvas_library.close_editors():
             return False
+        if not self._notes_feature.shutdown():
+            return False
+        self._screenshot_feature.shutdown()
         self._hotkey_mgr.stop()
-        self._sticky_reminders.stop()
-        self._sticky_note_controller.shutdown()
         if hasattr(self, "_selection_monitor"):
             self._selection_monitor.stop()
         self._chat_session_controller.cleanup()
-        if hasattr(self, "_canvas_conversion"):
+        if canvas_feature is not None:
+            canvas_feature.shutdown()
+        elif hasattr(self, "_canvas_conversion"):
             self._canvas_conversion.shutdown()
-        self._llm_gateway.close()
+        self._runtime.close()
         self._selection_controller.cleanup()
         return True
 

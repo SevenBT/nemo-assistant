@@ -1,0 +1,39 @@
+{
+  "repository": "assistant",
+  "technology_stack": [
+    "Node.js",
+    "Python"
+  ],
+  "projects_found": 5,
+  "inferred_projects": [],
+  "folders_found": 17,
+  "components_found": 5,
+  "dependencies_found": 1,
+  "test_projects": [],
+  "orphan_projects": [],
+  "duplicate_project_names": [
+    "icons"
+  ],
+  "unresolved_references": [],
+  "cycles": [],
+  "untested_projects": [],
+  "dependency_graph_available": true,
+  "status": "ok",
+  "warnings": [],
+  "skipped_files": [],
+  "c4": {
+    "containers": 1,
+    "data_stores": 1,
+    "external_systems": 32,
+    "diagrams": [
+      "c4-container",
+      "c4-component-nemo-eval"
+    ],
+    "model": "facts-only",
+    "model_errors": [],
+    "model_warnings": [],
+    "model_status": "ok",
+    "drift": [],
+    "svg": {}
+  }
+}

@@ -1,0 +1,22 @@
+---
+title: "Nemo Assistant · System context"
+---
+flowchart TB
+    desktop_user("Desktop user<br/>[Person]<br/>Uses the floating assistant, local<br/>notes and optional provider-backed<br/>AI features.")
+    evaluation_maintainer("Evaluation maintainer<br/>[Person]<br/>Runs offline and live evaluation<br/>suites against the assistant<br/>contracts.")
+    system["Nemo Assistant<br/>[Software System]<br/>A local-first Windows desktop AI<br/>assistant for chat, Markdown<br/>notes, screenshots, stickies,<br/>canvas editing and scheduled<br/>tools."]
+    ext_llm_providers["Configured LLM providers<br/>[Software System]<br/>Provider APIs selected by the user<br/>for chat, note assistance, canvas<br/>assistance and other model-backed<br/>workflows."]
+    ext_search_providers["Configured web search providers<br/>[Software System]<br/>Optional search and page-fetch<br/>services used by the built-in web<br/>search tool."]
+    desktop_user -->|"Uses chat, notes,<br/>screenshots, canvas and<br/>local tools through<br/>[Qt desktop UI]"| system
+    evaluation_maintainer -->|"Runs evaluation suites with<br/>[CLI]"| system
+    system -->|"Sends model requests through<br/>[HTTPS, provider adapters]"| ext_llm_providers
+    system -->|"Sends optional search<br/>requests through<br/>[HTTPS, httpx]"| ext_search_providers
+    classDef person fill:#08427b,stroke:#052e56,color:#ffffff
+    classDef container fill:#1168bd,stroke:#0b4884,color:#ffffff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#ffffff
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000000
+    classDef external fill:#999999,stroke:#6b6b6b,color:#ffffff
+    classDef shared fill:#dbe9f6,stroke:#5d82a8,color:#000000,stroke-dasharray:4 3
+    class desktop_user,evaluation_maintainer person
+    class system system
+    class ext_llm_providers,ext_search_providers external
