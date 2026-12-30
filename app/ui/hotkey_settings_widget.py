@@ -212,6 +212,7 @@ class HotkeySettingsWidget(QWidget):
         self._config = config
         self._hotkey_mgr = hotkey_mgr
         self._rows: list[_HotkeyRow] = []
+        self._actions = {}
         self._current_group = "selection"
         self._build()
 
@@ -249,6 +250,9 @@ class HotkeySettingsWidget(QWidget):
             layout.insertWidget(0, warn)
 
     def refresh_actions(self):
+        actions = {action.id: action for action in self._config.actions}
+        if tuple(actions.values()) == tuple(self._actions.values()):
+            return
         pending = {row.action: row.current_combo for row in self._rows}
         for row in self._rows:
             if row._capturing:
@@ -259,7 +263,7 @@ class HotkeySettingsWidget(QWidget):
                 item.widget().hide()
                 item.widget().deleteLater()
         self._rows.clear()
-        self._actions = {a.id: a for a in self._config.actions}
+        self._actions = actions
         self._containers = {}
         hotkeys = {**self._config.hotkeys, **pending}
         for action in self._actions.values():
@@ -299,10 +303,17 @@ class HotkeySettingsWidget(QWidget):
     # ------------------------------------------------------------------ public
     def save(self):
         """Write pending changes to config and reload hotkey manager."""
+        hotkeys = self._config.hotkeys
         for row in self._rows:
             if row._capturing:
                 row._on_captured("")
-        updates = {row.action: row.current_combo for row in self._rows}
+        updates = {
+            row.action: row.current_combo
+            for row in self._rows
+            if row.action in hotkeys and row.current_combo != hotkeys[row.action]
+        }
+        if not updates:
+            return
         self._config.update_hotkeys(updates)
         if self._hotkey_mgr:
             self._hotkey_mgr.reload()

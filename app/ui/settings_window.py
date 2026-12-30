@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QColor, QPainter
 
 from app.config.config import cfg
@@ -122,8 +122,17 @@ class SettingsWindow(ThemedDialog):
         root.addWidget(btns)
 
         # Select last used page
+        index = min(max(0, cfg.get(cfg.settingsPage)), len(self._PAGES) - 1)
+        self._nav.setCurrentRow(index)
+        self._show_page(index)
+
+        self._page_load_timer = QTimer(self)
+        self._page_load_timer.setSingleShot(True)
+        self._page_load_timer.timeout.connect(
+            lambda: self._show_page(self._nav.currentRow())
+        )
+        self.finished.connect(self._page_load_timer.stop)
         self._nav.currentRowChanged.connect(self._on_nav_changed)
-        self._nav.setCurrentRow(min(max(0, cfg.get(cfg.settingsPage)), len(self._PAGES) - 1))
 
     def _create_page(self, page_id: str) -> QWidget:
         match page_id:
@@ -175,16 +184,33 @@ class SettingsWindow(ThemedDialog):
         if callable(save):
             save()
 
-    def _on_nav_changed(self, index: int):
+    def _on_nav_changed(self, index: int) -> None:
+        self._page_load_timer.stop()
         if index < 0:
             return
-        self._save_page(self._stack.currentWidget())
+        if self._PAGES[index][1] in self._pages:
+            self._show_page(index)
+        else:
+            # Leave the selection handler before building a first-visit page.
+            # A newer selection can supersede it while the load is pending.
+            self._page_load_timer.start(0)
+
+    def _show_page(self, index: int) -> None:
+        if index < 0:
+            return
         page_id = self._PAGES[index][1]
-        if page_id not in self._pages:
+        page = self._pages.get(page_id)
+        current = self._stack.currentWidget()
+        if page is not None and page is current:
+            return
+        self._save_page(current)
+        if self._nav.currentRow() != index:
+            return
+        if page is None:
             page = self._create_page(page_id)
             self._stack.addWidget(page)
             self._pages[page_id] = page
-        self._stack.setCurrentWidget(self._pages[page_id])
+        self._stack.setCurrentWidget(page)
 
     def _save_pages(self):
         for page_id in ("api", "selection", "hotkeys"):
