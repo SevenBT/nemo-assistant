@@ -246,7 +246,7 @@ build.bat
 
 ## 致谢
 
-笔记编辑器的 wiki 双链解析、查找替换、Markdown 语法高亮等代码移植 / 改编自 [noteration](https://github.com/lilamr/noteration)（MIT）。完整的第三方许可证声明见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
+笔记编辑器的 wiki 双链解析、查找替换、Markdown 语法高亮等基础组件由 Nemo 自行维护。完整的第三方许可证声明见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 
 ---
 
