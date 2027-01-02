@@ -72,12 +72,14 @@ class SettingsWindow(ThemedDialog):
         on_notes_changed=None,
         trace_store=None,
         parent=None,
+        on_session_deleted=None,
     ):
         super().__init__(parent)
         self._hotkey_mgr = hotkey_mgr
         self._registry = registry
         self._session_mgr = session_mgr
         self._on_sessions_changed = on_sessions_changed
+        self._on_session_deleted = on_session_deleted
         self._note_mgr = note_mgr
         self._on_notes_changed = on_notes_changed
         self._trace_store = trace_store
@@ -168,7 +170,10 @@ class SettingsWindow(ThemedDialog):
             case "archived":
                 from app.ui.settings_pages.archived_page import ArchivedPage
 
-                return ArchivedPage(self._session_mgr, self._on_sessions_changed, self)
+                return ArchivedPage(
+                    self._session_mgr, self._on_sessions_changed, self,
+                    on_session_deleted=self._on_session_deleted,
+                )
             case "trash":
                 from app.ui.settings_pages.trash_page import TrashPage
 

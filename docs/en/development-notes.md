@@ -56,7 +56,15 @@ Embedded settings pages use the themed Qt message box in `app.ui.message_boxes` 
 
 ## Startup
 
-The main shell appears without preloading OCR or the WebEngine-backed Markdown editor. OCR starts in a private worker process when OCR or image text extraction is first requested. The first visit to Notes creates the editor and loads the vault contents. With no saved main-window size, the window starts maximized to the screen's available area; saved size and maximize state are restored. The Canvas library stays in the main window, and opening a document loads its WebEngine editor into that page on demand.
+The main shell preloads the WebEngine-backed Markdown editor before it becomes interactive, while OCR remains deferred. The note editor stays resident so the Notes page can present its rendered document immediately. OCR starts in a private worker process when OCR or image text extraction is first requested. With no saved main-window size, the window starts maximized to the screen's available area; saved size and maximize state are restored. The Canvas library stays in the main window, and opening a document loads its WebEngine editor into that page on demand. A Canvas editor starts its ten-second cleanup timer only after the user returns to the Canvas library.
+
+## Memory and On-Demand Loading
+
+- Chat history builds the newest 80 messages first in small batches, prepends older pages of 40 near the top and trims old bubbles outside the live window. The anchor rail maps message entry indices to bubble positions; clicking an unloaded anchor loads its range. Switching sessions cancels pending batches and releases old bubbles with deferred deletion.
+- Session list rows use non-persisted summaries. Full sessions load from JSON on demand with per-ID coalescing; sessions with active turns, edits, pending saves or failed saves stay pinned in memory. Cached objects are removed only after an atomic save succeeds.
+- Context budgeting uses a lightweight conservative estimator with no local tokenizer package or background loading. Provider-confirmed input usage from the previous successful request calibrates append-only requests in the same session; missing usage, history reordering, model/tool changes or compression fall back to a full estimate. Confirmed usage stays in bounded memory without copying message bodies and is cleared when the session is deleted; local estimates never replace provider usage in traces or billing.
+- Canvas editors schedule one 10-second shutdown timer per document only after returning to the library preview. Reopening cancels the countdown; flush or close failures keep the editor pending and retry without force closing. Editors stay alive while another module is active.
+- Image previews and attachment thumbnails use `QImageReader` scaled reads sized from the display box, widget device pixel ratio, EXIF orientation and aspect ratio, falling back to a full read for unsupported formats. No image cache is kept.
 
 ## Drag Reordering
 

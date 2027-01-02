@@ -315,6 +315,19 @@ class LLMGateway:
         for adapter in {id(a): a for a in self._adapters.values()}.values():
             _close_resource(adapter)
 
+    def usage_identity(self) -> str:
+        """Stable model/provider/protocol identity for usage calibration."""
+        try:
+            config = self._config
+            if config is None:
+                from app.desktop.desktop_runtime import gateway_config
+                config = gateway_config(self._proxy)
+            api_type = provider_api_type(config.provider, config.api_protocol)
+            return f"{config.provider}|{config.api_protocol}|{api_type}|{config.model}"
+        except Exception:
+            logger.debug("[LLMGateway] Could not resolve usage identity", exc_info=True)
+            return ""
+
     def __enter__(self):
         return self
 

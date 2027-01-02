@@ -1,6 +1,7 @@
 """Chat session and AgentThread UI controller."""
 
 import logging
+import threading
 from functools import partial
 
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -41,6 +42,7 @@ class ChatSessionController(QObject):
     """Coordinates session list state, chat widgets, and background agent workers."""
 
     chat_view_requested = pyqtSignal()
+    _session_load_finished = pyqtSignal(str, int, object, int)
 
     def __init__(
         self,
@@ -88,6 +90,12 @@ class ChatSessionController(QObject):
         self._current_ai_text = ""
         self._loading_session_id: str | None = None
         self._session_switch_generation = 0
+        # (session id, switch generation, data version) while a cold session loads.
+        self._pending_session_load: tuple[str, int, int] | None = None
+        self._switching_previous_id: str | None = None
+        self._settings_session_id: str | None = None
+        self._cleaned_up = False
+        self._session_load_finished.connect(self._on_session_load_finished)
 
     @property
     def current_session_id(self) -> str | None:
@@ -105,16 +113,171 @@ class ChatSessionController(QObject):
         self._input = input_widget
         self._tool_status = tool_status
 
+    # ── 会话摘要与按需加载 ──────────────────────────────────────────────
+
+    def _supports_lazy_sessions(self) -> bool:
+        return hasattr(self._sessions, "get_session_summaries") and hasattr(
+            self._sessions, "load_session_with_version"
+        )
+
+    def _list_sessions(self):
+        if hasattr(self._sessions, "get_session_summaries"):
+            return self._sessions.get_session_summaries()
+        return self._sessions.get_sessions()
+
+    def _get_summary(self, sid: str):
+        if hasattr(self._sessions, "get_summary"):
+            return self._sessions.get_summary(sid)
+        return self._sessions.get(sid)
+
+    def _session_exists(self, sid: str) -> bool:
+        if hasattr(self._sessions, "has_summary"):
+            return self._sessions.has_summary(sid)
+        return self._sessions.get(sid) is not None
+
+    def _loaded_session(self, sid: str | None):
+        if not sid:
+            return None
+        if hasattr(self._sessions, "get_loaded"):
+            return self._sessions.get_loaded(sid)
+        return self._sessions.get(sid)
+
+    def _require_session(self, sid: str):
+        if hasattr(self._sessions, "get_loaded"):
+            session = self._sessions.get_loaded(sid)
+            if session is not None:
+                return session
+        return self._sessions.get(sid)
+
+    def _current_session_loading(self) -> bool:
+        pending = self._pending_session_load
+        return bool(
+            pending is not None
+            and pending[0] == self._current_session_id
+            and pending[1] == self._session_switch_generation
+        )
+
+    def _update_session_protection(self) -> None:
+        setter = getattr(self._sessions, "set_protected_sessions", None)
+        if setter is None:
+            return
+        protected: set[str] = set()
+        if self._current_session_id:
+            protected.add(self._current_session_id)
+        protected.update(self._workers.keys())
+        protected.update(self._cancelling_sessions)
+        protected.update(self._pending_edit.keys())
+        protected.update(self._session_live.keys())
+        if self._settings_session_id:
+            protected.add(self._settings_session_id)
+        if self._pending_session_load:
+            protected.add(self._pending_session_load[0])
+        if self._switching_previous_id:
+            protected.add(self._switching_previous_id)
+        setter(protected)
+
+    def _apply_live_state(self, sid: str) -> None:
+        live = self._session_live.get(sid)
+        if live:
+            if sid in self._cancelling_sessions:
+                self._input.set_cancelling(True)
+            else:
+                self._input.set_running(True)
+                if not live.get("first_chunk_sent"):
+                    self._chat.start_typing()
+        else:
+            self._input.set_running(False)
+
+    def _display_session(self, sid: str, session, switch_generation: int) -> None:
+        self._pending_session_load = None
+        self._switching_previous_id = None
+        self._loading_session_id = sid
+        self._chat.load_session(
+            session.messages,
+            on_complete=partial(
+                self._restore_loaded_session, sid, switch_generation
+            ),
+        )
+        self._apply_live_state(sid)
+        self._update_session_protection()
+        self._input.focus()
+
+    def _start_background_session_load(self, sid: str, switch_generation: int) -> None:
+        expected_version = self._sessions.data_version(sid)
+        self._pending_session_load = (sid, switch_generation, expected_version)
+        self._loading_session_id = sid
+        if hasattr(self._chat, "begin_session_loading"):
+            self._chat.begin_session_loading()
+        self._update_session_protection()
+
+        def worker() -> None:
+            try:
+                result = self._sessions.load_session_with_version(sid)
+            except Exception:
+                logger.exception("[ChatSessionController] Could not load session %s", sid)
+                result = None
+            if result is None:
+                session, version = None, -1
+            else:
+                session, version = result
+            try:
+                self._session_load_finished.emit(sid, switch_generation, session, version)
+            except RuntimeError:
+                pass
+
+        threading.Thread(
+            target=worker, name="nemo-session-load", daemon=True,
+        ).start()
+
+    def _on_session_load_finished(
+        self, sid: str, switch_generation: int, session, version: int,
+    ) -> None:
+        if self._cleaned_up:
+            return
+        pending = self._pending_session_load
+        if pending is None or pending[0] != sid or pending[1] != switch_generation:
+            return
+        if sid != self._current_session_id or switch_generation != self._session_switch_generation:
+            return
+        if session is None or not self._session_exists(sid):
+            self._recover_failed_session_load(sid)
+            return
+        current_version = self._sessions.data_version(sid)
+        if version != current_version:
+            # A newer write landed while the record was reading. Retry against
+            # the current data version instead of displaying stale content.
+            self._start_background_session_load(sid, switch_generation)
+            return
+        self._display_session(sid, session, switch_generation)
+
+    def _recover_failed_session_load(self, sid: str) -> None:
+        self._pending_session_load = None
+        self._loading_session_id = None
+        previous = self._switching_previous_id
+        self._switching_previous_id = None
+        target = None
+        if previous and previous != sid and self._session_exists(previous):
+            target = previous
+        if target is None:
+            candidates = [s for s in self._list_sessions() if s.id != sid]
+            if candidates:
+                target = candidates[0].id
+        if target is None:
+            self._update_session_protection()
+            return
+        self._session_panel.select(target)
+        self.switch_session(target, _recovering=True)
+
     def init_sessions(self):
-        sessions = self._sessions.get_sessions()
+        sessions = list(self._list_sessions())
         if not sessions:
-            session = self._sessions.create()
-            sessions = [session]
+            self._sessions.create()
+            sessions = list(self._list_sessions())
         self._session_panel.load(sessions, sessions[0].id)
         self.switch_session(sessions[0].id)
         # 恢复激活的阅读会话标记（●）；指向的会话已不存在则清空。
         active_id = cfg.get(cfg.activeReadingSessionId) or ""
-        if active_id and self._sessions.get(active_id) is None:
+        if active_id and not self._session_exists(active_id):
             active_id = ""
             cfg.set(cfg.activeReadingSessionId, "")
         self._session_panel.set_active_reading(active_id)
@@ -130,7 +293,7 @@ class ChatSessionController(QObject):
         """
         existing = self._find_blank_session(source)
         if existing is not None:
-            sessions = self._sessions.get_sessions()
+            sessions = list(self._list_sessions())
             self._session_panel.load(sessions, existing.id)
             self.switch_session(existing.id)
             if source == SOURCE_READING:
@@ -143,7 +306,7 @@ class ChatSessionController(QObject):
             )
         else:
             session = self._sessions.create()
-        sessions = self._sessions.get_sessions()
+        sessions = list(self._list_sessions())
         self._session_panel.load(sessions, session.id)
         self.switch_session(session.id)
         if source == SOURCE_READING:
@@ -159,11 +322,14 @@ class ChatSessionController(QObject):
             is_reading_session_title if source == SOURCE_READING
             else is_default_session_title
         )
-        for s in self._sessions.get_sessions():
-            if s.source != source:
+        for summary in self._list_sessions():
+            if summary.source != source:
                 continue
-            if not s.messages and is_default(s.title):
-                return s
+            if not is_default(summary.title):
+                continue
+            session = self._loaded_session(summary.id) or self._require_session(summary.id)
+            if session is not None and not session.messages and is_default(session.title):
+                return session
         return None
 
     def start_vision_session(self, attachments: list, vision_action):
@@ -176,7 +342,7 @@ class ChatSessionController(QObject):
         self.chat_view_requested.emit()
         session = self._sessions.create(title=vision_action.session_title)
 
-        sessions = self._sessions.get_sessions()
+        sessions = list(self._list_sessions())
         self._session_panel.load(sessions, session.id)
         self.switch_session(session.id)
 
@@ -200,7 +366,7 @@ class ChatSessionController(QObject):
         """
         self.chat_view_requested.emit()
         session = self._sessions.create(title=text_action.session_title)
-        sessions = self._sessions.get_sessions()
+        sessions = list(self._list_sessions())
         self._session_panel.load(sessions, session.id)
         self.switch_session(session.id)
 
@@ -216,7 +382,7 @@ class ChatSessionController(QObject):
         用户可直接追问，无需重复请求 LLM。
         """
         sid = self._current_session_id
-        if not sid:
+        if not sid or self._current_session_loading():
             return
 
         user_msg = Message(role=MessageRole.USER, content=user_text)
@@ -227,25 +393,32 @@ class ChatSessionController(QObject):
         self._sessions.add_message(sid, ai_msg)
         self._chat.add_message(ai_msg)
 
-        session = self._sessions.get(sid)
-        if session is not None:
-            self._session_panel.update_title(sid, session.title)
+        summary = self._get_summary(sid)
+        if summary is not None:
+            self._session_panel.update_title(sid, summary.title)
         self._input.focus()
+
+    def forget_session_usage(self, sid: str):
+        """Drop bounded usage calibration when a session is deleted."""
+        forget = getattr(self._consolidator, "forget_usage", None)
+        if callable(forget):
+            forget(sid)
 
     def delete_session(self, sid: str):
         """删除会话 = 归档（软删除）：移出列表但保留数据，可在设置中恢复。"""
-        deleted = self._sessions.get(sid)
-        deleted_source = deleted.source if deleted is not None else None
+        self.forget_session_usage(sid)
+        deleted = self._get_summary(sid)
+        deleted_source = getattr(deleted, "source", None)
 
         # 删掉的若是激活中的阅读会话，清空激活指针。
         if cfg.get(cfg.activeReadingSessionId) == sid:
             self.set_active_reading("")
 
         self._sessions.archive(sid)
-        sessions = self._sessions.get_sessions()
+        sessions = list(self._list_sessions())
         if not sessions:
-            session = self._sessions.create()
-            sessions = [session]
+            self._sessions.create()
+            sessions = list(self._list_sessions())
 
         # 优先选与被删会话同来源的会话，避免删除后跳到另一个 Tab
         target = next(
@@ -261,38 +434,48 @@ class ChatSessionController(QObject):
         归档管理（恢复 / 彻底删除）在设置页操作后调用，让主窗列表同步。
         若当前会话恰好被彻底删除，则切到列表首个会话。
         """
-        sessions = self._sessions.get_sessions()
+        sessions = list(self._list_sessions())
         if not sessions:
-            sessions = [self._sessions.create()]
+            self._sessions.create()
+            sessions = list(self._list_sessions())
         ids = {s.id for s in sessions}
         target = self._current_session_id if self._current_session_id in ids \
             else sessions[0].id
         self._session_panel.load(sessions, target)
         if target != self._current_session_id:
             self.switch_session(target)
+        else:
+            self._update_session_protection()
 
     def rename_session(self, sid: str, title: str):
         self._sessions.rename(sid, title)
         self._session_panel.update_title(sid, title)
 
     def open_session_settings(self, sid: str):
-        session = self._sessions.get(sid)
+        session = self._require_session(sid)
         if not session:
             return
 
-        dialog = SessionSettingsDialog(session, self._parent)
-        if dialog.exec():
-            self._sessions.update_system_prompt(sid, session.system_prompt)
-            sessions = self._sessions.get_sessions()
-            self._session_panel.load(sessions, sid)
+        self._settings_session_id = sid
+        self._update_session_protection()
+        try:
+            dialog = SessionSettingsDialog(session, self._parent)
+            if dialog.exec():
+                self._sessions.update_system_prompt(sid, session.system_prompt)
+                sessions = list(self._list_sessions())
+                self._session_panel.load(sessions, sid)
+        finally:
+            self._settings_session_id = None
+            self._update_session_protection()
 
     def pin_session(self, sid: str, pinned: bool):
         self._sessions.pin_session(sid, pinned)
-        sessions = self._sessions.get_sessions()
+        sessions = list(self._list_sessions())
         self._session_panel.load(sessions, sid)
 
     def reorder_sessions(self, ordered_ids: list):
         self._sessions.reorder_sessions(ordered_ids)
+        self._update_session_protection()
 
     def select_session(self, sid: str):
         if sid != self._current_session_id:
@@ -309,6 +492,7 @@ class ChatSessionController(QObject):
             return
 
         self._cancelling_sessions.add(sid)
+        self._update_session_protection()
         if mark_cancelled and live:
             self._mark_live_message_cancelled(sid, live)
 
@@ -318,7 +502,7 @@ class ChatSessionController(QObject):
             self._tool_status.hide()
             self._input.set_cancelling(True)
 
-    def switch_session(self, sid: str):
+    def switch_session(self, sid: str, *, _recovering: bool = False):
         self._session_switch_generation += 1
         switch_generation = self._session_switch_generation
         # 切走即放弃未重发的编辑：待生效下标只对发起编辑时的那条消息有效。
@@ -326,15 +510,22 @@ class ChatSessionController(QObject):
         if prev is not None and prev != sid:
             if self._pending_edit.pop(prev, None) is not None:
                 self._input.end_edit(clear=True)
+            if not _recovering and self._session_exists(prev):
+                self._switching_previous_id = prev
+            else:
+                self._switching_previous_id = None
         self._current_ai_bubble = None
         self._current_ai_msg = None
         self._current_ai_text = ""
         self._current_session_id = sid
+        self._pending_session_load = None
+        self._loading_session_id = None
         self._tool_status.hide()
         self._chat.stop_typing()
 
-        session = self._sessions.get(sid)
-        if session:
+        session = self._loaded_session(sid)
+        if session is not None:
+            self._switching_previous_id = None
             self._loading_session_id = sid
             self._chat.load_session(
                 session.messages,
@@ -342,20 +533,15 @@ class ChatSessionController(QObject):
                     self._restore_loaded_session, sid, switch_generation
                 ),
             )
+            self._update_session_protection()
+        elif self._session_exists(sid):
+            self._start_background_session_load(sid, switch_generation)
         else:
+            self._switching_previous_id = None
             self._restore_loaded_session(sid, switch_generation)
+            self._update_session_protection()
 
-        live = self._session_live.get(sid)
-        if live:
-            if sid in self._cancelling_sessions:
-                self._input.set_cancelling(True)
-            else:
-                self._input.set_running(True)
-                if not live.get("first_chunk_sent"):
-                    self._chat.start_typing()
-        else:
-            self._input.set_running(False)
-
+        self._apply_live_state(sid)
         self._input.focus()
 
     def _restore_loaded_session(self, sid: str, switch_generation: int) -> None:
@@ -385,19 +571,21 @@ class ChatSessionController(QObject):
     def submit(self, text: str):
         """Append a normal user turn; pending edit state is never consumed as edit."""
         sid = self._current_session_id
-        if not sid or sid in self._workers:
+        if not sid or sid in self._workers or self._current_session_loading():
             return
         if self._pending_edit.pop(sid, None) is not None:
             self._input.end_edit(clear=False)
+            self._update_session_protection()
         self._submit_turn(sid, text)
 
     def submit_edit(self, text: str) -> None:
         """Replace the last user turn only when the recorded message still matches."""
         sid = self._current_session_id
-        if not sid or sid in self._workers:
+        if not sid or sid in self._workers or self._current_session_loading():
             return
         target_id = self._pending_edit.pop(sid, None)
-        session = self._sessions.get(sid)
+        self._update_session_protection()
+        session = self._loaded_session(sid) or self._require_session(sid)
         edit_idx = self._message_index(session.messages, target_id) if session else None
         last_user_idx = self._last_user_index(session.messages) if session else None
         if edit_idx is not None and edit_idx == last_user_idx:
@@ -418,6 +606,7 @@ class ChatSessionController(QObject):
         if not sid:
             return
         self._pending_edit.pop(sid, None)
+        self._update_session_protection()
 
     def _submit_turn(self, sid: str, text: str) -> None:
         attachments = self._input.take_pending_attachments()
@@ -429,7 +618,9 @@ class ChatSessionController(QObject):
 
         self._sessions.add_message(sid, user_msg)
         self._chat.add_message(user_msg)
-        self._session_panel.update_title(sid, self._sessions.get(sid).title)
+        summary = self._get_summary(sid)
+        if summary is not None:
+            self._session_panel.update_title(sid, summary.title)
 
         ai_msg = Message(role=MessageRole.ASSISTANT, content="")
         self._sessions.add_message(sid, ai_msg)
@@ -459,7 +650,9 @@ class ChatSessionController(QObject):
         self._tool_status.hide()
         self._chat.start_typing()
 
-        session = self._sessions.get(sid)
+        session = self._require_session(sid)
+        if session is None:
+            return
 
         api_msgs = self._prompt_builder.build(session.messages[:-1], sid, include_tool_instructions=False)
         tools = ScopedRegistryToolRuntime(
@@ -480,6 +673,7 @@ class ChatSessionController(QObject):
             scoped_tools=tools,
         )
         self._workers[sid] = worker
+        self._update_session_protection()
         self._connect_worker(sid, worker)
         worker.start()
 
@@ -500,9 +694,9 @@ class ChatSessionController(QObject):
     def regenerate_last(self, _message: Message | None = None):
         """重新生成最后一轮 AI 回复：截断到最后一条用户消息之后，重跑。"""
         sid = self._current_session_id
-        if not sid or sid in self._workers:
+        if not sid or sid in self._workers or self._current_session_loading():
             return
-        session = self._sessions.get(sid)
+        session = self._loaded_session(sid) or self._require_session(sid)
         if session is None:
             return
         # 找到最后一条用户消息的位置，丢弃其后的所有 assistant/tool 消息。
@@ -533,9 +727,9 @@ class ChatSessionController(QObject):
     def edit_last(self, message: Message):
         """Enter explicit edit mode for the current session's last user message."""
         sid = self._current_session_id
-        if not sid or sid in self._workers:
+        if not sid or sid in self._workers or self._current_session_loading():
             return
-        session = self._sessions.get(sid)
+        session = self._loaded_session(sid) or self._require_session(sid)
         if session is None:
             return
         last_user_idx = self._last_user_index(session.messages)
@@ -545,6 +739,7 @@ class ChatSessionController(QObject):
         if user_msg.id != message.id:
             return
         self._pending_edit[sid] = user_msg.id
+        self._update_session_protection()
         self._input.begin_edit(
             user_msg.content or "", list(user_msg.attachments)
         )
@@ -580,7 +775,7 @@ class ChatSessionController(QObject):
         """
         self.chat_view_requested.emit()
         sid = self._resolve_reading_session(force_new)
-        self._session_panel.load(self._sessions.get_sessions(), sid)
+        self._session_panel.load(self._list_sessions(), sid)
         self.switch_session(sid)
         # 把选中文原样填进输入框，光标置末尾、聚焦，等用户补指令。
         self._input.set_text(text)
@@ -590,7 +785,7 @@ class ChatSessionController(QObject):
         """返回续入/新建要写入的快速会话 id：接续激活会话或新建并激活。"""
         if not force_new:
             active_id = cfg.get(cfg.activeReadingSessionId) or ""
-            if active_id and self._sessions.get(active_id) is not None:
+            if active_id and self._session_exists(active_id):
                 return active_id
         session = self._sessions.create(
             title=reading_session_title(), source=SOURCE_READING
@@ -604,8 +799,12 @@ class ChatSessionController(QObject):
         self._session_panel.set_active_reading(sid)
 
     def cleanup(self):
+        self._cleaned_up = True
+        self._pending_session_load = None
+        self._switching_previous_id = None
         for sid in list(self._workers):
             self.cancel_worker(sid, mark_cancelled=False)
+        self._update_session_protection()
 
     def _connect_worker(self, sid: str, worker: AgentThread):
         worker.text_chunk.connect(
@@ -672,7 +871,7 @@ class ChatSessionController(QObject):
     ):
         if not self._is_current_worker(sid, worker):
             return
-        session = self._sessions.get(sid)
+        session = self._loaded_session(sid) or self._require_session(sid)
         live = self._session_live.get(sid)
         is_cancelling = sid in self._cancelling_sessions
         if phase == "message":
@@ -798,7 +997,7 @@ class ChatSessionController(QObject):
                     self._current_ai_bubble.set_content(self._current_ai_text)
                 except RuntimeError:
                     self._current_ai_bubble = None
-            session = self._sessions.get(sid)
+            session = self._loaded_session(sid) or self._require_session(sid)
             if session:
                 session.messages = [
                     message
@@ -827,6 +1026,7 @@ class ChatSessionController(QObject):
         self._sessions.save_session(sid)
         self._workers.pop(sid, None)
         self._session_live.pop(sid, None)
+        self._update_session_protection()
         if sid != self._current_session_id:
             return
         self._chat.stop_typing()
@@ -876,6 +1076,7 @@ class ChatSessionController(QObject):
         self._workers.pop(sid, None)
         self._session_live.pop(sid, None)
         self._cancelling_sessions.discard(sid)
+        self._update_session_protection()
         if sid != self._current_session_id:
             return
         self._chat.stop_typing()

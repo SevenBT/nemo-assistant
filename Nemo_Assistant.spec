@@ -3,12 +3,6 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_sub
 
 httpx_datas, httpx_binaries, httpx_hiddenimports = collect_all('httpx')
 httpcore_datas, httpcore_binaries, httpcore_hiddenimports = collect_all('httpcore')
-# tiktoken registers its encodings (cl100k_base, etc.) via the tiktoken_ext
-# namespace plugin package, discovered dynamically at runtime — PyInstaller's
-# static analysis misses it, causing "Unknown encoding cl100k_base / Plugins
-# found: []". collect_all grabs the plugin submodules + tiktoken's data files.
-tiktoken_datas, tiktoken_binaries, tiktoken_hiddenimports = collect_all('tiktoken')
-tiktoken_ext_hiddenimports = collect_submodules('tiktoken_ext')
 
 # RapidOCR opens its config, character dictionary and ONNX models by path.
 # UI Automation loads its architecture-specific DLL from the package's bin/.
@@ -23,11 +17,10 @@ tool_hiddenimports = collect_submodules('app.tools')
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=httpx_binaries + httpcore_binaries + tiktoken_binaries,
+    binaries=httpx_binaries + httpcore_binaries,
     datas=[
         *httpx_datas,
         *httpcore_datas,
-        *tiktoken_datas,
         *ocr_datas,
         *uia_datas,
         # Bundle app assets. In onefile mode the bootloader unpacks these into
@@ -41,8 +34,6 @@ a = Analysis(
     hiddenimports=[
         *httpx_hiddenimports,
         *httpcore_hiddenimports,
-        *tiktoken_hiddenimports,
-        *tiktoken_ext_hiddenimports,
         *tool_hiddenimports,
         'apscheduler',
         'apscheduler.schedulers.background',

@@ -41,10 +41,12 @@ class ArchivedPage(QWidget):
     _ROW_TIME_BUDGET_MS = 5
     _ESTIMATED_ROW_HEIGHT = 38
 
-    def __init__(self, session_mgr, on_changed: Callable | None = None, parent=None):
+    def __init__(self, session_mgr, on_changed: Callable | None = None, parent=None,
+                 on_session_deleted: Callable[[str], None] | None = None):
         super().__init__(parent)
         self._sessions = session_mgr
         self._on_changed = on_changed
+        self._on_session_deleted = on_session_deleted
         self._pending_rows: list[tuple[QListWidgetItem, object]] = []
         self._row_height = self._ESTIMATED_ROW_HEIGHT
         self._row_timer = QTimer(self)
@@ -80,7 +82,10 @@ class ArchivedPage(QWidget):
         self._row_timer.stop()
         self._pending_rows = []
         self._list.clear()
-        archived = self._sessions.get_archived_sessions()
+        if hasattr(self._sessions, "get_archived_session_summaries"):
+            archived = self._sessions.get_archived_session_summaries()
+        else:
+            archived = self._sessions.get_archived_sessions()
         self._empty.setVisible(not archived)
         self._list.setVisible(bool(archived))
         if not archived:
@@ -169,6 +174,8 @@ class ArchivedPage(QWidget):
         ):
             return
         self._sessions.delete(sid)
+        if self._on_session_deleted:
+            self._on_session_deleted(sid)
         self.reload()
         if self._on_changed:
             self._on_changed()

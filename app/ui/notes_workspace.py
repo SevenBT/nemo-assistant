@@ -869,6 +869,11 @@ class NotesWorkspace(QWidget):
     def start_editor_loading(self) -> None:
         self._editor.pre_render()
 
+    def preload(self) -> None:
+        """Start the initial vault snapshot while the editor is warming up."""
+        self._refresh_on_show = False
+        self._request_workspace_refresh(force_sync=True)
+
     def finish_editor_preload(self) -> None:
         self._editor.finish_pre_render()
 

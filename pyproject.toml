@@ -25,7 +25,6 @@ classifiers = [
 # 运行依赖：跑起来这个应用必须安装的包。
 dependencies = [
     "httpx>=0.25.0",
-    "tiktoken>=0.5.0",
 ]
 
 [project.urls]

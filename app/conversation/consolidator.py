@@ -18,6 +18,7 @@ import time
 from typing import TYPE_CHECKING
 
 from app.conversation.context_manager import MAX_CONSOLIDATION_RATIO, ContextManager, content_to_text
+from app.conversation.usage_calibration import UsageCalibrationStore
 from app.models.memory import MemoryCategory, MemoryScope
 from app.agent.request_context import RequestCancelled, check_cancelled
 from app.runtime.cancellation import CancellationToken, _close_resource
@@ -69,7 +70,7 @@ class Consolidator:
         Args:
             llm_gateway: LLM 网关
             memory_mgr: 记忆管理器
-            model: 模型名称（用于确定上下文窗口和 encoding）
+            model: 模型名称（用于确定上下文窗口）
             consolidation_ratio: 摘要和保留消息占模型总上下文的比例（默认且最多 10%）
         """
         self._llm = llm_gateway
@@ -77,10 +78,19 @@ class Consolidator:
         self._ratio = consolidation_ratio
         self._ctx_mgr = ContextManager(model=model, reserve_ratio=0.2)
         self._ctx_mgr.consolidation_budget(consolidation_ratio)
+        self._usage_store = UsageCalibrationStore()
 
     @property
     def context_manager(self) -> ContextManager:
         return self._ctx_mgr
+
+    @property
+    def usage_store(self) -> UsageCalibrationStore:
+        """Bounded, session-scoped confirmed input usage records."""
+        return self._usage_store
+
+    def forget_usage(self, session_id: str) -> None:
+        self._usage_store.forget(session_id)
 
     @property
     def target_tokens(self) -> int:

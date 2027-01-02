@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
 _CANVAS_TITLE_ROLE = Qt.ItemDataRole.UserRole + 1
 _CANVAS_DATE_ROLE = Qt.ItemDataRole.UserRole + 2
+_CANVAS_EDITOR_IDLE_TIMEOUT_MS = 10_000
 
 
 class _CanvasListDelegate(QStyledItemDelegate):
@@ -137,6 +138,8 @@ class CanvasLibrary(QWidget):
         self._dist_dir = dist_dir
         self._llm_gateway = llm_gateway
         self._editors: dict[str, CanvasWindow] = {}
+        self._editor_shutdown_timers: dict[str, QTimer] = {}
+        self._editor_shutdown_sequences: dict[str, int] = {}
         self._records: dict[str, CanvasDocument] = {}
         self._preview_document: CanvasDocument | None = None
         self._updated_date = ""
@@ -798,6 +801,7 @@ class CanvasLibrary(QWidget):
             editor.templateDocumentCreated.connect(self.open_document)
 
             def forget_editor():
+                self._cancel_editor_shutdown(document.document_id)
                 if self._editors.get(document.document_id) is editor:
                     self._editors.pop(document.document_id)
 
@@ -805,9 +809,88 @@ class CanvasLibrary(QWidget):
         self._show_embedded_editor(editor)
 
     def _show_embedded_editor(self, editor: CanvasWindow) -> None:
+        document_id = self._editor_id(editor)
+        if document_id is not None:
+            self._cancel_editor_shutdown(document_id)
         self._pages.setCurrentWidget(editor)
         self._notify_sidebar_visibility()
         self.currentEditorChanged.emit(editor)
+
+    def _editor_id(self, editor: CanvasWindow) -> str | None:
+        for document_id, current in self._editors.items():
+            if current is editor:
+                return document_id
+        return None
+
+    def _cancel_editor_shutdown(self, document_id: str) -> None:
+        timer = self._editor_shutdown_timers.pop(document_id, None)
+        if timer is None:
+            return
+        timer.stop()
+        timer.deleteLater()
+
+    def _schedule_editor_shutdown(self, editor: CanvasWindow) -> None:
+        document_id = self._editor_id(editor)
+        if document_id is None:
+            return
+        sequence = self._editor_shutdown_sequences.get(document_id, 0) + 1
+        self._cancel_editor_shutdown(document_id)
+        self._editor_shutdown_sequences[document_id] = sequence
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(
+            lambda document_id=document_id, editor=editor, sequence=sequence: (
+                self._shutdown_editor_after_idle(document_id, editor, sequence)
+            )
+        )
+        self._editor_shutdown_timers[document_id] = timer
+        timer.start(_CANVAS_EDITOR_IDLE_TIMEOUT_MS)
+
+    def _shutdown_editor_after_idle(
+        self,
+        document_id: str,
+        editor: CanvasWindow | None = None,
+        sequence: int | None = None,
+    ) -> None:
+        timer = self._editor_shutdown_timers.get(document_id)
+        if sequence is not None and self._editor_shutdown_sequences.get(document_id) != sequence:
+            return
+        if editor is not None and self._editors.get(document_id) is not editor:
+            return
+        if timer is None:
+            return
+        self._editor_shutdown_timers.pop(document_id, None)
+        timer.stop()
+        timer.deleteLater()
+        current = self._editors.get(document_id)
+        if editor is not None and current is not editor:
+            return
+        if current is None or self._pages.currentWidget() is current:
+            return
+        bridge = getattr(current, "_bridge", None)
+        if bridge is not None and not bridge.flush():
+            self._schedule_editor_shutdown(current)
+            return
+        try:
+            closed = current.close()
+        except RuntimeError:
+            self._forget_editor_reference(document_id, current)
+            return
+        if not closed:
+            self._schedule_editor_shutdown(current)
+            return
+        self._forget_editor_reference(document_id, current)
+
+    def _forget_editor_reference(self, document_id: str, editor: CanvasWindow) -> None:
+        if self._editors.get(document_id) is editor:
+            self._editors.pop(document_id, None)
+        if not isinstance(editor, QWidget):
+            return
+        try:
+            if self._pages.indexOf(editor) >= 0:
+                self._pages.removeWidget(editor)
+        except RuntimeError:
+            pass
 
     def current_editor(self):
         widget = self._pages.currentWidget()
@@ -831,11 +914,13 @@ class CanvasLibrary(QWidget):
         editor.activateWindow()
 
     def show_library(self) -> None:
-        was_editor = self._pages.currentWidget() is not self._splitter
+        current = self._pages.currentWidget()
+        was_editor = current is not self._splitter
         self._pages.setCurrentWidget(self._splitter)
         self._update_details()
         self._notify_sidebar_visibility()
-        if was_editor:
+        if was_editor and current is not None:
+            self._schedule_editor_shutdown(current)
             self.currentEditorChanged.emit(None)
 
     def _rename_selected(self) -> None:
@@ -884,9 +969,13 @@ class CanvasLibrary(QWidget):
         if not confirmed:
             return
         editor = self._editors.get(document_id)
+        self._cancel_editor_shutdown(document_id)
         if editor is not None and not editor.close():
             return
-        self._editors.pop(document_id, None)
+        if editor is not None:
+            self._forget_editor_reference(document_id, editor)
+        else:
+            self._editors.pop(document_id, None)
         self._store.delete(document_id)
         self._refresh()
 
@@ -895,8 +984,14 @@ class CanvasLibrary(QWidget):
             self._preview.set_document(self._preview_document)
 
     def close_editors(self) -> bool:
+        for document_id in tuple(self._editor_shutdown_timers):
+            self._cancel_editor_shutdown(document_id)
         for document_id, editor in tuple(self._editors.items()):
-            if not editor.close():
+            try:
+                closed = editor.close()
+            except RuntimeError:
+                closed = True
+            if not closed:
                 return False
-            self._editors.pop(document_id, None)
+            self._forget_editor_reference(document_id, editor)
         return True

@@ -16,7 +16,7 @@ Layout:
 import logging
 import threading
 
-from PyQt6.QtCore import QEvent, QRect, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QDeadlineTimer, QEvent, QRect, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
     QApplication,
@@ -232,19 +232,74 @@ class MainWindow(FluentWindow):
         self._dream_timer.start(3600_000)
 
     def prepare_first_show(self, timeout_ms: int = 2000) -> None:
-        """Show the shell immediately and load heavy features on demand.
+        """Warm the note editor before making the main window interactive.
 
-        OCR and Qt WebEngine are only needed after the user starts OCR or opens
-        a WebEngine-backed page. Constructing either during startup keeps its
-        native allocations resident for the entire tray lifetime, so startup
-        deliberately does not preload them.
-
-        ``timeout_ms`` remains accepted for callers from older integrations.
+        The first show happens exactly once: when the editor reports ready,
+        when initialization fails, or when the timeout expires. A late startup
+        signal is ignored so it cannot show, raise or focus the window again.
         """
         if getattr(self, "_first_show_started", False):
             return
         self._first_show_started = True
-        QTimer.singleShot(0, self.show)
+        deadline = QDeadlineTimer(max(0, timeout_ms), Qt.TimerType.PreciseTimer)
+        check_timer = QTimer(self)
+        check_timer.setInterval(25)
+        workspace = None
+        editor_finished = False
+        waiting = True
+
+        def finish_startup() -> None:
+            nonlocal waiting
+            if not waiting:
+                return
+            waiting = False
+            check_timer.stop()
+            check_timer.deleteLater()
+            if workspace is not None:
+                try:
+                    workspace.editor_startup_finished.disconnect(on_editor_finished)
+                except (TypeError, RuntimeError):
+                    pass
+                try:
+                    workspace.finish_editor_preload()
+                except Exception:
+                    logger.exception("Could not finish the note editor warm-up")
+            if not editor_finished:
+                logger.info("Showing main window at note editor warm-up timeout")
+            self.show()
+
+        def check_startup() -> None:
+            if not waiting:
+                return
+            if not editor_finished and not deadline.hasExpired():
+                return
+            finish_startup()
+
+        def on_editor_finished(_ready: bool) -> None:
+            nonlocal editor_finished
+            if not waiting:
+                return
+            editor_finished = True
+            finish_startup()
+
+        check_timer.timeout.connect(check_startup)
+        try:
+            workspace = self._ensure_notes_workspace()
+        except Exception:
+            logger.exception("Could not prepare the note editor before showing the window")
+            editor_finished = True
+        else:
+            workspace.editor_startup_finished.connect(on_editor_finished)
+        check_timer.start()
+        if workspace is not None and waiting:
+            try:
+                workspace.preload()
+                if waiting:
+                    workspace.start_editor_loading()
+            except Exception:
+                logger.exception("Could not preload the hidden note workspace")
+                editor_finished = True
+        check_startup()
 
     def _run_dream(self):
         """在后台线程执行 Dream，避免阻塞 UI。"""
@@ -938,6 +993,7 @@ class MainWindow(FluentWindow):
             on_notes_changed=self._on_note_trash_changed,
             trace_store=self._trace_store,
             parent=self,
+            on_session_deleted=self._chat_session_controller.forget_session_usage,
         )
         self._settings_dialog = dlg
         try:

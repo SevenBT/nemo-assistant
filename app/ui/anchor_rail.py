@@ -139,7 +139,7 @@ class _AnchorPanel(QWidget):
 class AnchorRail(QWidget):
     """问题锚点轨道，作为 viewport 的覆盖子控件。"""
 
-    anchor_clicked = pyqtSignal(QWidget)  # 点击圆点 → 对应气泡
+    anchor_clicked = pyqtSignal(int)  # 点击圆点 → 锚点索引
     hover_anchor = pyqtSignal(int)        # 悬停圆点索引变化（-1 表示无）
     entered = pyqtSignal()                # 鼠标移入轨道
     left = pyqtSignal()                   # 鼠标移出轨道
@@ -151,8 +151,9 @@ class AnchorRail(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        # (气泡 widget, 问题文本) 列表，顺序即对话顺序
-        self._anchors: list[tuple[QWidget, str]] = []
+        # (消息键, 问题文本) 列表，顺序即对话顺序；不持有气泡控件引用
+        self._anchors: list[tuple[object, str]] = []
+        self._anchor_positions: list[int | None] = []
         self._dot_ys: list[int] = []
         self._hover_idx = -1
         self._active_idx = -1
@@ -162,15 +163,44 @@ class AnchorRail(QWidget):
 
     # -- 公开 API ----------------------------------------------------------
 
-    def set_anchors(self, anchors: list[tuple[QWidget, str]]):
+    def set_anchors(
+        self,
+        anchors: list[tuple[object, str]],
+        positions: list[int | None] | None = None,
+    ):
+        """Set anchors and their current content Y positions (None = not loaded)."""
         self._anchors = list(anchors)
+        if positions is None:
+            self._anchor_positions = [None] * len(self._anchors)
+        else:
+            self._anchor_positions = list(positions)
+            if len(self._anchor_positions) < len(self._anchors):
+                self._anchor_positions.extend(
+                    [None] * (len(self._anchors) - len(self._anchor_positions))
+                )
+            elif len(self._anchor_positions) > len(self._anchors):
+                del self._anchor_positions[len(self._anchors):]
         if self._hover_idx >= len(self._anchors):
             self._hover_idx = -1
         self.setVisible(len(self._anchors) > 0)
         self._recompute()
 
-    def anchors(self) -> list[tuple[QWidget, str]]:
+    def set_anchor_positions(self, positions: list[int | None]):
+        self._anchor_positions = list(positions)
+        if len(self._anchor_positions) < len(self._anchors):
+            self._anchor_positions.extend(
+                [None] * (len(self._anchors) - len(self._anchor_positions))
+            )
+        elif len(self._anchor_positions) > len(self._anchors):
+            del self._anchor_positions[len(self._anchors):]
+        self._update_active()
+        self.update()
+
+    def anchors(self) -> list[tuple[object, str]]:
         return self._anchors
+
+    def anchor_positions(self) -> list[int | None]:
+        return self._anchor_positions
 
     def active_index(self) -> int:
         return self._active_idx
@@ -201,13 +231,14 @@ class AnchorRail(QWidget):
         if scroll_area is None or not self._anchors:
             self._active_idx = -1
             return
-        inner = scroll_area.widget()
         sb = scroll_area.verticalScrollBar()
         viewport_top = sb.value()
         active = -1
-        for i, (bubble, _) in enumerate(self._anchors):
-            by = bubble.mapTo(inner, QPoint(0, 0)).y() if inner else 0
-            if by <= viewport_top + 4:
+        for i, position in enumerate(self._anchor_positions):
+            if position is None:
+                # Not loaded in the current window; its Y position is unknown.
+                continue
+            if position <= viewport_top + 4:
                 active = i
             else:
                 break
@@ -275,4 +306,4 @@ class AnchorRail(QWidget):
     def mousePressEvent(self, event):
         idx = self._hit_test(event.pos())
         if idx >= 0:
-            self.anchor_clicked.emit(self._anchors[idx][0])
+            self.anchor_clicked.emit(idx)

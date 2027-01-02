@@ -31,8 +31,8 @@ from app.i18n import t
 from app.models.session import (
     SOURCE_MANUAL,
     SOURCE_READING,
-    Session,
 )
+from app.storage.session_manager import SessionSummary
 
 
 class SessionPanel(QFrame):
@@ -53,7 +53,7 @@ class SessionPanel(QFrame):
         self.setMinimumWidth(0)
         self.setMaximumWidth(LIST_SIDEBAR_MAX_WIDTH)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-        self._sessions: list[Session] = []
+        self._sessions: list[SessionSummary] = []
         self._search_keyword = ""
         self._current_tab = SOURCE_MANUAL  # 当前 Tab 过滤的来源
         self._active_reading_id = ""       # 激活中的阅读会话 id（● 标记）
@@ -151,7 +151,7 @@ class SessionPanel(QFrame):
         self._current_tab = key
         self._reload_list()
 
-    def _visible_sessions(self) -> list[Session]:
+    def _visible_sessions(self) -> list[SessionSummary]:
         """当前 Tab 来源 + 搜索关键字过滤后的会话。"""
         kw = self._search_keyword.lower()
         result = []
@@ -180,7 +180,7 @@ class SessionPanel(QFrame):
         self._list.blockSignals(False)
 
     # ------------------------------------------------------------------ data
-    def load(self, sessions: list[Session], selected_id: str = ""):
+    def load(self, sessions: list[SessionSummary], selected_id: str = ""):
         self._sessions = sessions
         # 若选中的会话属于另一个 Tab，自动切到它所在的 Tab
         if selected_id:
@@ -198,7 +198,7 @@ class SessionPanel(QFrame):
                 self._list.setCurrentItem(item)
         self._list.blockSignals(False)
 
-    def _make_item(self, s: Session) -> QListWidgetItem:
+    def _make_item(self, s: SessionSummary) -> QListWidgetItem:
         title = self._short(s.title)
         if s.pinned:
             title = f"📌 {title}"

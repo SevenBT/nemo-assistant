@@ -550,7 +550,7 @@ Runtime, frameworks and key libraries declared in each container's build files.
 
 | Container | Declared |
 |---|---|
-| **nemo-eval** | `Python >=3.12`, `httpx>=0.25.0`, `tiktoken>=0.5.0`, `nemo-assistant`, `jsonschema>=4.23` |
+| **nemo-eval** | `Python >=3.12`, `httpx>=0.25.0`, `nemo-assistant`, `jsonschema>=4.23` |
 
 ### Assumptions
 

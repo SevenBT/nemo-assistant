@@ -5,8 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QSize, pyqtSignal
-from PyQt6.QtGui import QPixmap, QIcon
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QWidget,
     QHBoxLayout,
@@ -16,6 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from app.models.attachment import Attachment
+from app.ui.image_thumbnail import load_thumbnail_pixmap
 
 logger = logging.getLogger(__name__)
 
@@ -78,14 +78,14 @@ class FileCardWidget(QFrame):
 
         if self._attachment.file_type == 'image':
             # Show thumbnail for images
-            pixmap = QPixmap(self._attachment.file_path)
+            pixmap = load_thumbnail_pixmap(
+                self._attachment.file_path,
+                48,
+                48,
+                device_pixel_ratio=self.devicePixelRatioF(),
+            )
             if not pixmap.isNull():
-                scaled = pixmap.scaled(
-                    48, 48,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation
-                )
-                label.setPixmap(scaled)
+                label.setPixmap(pixmap)
                 return label
 
         # Fallback: show text icon

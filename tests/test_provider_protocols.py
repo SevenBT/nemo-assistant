@@ -282,9 +282,16 @@ def test_sdk_dependencies_are_absent_from_runtime_manifests_and_install():
     import tomllib
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
-    forbidden = {'litellm', 'openai', 'anthropic'}
+    forbidden = {'litellm', 'openai', 'anthropic', 'tiktoken'}
     for name in forbidden:
         assert importlib.util.find_spec(name) is None
     for lock in (root / 'uv.lock', root / 'evals/uv.lock'):
         packages = tomllib.loads(lock.read_text(encoding='utf-8'))['package']
-        assert not forbidden.intersection(package['name'] for package in packages)
+        names = {package['name'] for package in packages}
+        assert not forbidden.intersection(names)
+    manifests = [root / 'pyproject.toml', root / 'evals/pyproject.toml']
+    for manifest in manifests:
+        data = tomllib.loads(manifest.read_text(encoding='utf-8'))
+        deps = data.get('project', {}).get('dependencies', [])
+        assert not any(dep.split('>')[0].split('=')[0].split('<')[0].strip().lower() == 'tiktoken'
+                       for dep in deps)

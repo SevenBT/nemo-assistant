@@ -7,7 +7,7 @@ width (it is not as wide as the input box) and stays compact so the text
 box does not jump when attachments appear.
 """
 from PyQt6.QtCore import QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPixmap
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -21,6 +21,7 @@ from qfluentwidgets import FluentIcon
 
 from app.models.attachment import Attachment
 from app.ui import style
+from app.ui.image_thumbnail import load_thumbnail_pixmap
 
 _THUMB = 52
 _REMOVE = 16
@@ -72,14 +73,14 @@ class _PendingItem(QWidget):
         thumb.move(0, 6)
 
         if self._attachment.is_image():
-            pixmap = QPixmap(self._attachment.file_path)
+            pixmap = load_thumbnail_pixmap(
+                self._attachment.file_path,
+                _THUMB,
+                _THUMB,
+                device_pixel_ratio=self.devicePixelRatioF(),
+            )
             if not pixmap.isNull():
-                scaled = pixmap.scaled(
-                    _THUMB, _THUMB,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-                thumb.setPixmap(scaled)
+                thumb.setPixmap(pixmap)
             else:
                 thumb.setText("🖼️")
         else:

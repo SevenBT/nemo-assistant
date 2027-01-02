@@ -11,9 +11,9 @@ import sys
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QPixmap
 
 from app.i18n import t
+from app.ui.image_thumbnail import load_thumbnail_pixmap, logical_pixmap_size
 from PyQt6.QtWidgets import QFrame, QLabel, QVBoxLayout
 from qfluentwidgets import ToolTipPosition
 
@@ -46,21 +46,20 @@ class ImagePreviewWidget(QFrame):
 
         label = QLabel()
         label.setObjectName("imagePreviewLabel")
-        pixmap = QPixmap(self._attachment.file_path)
+        pixmap = load_thumbnail_pixmap(
+            self._attachment.file_path,
+            _MAX_W,
+            _MAX_H,
+            device_pixel_ratio=self.devicePixelRatioF(),
+        )
 
         if pixmap.isNull():
             # Fall back to a filename label if the image can't be loaded.
             label.setText(t("preview.cannotPreview", name=self._attachment.file_name))
             label.setObjectName("fileName")
         else:
-            scaled = pixmap.scaled(
-                _MAX_W,
-                _MAX_H,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            label.setPixmap(scaled)
-            label.setFixedSize(scaled.size())
+            label.setPixmap(pixmap)
+            label.setFixedSize(logical_pixmap_size(pixmap))
             # Native Qt tooltips render all-black inside this FluentWindow theme.
             # Use qfluentwidgets' themed tooltip (borderless variant also strips
             # the Win11 DWM border) so the filename + size shows readably.
