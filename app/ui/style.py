@@ -934,6 +934,56 @@ def get_current_theme() -> Dict[str, Any]:
 
 
 
+def composer_colors(theme: dict) -> Dict[str, str]:
+    """Return the chat composer surface, border and control colors for a theme.
+
+    Light themes use a pure white card with a hairline neutral border; dark
+    themes lift the card slightly above the chat content and invert the send
+    button so both stay legible.
+    """
+    dark = theme["mode"] == Theme.DARK
+    if dark:
+        surface = _blend(theme["surface_raised"], theme["text"], 0.08)
+        border = _blend(surface, theme["text"], 0.16)
+        border_focus = _blend(surface, theme["text"], 0.34)
+        text = theme_text_color("text", theme, background=surface)
+        placeholder = readable_color(
+            _blend(text, surface, 0.42), surface, minimum=3.2
+        )
+    else:
+        surface = "#FFFFFF"
+        border = _blend(theme["text"], surface, 0.87)
+        border_focus = _blend(theme["text"], surface, 0.74)
+        text = theme_text_color("text", theme, background=surface)
+        placeholder = readable_color(
+            _blend(text, surface, 0.42), surface, minimum=3.2
+        )
+    send_bg = text
+    send_ink = contrasting_text(send_bg)
+    selection_bg = theme["accent_light"]
+    return {
+        "surface": surface,
+        "border": border,
+        "border_focus": border_focus,
+        "text": text,
+        "placeholder": placeholder,
+        "attach_ink": text,
+        "attach_hover": _blend(text, surface, 0.92),
+        "attach_pressed": _blend(text, surface, 0.86),
+        "attach_disabled": _blend(text, surface, 0.55),
+        "send_bg": send_bg,
+        "send_hover": _blend(send_bg, surface, 0.14),
+        "send_pressed": _blend(send_bg, surface, 0.26),
+        "send_ink": send_ink,
+        "send_disabled_bg": _blend(send_bg, surface, 0.72),
+        "send_disabled_ink": surface,
+        "selection_bg": selection_bg,
+        "selection_ink": theme_text_color("text", theme, background=selection_bg),
+        "scrollbar": theme["scrollbar"],
+        "scrollbar_hover": theme["scrollbar_hover"],
+    }
+
+
 def get_text_color() -> str:
     """返回当前主题的文本颜色十六进制字符串。"""
     return _current_text_color
@@ -1361,24 +1411,12 @@ QSplitter::handle:hover {{ background: {accent}; }}
 }}
 
 /* ═══════════════════════════════════════════════════════════════════
-   Input Area — no background band, just top border separator
+   Input Area — borderless host; the composer panel paints its own surface
    ═══════════════════════════════════════════════════════════════════ */
 #inputWidget {{
     background: transparent;
-    border-top: 1px solid {theme["border"]};
-    padding: 2px 0;
-}}
-#inputWidget QTextEdit {{
-    background: {theme["surface_raised"]};
-    border: 2px solid transparent;
-    border-radius: 10px;
-    padding: 8px 14px;
-    color: {theme["text"]};
-}}
-#inputWidget QTextEdit:focus {{
-    border-color: {accent};
-    background: {theme["surface_solid"]};
-    color: {theme["text"]};
+    border: none;
+    padding: 0;
 }}
 
 /* ═══════════════════════════════════════════════════════════════════

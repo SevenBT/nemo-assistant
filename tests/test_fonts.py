@@ -14,7 +14,7 @@ from app.ui.chat_widget import ChatWidget, _MessageText
 from app.ui.components.markdown_editor import MarkdownEditor
 from app.ui.components.markdown_preview import MarkdownPreview, _SIMPLE_CSS
 from app.ui.components.sticky_editor import StickyEditor
-from app.ui.input_widget import InputWidget
+from app.ui.input_widget import InputWidget, _FONT_BUMP
 from app.ui.session_panel import SessionPanel
 
 
@@ -168,9 +168,10 @@ def test_editor_font_size_changes_only_apply_the_final_value(font_environment, n
         (panel._md_editor, QFont.pointSize),
         (panel._sticky_edit, QFont.pointSize),
     ]
+    initial_sizes = [original_size + _FONT_BUMP, original_size, original_size]
     updates = []
-    for editor, get_size in editor_sizes:
-        assert get_size(editor.font()) == original_size
+    for (editor, get_size), expected_size in zip(editor_sizes, initial_sizes):
+        assert get_size(editor.font()) == expected_size
         original_set_font = editor.setFont
 
         def track_font(font, editor=editor, get_size=get_size, set_font=original_set_font):
@@ -186,11 +187,12 @@ def test_editor_font_size_changes_only_apply_the_final_value(font_environment, n
         assert updates == []
 
         final = sizes[-1]
+        expected_final = [final + _FONT_BUMP, final, final]
         qtbot.waitUntil(lambda: len(updates) >= len(editor_sizes))
         assert len(updates) == len(editor_sizes)
-        for editor, get_size in editor_sizes:
-            assert (editor, final) in updates
-            assert get_size(editor.document().defaultFont()) == final
+        for (editor, get_size), expected_size in zip(editor_sizes, expected_final):
+            assert (editor, expected_size) in updates
+            assert get_size(editor.document().defaultFont()) == expected_size
         assert composer._edit.toPlainText() == "Draft"
         assert panel._md_editor.toPlainText() == "Note"
         assert "font-weight:700" in panel._sticky_edit.toHtml()

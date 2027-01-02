@@ -249,7 +249,7 @@ ZH: dict[str, str] = {
     "find.replaceAll": "全部替换",
 
     # ── 输入区 ──
-    "input.placeholder": "输入消息… (Enter 发送，Shift+Enter 换行)",
+    "input.placeholder": "输入消息…",
     "input.send": "发送",
     "input.addFiles": "添加本地文件",
     "input.supportedFiles": "支持的文件 ({patterns})",
