@@ -65,3 +65,21 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 \`\`\`
+
+---
+
+## RapidOCR and PP-OCRv6 / PP-OCRv4 models
+
+- Upstream: https://github.com/RapidAI/RapidOCR
+- Version: rapidocr 3.10.1 (Apache-2.0)
+- Model source: https://www.modelscope.cn/models/RapidAI/RapidOCR (tag `v3.10.0`)
+- Bundled model files: `resources/ocr/models/PP-OCRv6_det_tiny.onnx`,
+  `resources/ocr/models/PP-OCRv6_rec_tiny.onnx`,
+  `resources/ocr/models/ch_ppocr_mobile_v2.0_cls_mobile.onnx`
+- License: Apache-2.0, included at `resources/ocr/LICENSE`
+
+RapidOCR is distributed under the Apache License, Version 2.0. The bundled
+PaddleOCR-derived model weights are also distributed under Apache-2.0;
+copyright in the upstream weights is held by Baidu and/or the applicable
+PaddleOCR rights holders. Checksums, provenance, and model notices are recorded
+in `resources/ocr/NOTICE.md`.

@@ -40,6 +40,7 @@ CRASH_LOG_PATH = BASE_DIR / "crash.log"
 TOOLS_DIR = BUNDLE_DIR / "tools"
 ASSETS_DIR = BUNDLE_DIR / "assets"
 NOTE_EDITOR_DIR = BUNDLE_DIR / "resources" / "note_editor"
+OCR_MODELS_DIR = BUNDLE_DIR / "resources" / "ocr" / "models"
 
 
 def _copy_missing_path(source: Path, destination: Path) -> None:

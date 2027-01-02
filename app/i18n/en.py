@@ -297,6 +297,9 @@ EN: dict[str, str] = {
     "pin.opacityHint": "💫 Ctrl+scroll for opacity",
     "pin.close": "✕ Close",
     "pin.saveDialogTitle": "Save Screenshot",
+    "pin.ocrEmpty": "No text recognized",
+    "pin.ocrError": "Text recognition failed: {error}",
+    "pin.ocrPendingSelection": "Still recognizing nearby text — try copying again shortly",
 
     # ── Image preview ──
     "preview.cannotPreview": "🖼️ {name} (cannot preview)",

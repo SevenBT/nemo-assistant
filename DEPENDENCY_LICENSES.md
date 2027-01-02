@@ -16,7 +16,8 @@ The following license values were read from installed package metadata during th
 | httpx | BSD-3-Clause |
 | beautifulsoup4 | MIT License |
 | pyperclip | BSD |
-| rapidocr-onnxruntime | Apache-2.0 |
+| rapidocr | Apache-2.0 |
+| PP-OCRv6 tiny det/rec and PP-OCRv4 mobile cls models (bundled in `resources/ocr/models`) | Apache-2.0 (RapidOCR / PaddleOCR upstream, see `resources/ocr/NOTICE.md`) |
 | numpy | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
 | keyring | MIT |
 | keyboard | MIT |

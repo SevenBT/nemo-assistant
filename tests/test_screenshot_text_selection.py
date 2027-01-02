@@ -4,6 +4,7 @@ from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QColor, QMouseEvent, QPixmap
 
 from app.content.ocr_engine import OcrEngineService
+from app.i18n import t
 from app.ui.screenshot_overlay import ScreenshotOverlay
 
 
@@ -101,3 +102,77 @@ def test_text_preview_stays_visible_for_full_window_capture(qtbot, monkeypatch):
     overlay._show_ocr_panel("", select_text=True)
 
     assert overlay.rect().contains(overlay._ocr_panel.geometry())
+
+
+def _prepared_overlay(qtbot, monkeypatch, service):
+    monkeypatch.setattr(ScreenshotOverlay, "_capture_frozen", lambda self: None)
+    overlay = ScreenshotOverlay(ocr_engine_service=service)
+    overlay.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    overlay.setGeometry(0, 0, 1000, 700)
+    qtbot.addWidget(overlay)
+    overlay.show()
+    overlay._start = overlay.mapToGlobal(QPoint(100, 100))
+    overlay._end = overlay.mapToGlobal(QPoint(650, 400))
+    overlay._frozen = QPixmap(1500, 1050)
+    overlay._frozen.setDevicePixelRatio(1.5)
+    overlay._frozen.fill(QColor(255, 0, 0))
+    overlay._state = "SELECTED"
+    overlay._show_toolbar()
+    return overlay
+
+
+def test_local_ocr_empty_and_error_feedback_are_distinct(qtbot, monkeypatch):
+    empty_service = OcrEngineService(factory=lambda: (lambda _bgr: (None, None)))
+    empty_overlay = _prepared_overlay(qtbot, monkeypatch, empty_service)
+    empty_overlay._on_action("ocr")
+    qtbot.waitUntil(
+        lambda: empty_overlay._ocr_edit is not None
+        and empty_overlay._ocr_edit.toPlainText() == t("screenshot.ocr.empty"),
+        timeout=5000,
+    )
+
+    def fail():
+        raise RuntimeError("boom")
+
+    error_overlay = _prepared_overlay(
+        qtbot, monkeypatch, OcrEngineService(factory=fail)
+    )
+    error_overlay._on_action("ocr")
+    qtbot.waitUntil(
+        lambda: error_overlay._ocr_edit is not None
+        and "boom" in error_overlay._ocr_edit.toPlainText(),
+        timeout=5000,
+    )
+    error_text = error_overlay._ocr_edit.toPlainText()
+    assert error_text != t("screenshot.ocr.empty")
+    assert len(error_text) < 160
+
+
+def test_select_text_empty_and_error_feedback_are_distinct(qtbot, monkeypatch):
+    empty_service = OcrEngineService(factory=lambda: (lambda _bgr: (None, None)))
+    empty_overlay = _prepared_overlay(qtbot, monkeypatch, empty_service)
+    empty_overlay._on_action("select_text")
+    qtbot.waitUntil(
+        lambda: empty_overlay._state == "OCR_SELECT"
+        and empty_overlay._ocr_edit is not None,
+        timeout=5000,
+    )
+    assert empty_overlay._ocr_edit.toPlainText() == ""
+    assert empty_overlay._ocr_edit.placeholderText() == t("screenshot.selectText.empty")
+    assert not empty_overlay._ocr_confirm_btn.isEnabled()
+
+    def fail():
+        raise RuntimeError("boom")
+
+    error_overlay = _prepared_overlay(
+        qtbot, monkeypatch, OcrEngineService(factory=fail)
+    )
+    error_overlay._on_action("select_text")
+    qtbot.waitUntil(
+        lambda: error_overlay._ocr_edit is not None
+        and "boom" in error_overlay._ocr_edit.toPlainText(),
+        timeout=5000,
+    )
+    assert error_overlay._ocr_edit.isReadOnly()
+    assert error_overlay._ocr_edit.toPlainText() != ""
+    assert error_overlay._ocr_edit.placeholderText() != t("screenshot.selectText.empty")
