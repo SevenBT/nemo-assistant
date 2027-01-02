@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtGui import QFont, QWheelEvent
 from PyQt6.QtTest import QTest
@@ -483,3 +484,248 @@ def test_themed_chat_has_no_horizontal_overflow_with_or_without_vertical_scroll(
         assert chat._scroll.verticalScrollBar().maximum() > 0
         assert chat._scroll.delegate.vScrollBar.isVisible()
         assert_clean(chat)
+
+
+class _TraceFixtureSource:
+    enabled = True
+
+    def __init__(self):
+        self._trace = {
+            "trace_id": "trace-1",
+            "session_id": "隔离中文会话",
+            "status": "ok",
+            "started_at": "2027-01-02T12:34:56",
+            "total_tokens": 1801,
+            "prompt_tokens": 1234,
+            "completion_tokens": 567,
+            "turn_count": 1,
+            "duration_ms": 1801,
+        }
+
+    def list_traces(self, limit=100):
+        return [self._trace]
+
+    def get_trace(self, trace_id):
+        return {
+            "trace": self._trace,
+            "cost": {"reported_totals": {"CNY": 0.0123}, "unknown_calls": 1},
+            "llm_calls": [
+                {
+                    "seq": 0,
+                    "model": "深度求索合成模型",
+                    "status": "ok",
+                    "latency_ms": 1234,
+                    "total_tokens": 1801,
+                }
+            ],
+            "tool_calls": [
+                {
+                    "name": "读取合成工具",
+                    "status": "ok",
+                    "duration_ms": 12,
+                    "arguments": "{}",
+                }
+            ],
+            "security_events": [
+                {
+                    "tool_name": "执行终端命令",
+                    "decision": "reject",
+                    "reason": "合成拦截原因",
+                }
+            ],
+            "state_trace": [{"state": "接收请求"}, {"state": "调用模型"}],
+        }
+
+
+@pytest.fixture
+def chinese_ui():
+    from app.i18n import init_language
+
+    init_language("zh")
+    yield
+    init_language("en")
+
+
+def test_trace_page_keeps_all_category_tabs_visible_and_clickable_when_narrow(
+    qtbot, chinese_ui,
+):
+    # 472x423 is the TracePage area in a 640x480 SettingsWindow.
+    page = TracePage(_TraceFixtureSource())
+    qtbot.addWidget(page)
+    page.resize(472, 423)
+    page.show()
+    qtbot.wait(20)
+
+    pivot = page._detail._pivot
+    tabs = (
+        ("llm", "LLM 调用"),
+        ("tools", "工具调用"),
+        ("security", "安全审计"),
+        ("state", "状态机"),
+    )
+    assert (
+        page._list.mapTo(page, page._list.rect().bottomLeft()).y()
+        <= page._detail.mapTo(page, page._detail.rect().topLeft()).y()
+    )
+    assert page.minimumSizeHint().width() <= 472
+    assert page.minimumSizeHint().height() <= 423
+
+    for counts, font_px in (
+        ((1, 1, 1), 14),
+        ((12, 3, 1234), 18),
+        ((9999, 9999, 9999), 24),
+    ):
+        for (key, base), count in zip(tabs, counts):
+            pivot.widget(key).setText(f"{base} {count}" if count else base)
+        pivot.setItemFontSize(font_px)
+        qtbot.wait(20)
+
+        pivot_origin = pivot.mapTo(page, pivot.rect().topLeft())
+        boxes = []
+        for key, base in tabs:
+            item = pivot.widget(key)
+            assert item.isVisible()
+            assert item.text().startswith(base)
+            origin = item.mapTo(page, item.rect().topLeft())
+            assert origin.x() >= pivot_origin.x()
+            assert origin.x() + item.width() <= pivot_origin.x() + pivot.width() + 1
+            assert origin.x() + item.width() <= page.width()
+            assert origin.y() >= pivot_origin.y()
+            assert origin.y() + item.height() <= pivot_origin.y() + pivot.height() + 1
+            assert origin.y() + item.height() <= page.height()
+            boxes.append((origin.x(), origin.y(), item.width(), item.height()))
+        for index, first in enumerate(boxes):
+            for second in boxes[index + 1:]:
+                assert (
+                    first[0] + first[2] <= second[0]
+                    or second[0] + second[2] <= first[0]
+                    or first[1] + first[3] <= second[1]
+                    or second[1] + second[3] <= first[1]
+                )
+
+        for key, _base in tabs:
+            item = pivot.widget(key)
+            QTest.mouseClick(
+                item, Qt.MouseButton.LeftButton, pos=item.rect().center(),
+            )
+            qtbot.wait(10)
+            assert page._detail._stack.currentWidget() is page._detail._pages[key]
+            assert pivot.currentRouteKey() == key
+            assert [k for k, tab in pivot.items.items() if tab.isSelected] == [key]
+        assert page._list.horizontalScrollBar().maximum() == 0
+        assert page._detail._stack.currentWidget().horizontalScrollBar().maximum() == 0
+        for button in (page._export_btn, page._refresh_btn):
+            assert button.isVisible()
+            origin = button.mapTo(page, button.rect().topLeft())
+            assert origin.x() >= 0
+            assert origin.x() + button.width() <= page.width()
+        assert page.minimumSizeHint().height() <= 423
+
+    pivot.setItemFontSize(14)
+    for (key, base), count in zip(tabs, (1, 1, 1, 0)):
+        pivot.widget(key).setText(f"{base} {count}" if count else base)
+    page.resize(900, 620)
+    qtbot.wait(20)
+    assert page._list.width() == 240
+    assert (
+        page._list.mapTo(page, page._list.rect().topRight()).x()
+        <= page._detail.mapTo(page, page._detail.rect().topLeft()).x()
+    )
+    row_ys = {
+        item.mapTo(page, item.rect().topLeft()).y()
+        for item in pivot.items.values()
+    }
+    assert len(row_ys) == 1
+
+
+def test_notes_workspace_keeps_editor_usable_in_narrow_windows_and_restores_layout(
+    qtbot, qapp, notes, monkeypatch,
+):
+    from app.ui.notes_workspace import NotesWorkspace
+
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    monkeypatch.setattr(workspace, "_request_workspace_refresh", lambda *a, **k: None)
+    workspace.resize(1260, 800)
+    workspace.show()
+    qapp.processEvents()
+
+    editor_pane = workspace._editor.parentWidget()
+    saved = list(workspace._saved_splitter_sizes)
+    initial_sizes = workspace._splitter.sizes()
+    initial_editor_width = editor_pane.width()
+    assert initial_editor_width >= 270
+    assert workspace._sidebar.isVisible() and workspace._assistant.isVisible()
+
+    for width in (1100, 960, 860, 800, 760, 700, 650, 440):
+        workspace.resize(width, 720)
+        qapp.processEvents()
+        assert editor_pane.width() >= 270, width
+        assert workspace._sidebar.isVisible(), width
+        if width >= 650:
+            assert workspace._assistant.isVisible(), width
+        else:
+            assert workspace._assistant.isHidden(), width
+        assert workspace._saved_splitter_sizes == saved, width
+
+    workspace.resize(320, 720)
+    qapp.processEvents()
+    assert editor_pane.width() > 100
+    assert workspace._saved_splitter_sizes == saved
+
+    workspace.resize(640, 720)
+    qapp.processEvents()
+    assert workspace._assistant.isHidden()
+    assert workspace._sidebar.isVisible()
+    assert editor_pane.width() >= 270
+    assert workspace._saved_splitter_sizes == saved
+
+    workspace.resize(1260, 800)
+    qapp.processEvents()
+    restored = workspace._splitter.sizes()
+    for actual, expected in zip(restored, initial_sizes):
+        assert abs(actual - expected) <= 1
+    assert workspace._assistant.isVisible()
+    assert workspace._saved_splitter_sizes == saved
+
+    workspace.toggle_assistant()
+    qapp.processEvents()
+    assert workspace._assistant.isHidden()
+    assert editor_pane.width() > initial_editor_width
+    assert workspace._saved_splitter_sizes == saved
+    workspace.toggle_assistant()
+    qapp.processEvents()
+    assert workspace._assistant.isVisible()
+    assert abs(editor_pane.width() - initial_editor_width) <= 1
+    assert workspace._saved_splitter_sizes == saved
+
+    workspace.toggle_list()
+    qapp.processEvents()
+    assert workspace._sidebar.isHidden()
+    assert editor_pane.width() > initial_editor_width
+    assert workspace._saved_splitter_sizes == saved
+    workspace.toggle_list()
+    qapp.processEvents()
+    assert workspace._sidebar.isVisible()
+    assert abs(editor_pane.width() - initial_editor_width) <= 1
+    assert workspace._saved_splitter_sizes == saved
+
+    workspace._splitter.moveSplitter(300, 1)
+    qapp.processEvents()
+    workspace._splitter.moveSplitter(900, 2)
+    qapp.processEvents()
+    manual_saved = list(workspace._saved_splitter_sizes)
+    assert abs(manual_saved[0] - 300) <= 1
+    assert abs(manual_saved[2] - 355) <= 1
+    workspace.resize(760, 720)
+    qapp.processEvents()
+    assert editor_pane.width() >= 270
+    assert workspace._sidebar.isVisible() and workspace._assistant.isVisible()
+    assert workspace._saved_splitter_sizes == manual_saved
+    workspace.resize(1260, 800)
+    qapp.processEvents()
+    for actual, expected in zip(workspace._splitter.sizes(), manual_saved):
+        assert abs(actual - expected) <= 1
+
+    workspace.shutdown()
+    workspace.close()

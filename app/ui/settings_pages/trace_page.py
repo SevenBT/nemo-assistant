@@ -6,16 +6,19 @@ import json
 from pathlib import Path
 from collections.abc import Callable
 
-from PyQt6.QtCore import QElapsedTimer, QSize, Qt, QTimer
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QElapsedTimer, QEvent, QRectF, QSize, Qt, QTimer
+from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFileDialog, QMessageBox, QPlainTextEdit,
+    QBoxLayout, QDialog, QDialogButtonBox, QFileDialog, QMessageBox, QPlainTextEdit,
     QHBoxLayout,
     QListWidgetItem,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
+from qfluentwidgets.common.color import autoFallbackThemeColor
+from qfluentwidgets.common.style_sheet import isDarkTheme
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
@@ -60,6 +63,7 @@ def _status_meta(status: str) -> tuple[str, str]:
 class TracePage(QWidget):
     """运行记录列表 + 单次运行的全链路回放。"""
 
+    _LIST_WIDTH = 240
     _INITIAL_ROWS = 1
     _ROW_BATCH_SIZE = 12
     _ROW_TIME_BUDGET_MS = 5
@@ -70,6 +74,8 @@ class TracePage(QWidget):
         self._store = trace_store
         self._session_mgr = session_mgr
         self._traces: list[dict] = []
+        self._vertical_layout: bool | None = None
+        self._updating_layout = False
         self._pending_rows: list[tuple[QListWidgetItem, dict]] = []
         self._row_height = self._ESTIMATED_ROW_HEIGHT
         self._pending_detail = False
@@ -111,20 +117,89 @@ class TracePage(QWidget):
         self._empty.setWordWrap(True)
         layout.addWidget(self._empty, 1)
 
-        body = QHBoxLayout()
-        body.setSpacing(12)
+        self._body_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._body_layout.setSpacing(12)
 
         self._list = ListWidget(self)
-        self._list.setFixedWidth(240)
+        self._list.setFixedWidth(self._LIST_WIDTH)
         self._list.currentRowChanged.connect(self._on_select)
-        body.addWidget(self._list)
+        self._body_layout.addWidget(self._list)
 
         self._detail = _TraceDetailView(self)
-        body.addWidget(self._detail, 1)
+        self._detail.installEventFilter(self)
+        self._body_layout.addWidget(self._detail, 1)
 
         self._body_container = QWidget(self)
-        self._body_container.setLayout(body)
+        self._body_container.setLayout(self._body_layout)
         layout.addWidget(self._body_container, 1)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_responsive_layout()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self._detail and event.type() in (
+            QEvent.Type.LayoutRequest, QEvent.Type.FontChange,
+        ):
+            self._update_responsive_layout()
+        return super().eventFilter(watched, event)
+
+    def _update_responsive_layout(self) -> None:
+        """Keep list and detail readable when the page is narrower than both side by side."""
+        if (
+            self._updating_layout
+            or not hasattr(self, "_body_layout")
+            or not hasattr(self, "_body_container")
+            or not hasattr(self, "_detail")
+        ):
+            return
+        self._updating_layout = True
+        try:
+            margins = self._body_layout.contentsMargins()
+            content_width = (
+                self._body_container.width() - margins.left() - margins.right()
+            )
+            if content_width <= 0:
+                return
+            detail_width = max(0, self._detail.preferred_minimum_width())
+            vertical = (
+                content_width
+                < self._LIST_WIDTH + self._body_layout.spacing() + detail_width
+            )
+            if vertical != self._vertical_layout:
+                self._vertical_layout = vertical
+                self._body_layout.setDirection(
+                    QBoxLayout.Direction.TopToBottom if vertical
+                    else QBoxLayout.Direction.LeftToRight
+                )
+                if vertical:
+                    self._list.setMinimumWidth(0)
+                    self._list.setMaximumWidth(16777215)
+                else:
+                    self._list.setFixedWidth(self._LIST_WIDTH)
+                    self._list.setMinimumHeight(0)
+                    self._list.setMaximumHeight(16777215)
+            if vertical:
+                usable_height = max(
+                    0,
+                    self._body_container.height() - margins.top() - margins.bottom(),
+                )
+                detail_height = max(
+                    self._detail.minimumSizeHint().height(),
+                    self._detail.minimum_layout_height(),
+                )
+                list_height = max(
+                    60,
+                    min(
+                        128,
+                        usable_height // 3 if usable_height > 0 else 108,
+                        usable_height - detail_height - self._body_layout.spacing(),
+                    ),
+                )
+                if self._list.height() != list_height:
+                    self._list.setFixedHeight(list_height)
+        finally:
+            self._updating_layout = False
 
     def reload(self):
         """从 TraceStore 重新拉取最近的 Trace 列表并增量渲染。"""
@@ -226,6 +301,7 @@ class TracePage(QWidget):
         if index != self._list.currentRow() or index >= len(self._traces):
             return
         self._detail.set_data(data)
+        self._update_responsive_layout()
 
     def _on_export(self):
         from app.observability.diagnostics import build_diagnostic
@@ -318,6 +394,176 @@ class _Dot(QWidget):
 
 # ── 右侧详情：概览卡 + 分段切换 ──────────────────────────────────────────
 
+class _AdaptiveSegmentedWidget(SegmentedWidget):
+    """Segmented control that keeps full labels visible by wrapping to extra rows."""
+
+    _ROW_GAP = 2
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._relayouting = False
+        self._layout_height = 0
+        # Items are positioned manually so narrow layouts can wrap instead of
+        # clipping the trailing categories past the right edge.
+        self.hBoxLayout.setEnabled(False)
+        policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(policy)
+
+    def insertItem(self, index: int, routeKey: str, text: str, onClick=None, icon=None):
+        item = super().insertItem(index, routeKey, text, onClick, icon)
+        if item is not None:
+            self.hBoxLayout.removeWidget(item)
+            item.installEventFilter(self)
+            item.ensurePolished()
+        self._relayout()
+        return item
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched in self.items.values() and event.type() in (
+            QEvent.Type.FontChange, QEvent.Type.LayoutRequest, QEvent.Type.Resize,
+        ):
+            self._relayout()
+        return super().eventFilter(watched, event)
+
+    def setItemFontSize(self, size: int) -> None:
+        super().setItemFontSize(size)
+        self._relayout()
+
+    def setCurrentItem(self, routeKey: str) -> None:
+        if routeKey not in self.items or routeKey == self.currentRouteKey():
+            return
+        self._currentRouteKey = routeKey
+        for key, item in self.items.items():
+            item.setSelected(key == routeKey)
+        self.update()
+        self.currentItemChanged.emit(routeKey)
+
+    def preferred_width(self) -> int:
+        total = 0
+        for item in self.items.values():
+            item.ensurePolished()
+            total += max(1, item.sizeHint().width())
+        return total
+
+    def _item_hints(self) -> list[tuple[QWidget, int, int]]:
+        hints = []
+        for item in self.items.values():
+            item.ensurePolished()
+            hint = item.sizeHint()
+            hints.append((item, max(1, hint.width()), max(1, hint.height())))
+        return hints
+
+    def _rows(self, hints, width: int):
+        rows: list[list[tuple[QWidget, int, int]]] = []
+        row: list[tuple[QWidget, int, int]] = []
+        row_width = 0
+        for entry in hints:
+            _item, item_width, _height = entry
+            if row and row_width + item_width > width:
+                rows.append(row)
+                row = []
+                row_width = 0
+            row.append(entry)
+            row_width += item_width
+        if row:
+            rows.append(row)
+        return rows
+
+    def sizeHint(self) -> QSize:
+        hints = self._item_hints()
+        if not hints:
+            return QSize(0, 0)
+        width = sum(item_width for _, item_width, _ in hints)
+        height = max(item_height for _, _, item_height in hints)
+        return QSize(width, height)
+
+    def minimumSizeHint(self) -> QSize:
+        hints = self._item_hints()
+        if not hints:
+            return QSize(0, 0)
+        return QSize(
+            max(item_width for _, item_width, _ in hints),
+            max(item_height for _, _, item_height in hints),
+        )
+
+    def _relayout(self) -> None:
+        if self._relayouting:
+            return
+        self._relayouting = True
+        try:
+            hints = self._item_hints()
+            if not hints:
+                self._layout_height = 0
+                return
+            width = max(1, self.width())
+            total_width = sum(item_width for _, item_width, _ in hints)
+            if total_width <= width:
+                count = len(hints)
+                base, extra = divmod(width, count)
+                row_height = max(height for _, _, height in hints)
+                x = 0
+                for index, (item, _item_width, _height) in enumerate(hints):
+                    item_width = base + (1 if index < extra else 0)
+                    item.setGeometry(x, 0, item_width, row_height)
+                    x += item_width
+                height = row_height
+            else:
+                rows = self._rows(hints, width)
+                y = 0
+                for row in rows:
+                    row_height = max(height for _, _, height in row)
+                    x = 0
+                    for item, item_width, _height in row:
+                        item.setGeometry(x, y, item_width, row_height)
+                        x += item_width
+                    y += row_height + self._ROW_GAP
+                height = y - self._ROW_GAP
+            if height != self._layout_height or self.height() != height:
+                self._layout_height = height
+                self.setFixedHeight(height)
+                page = self.parentWidget()
+                while page is not None and not hasattr(page, "_update_responsive_layout"):
+                    page = page.parentWidget()
+                if page is not None:
+                    page._update_responsive_layout()
+            self.update()
+        finally:
+            self._relayouting = False
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._relayout()
+
+    def paintEvent(self, event) -> None:
+        QWidget.paintEvent(self, event)
+        item = self.currentItem()
+        if item is None:
+            return
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing)
+        if isDarkTheme():
+            painter.setPen(QColor(255, 255, 255, 14))
+            painter.setBrush(QColor(255, 255, 255, 15))
+        else:
+            painter.setPen(QColor(0, 0, 0, 19))
+            painter.setBrush(QColor(255, 255, 255, 179))
+        geometry = item.geometry()
+        painter.drawRoundedRect(
+            QRectF(geometry.x() + 1, geometry.y() + 1, geometry.width() - 2, geometry.height() - 2),
+            5, 5,
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(autoFallbackThemeColor(self.lightIndicatorColor, self.darkIndicatorColor))
+        painter.drawRoundedRect(
+            QRectF(
+                geometry.x() + geometry.width() / 2 - 8,
+                geometry.y() + geometry.height() - 3.5,
+                16, 3,
+            ),
+            1.5, 1.5,
+        )
+
+
 class _TraceDetailView(QWidget):
     """单次运行详情：顶部概览卡，下方 SegmentedWidget 分页。"""
 
@@ -327,6 +573,7 @@ class _TraceDetailView(QWidget):
         ("security", "settings.trace.tab_security"),
         ("state", "settings.trace.tab_state"),
     ]
+    _STACK_MIN_HEIGHT = 32
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -340,10 +587,11 @@ class _TraceDetailView(QWidget):
         self._overview = _OverviewCard(self)
         layout.addWidget(self._overview)
 
-        self._pivot = SegmentedWidget(self)
+        self._pivot = _AdaptiveSegmentedWidget(self)
         layout.addWidget(self._pivot)
 
         self._stack = QStackedWidget(self)
+        self._stack.setMinimumHeight(self._STACK_MIN_HEIGHT)
         layout.addWidget(self._stack, 1)
 
         self._pages: dict[str, _CardListPage] = {}
@@ -395,7 +643,53 @@ class _TraceDetailView(QWidget):
                 first_key = key
         first_key = first_key or self._TABS[0][0]
         self._pivot.setCurrentItem(first_key)
+        self._pivot._relayout()
         self._show(first_key)
+        update_layout = getattr(self.parentWidget(), "_update_responsive_layout", None)
+        if callable(update_layout):
+            update_layout()
+
+    def preferred_minimum_width(self) -> int:
+        return max(
+            self._pivot.preferred_width(),
+            self._overview.minimumSizeHint().width(),
+            self._stack.minimumSizeHint().width(),
+        )
+
+    def minimum_layout_height(self) -> int:
+        layout = self.layout()
+        if layout is None:
+            return 0
+        margins = layout.contentsMargins()
+        heights: list[int] = []
+        if not self._overview.isHidden():
+            overview_layout = self._overview.layout()
+            if (
+                self._overview.width() > 0
+                and overview_layout is not None
+                and overview_layout.hasHeightForWidth()
+            ):
+                overview_height = overview_layout.heightForWidth(
+                    self._overview.width()
+                )
+            else:
+                overview_height = self._overview.sizeHint().height()
+            heights.append(
+                max(overview_height, self._overview.minimumSizeHint().height())
+            )
+        if not self._pivot.isHidden():
+            heights.append(
+                max(self._pivot.height(), self._pivot.minimumSizeHint().height())
+            )
+        if not self._stack.isHidden():
+            heights.append(self._STACK_MIN_HEIGHT)
+        if not heights:
+            return 0
+        return (
+            sum(heights)
+            + layout.spacing() * (len(heights) - 1)
+            + margins.top() + margins.bottom()
+        )
 
 
 class _OverviewCard(SimpleCardWidget):
