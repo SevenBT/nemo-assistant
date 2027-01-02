@@ -99,7 +99,10 @@ def test_switching_pages_still_applies_hotkeys(settings, qtbot):
     hotkey_page._widget._rows[0].reset_combo("ctrl+shift+f9")
 
     window._nav.setCurrentRow(0)
-    qtbot.waitUntil(lambda: window._stack.currentWidget() is not hotkey_page)
+    qtbot.waitUntil(
+        lambda: "appearance" in window._pages
+        and window._stack.currentWidget() is window._pages["appearance"]
+    )
 
     assert config.get(config.hotkeyScreenshot) == "ctrl+shift+f9"
     assert registrations[-1] == "ctrl+shift+f9"

@@ -1,6 +1,7 @@
 """Screenshot workflow controller for the main window."""
 
 import logging
+import time
 from io import BytesIO
 
 from PyQt6.QtCore import QObject, QPoint, QTimer, QBuffer, QIODevice, pyqtSignal
@@ -46,6 +47,8 @@ class ScreenshotController(QObject):
         self._ocr_engine_service = ocr_engine_service
         self._overlay: ScreenshotOverlay | None = None
         self._starting = False
+        self._start_generation = 0
+        self._hide_started_at = 0.0
         self._pin_windows: list[PinWindow] = []
         self._pin_window_ids: set[int] = set()
         self._shot_counter = 0
@@ -58,13 +61,63 @@ class ScreenshotController(QObject):
     def active(self):
         return self._starting or self._overlay is not None
 
+    # Wait for the main window to actually leave the screen before grabbing the
+    # desktop. Hiding is normally applied synchronously, so the zero-delay
+    # timer fires as soon as Qt has delivered the hide; the poll only spins
+    # while the window still reports itself visible. If it is still on screen
+    # when the bounded wait expires, abort instead of grabbing — a frozen
+    # snapshot containing our own window would poison the captured pixels.
+    _HIDE_POLL_MS = 4
+    _HIDE_MAX_WAIT_MS = 120
+
     def start(self):
         if self._overlay is not None or self._starting:
             return
         self._starting = True
+        self._start_generation += 1
+        generation = self._start_generation
+        # Entering the screenshot workflow may need local OCR, so warm the
+        # shared engine asynchronously while the user frames the selection.
+        # This does not recognize any pixels before a confirmed action.
+        self._ocr_engine_service.warm_async()
         self.capture_state_changed.emit(True)
         self._window.hide()
-        QTimer.singleShot(200, self._show_overlay)
+        self._hide_started_at = time.monotonic()
+        QTimer.singleShot(0, lambda: self._show_overlay_after_hide(generation))
+
+    def _window_still_showing(self) -> bool:
+        if self._window.isVisible():
+            return True
+        handle = self._window.windowHandle()
+        return handle is not None and handle.isVisible()
+
+    def _show_overlay_after_hide(self, generation: int):
+        if generation != self._start_generation or not self._starting:
+            return
+        if self._window_still_showing():
+            elapsed_ms = (time.monotonic() - self._hide_started_at) * 1000.0
+            if elapsed_ms < self._HIDE_MAX_WAIT_MS:
+                QTimer.singleShot(
+                    self._HIDE_POLL_MS,
+                    lambda: self._show_overlay_after_hide(generation),
+                )
+                return
+            logger.warning(
+                "Screenshot window was still visible after %.0f ms; aborting capture",
+                elapsed_ms,
+            )
+            self._abort_start()
+            return
+        self._show_overlay()
+
+    def _abort_start(self) -> None:
+        """Restore the main window after a capture could not safely start."""
+        self._starting = False
+        self._start_generation += 1
+        self.capture_state_changed.emit(False)
+        self._window.show()
+        self._window.raise_()
+        self._window.activateWindow()
 
     def _show_overlay(self):
         overlay = None
@@ -74,10 +127,8 @@ class ScreenshotController(QObject):
         except Exception:
             if overlay is not None:
                 overlay.close()
-            self._starting = False
-            self.capture_state_changed.emit(False)
-            self._window.show()
             logger.exception("Failed to open screenshot overlay")
+            self._abort_start()
             return
         self._overlay = overlay
         self._starting = False

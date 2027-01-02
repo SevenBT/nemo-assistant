@@ -1022,8 +1022,7 @@ class MainWindow(FluentWindow):
                 f"#{name} {{ background: {theme['surface_raised']}; }}"
             )
         for window in self._sticky_note_controller._windows:
-            window._save_position()
-            window._apply_settings()
+            window._apply_settings(theme_only=True)
         # 发送按钮图标色按 accent 亮度重算（浅色强调色下白箭头看不清）。
         self._input.refresh_theme()
         self._chat.refresh_theme()

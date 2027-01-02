@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from collections.abc import Callable
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QElapsedTimer, QSize, Qt, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QMessageBox, QPlainTextEdit,
@@ -59,11 +59,26 @@ def _status_meta(status: str) -> tuple[str, str]:
 class TracePage(QWidget):
     """运行记录列表 + 单次运行的全链路回放。"""
 
+    _INITIAL_ROWS = 1
+    _ROW_BATCH_SIZE = 12
+    _ROW_TIME_BUDGET_MS = 5
+    _ESTIMATED_ROW_HEIGHT = 56
+
     def __init__(self, trace_store=None, session_mgr=None, parent=None):
         super().__init__(parent)
         self._store = trace_store
         self._session_mgr = session_mgr
         self._traces: list[dict] = []
+        self._pending_rows: list[tuple[QListWidgetItem, dict]] = []
+        self._row_height = self._ESTIMATED_ROW_HEIGHT
+        self._pending_detail = False
+        self._row_timer = QTimer(self)
+        self._row_timer.setSingleShot(True)
+        self._row_timer.setInterval(1)
+        self._row_timer.timeout.connect(self._add_next_rows)
+        self._detail_timer = QTimer(self)
+        self._detail_timer.setSingleShot(True)
+        self._detail_timer.timeout.connect(self._load_selected_detail)
         self._build()
         self.reload()
 
@@ -111,7 +126,11 @@ class TracePage(QWidget):
         layout.addWidget(self._body_container, 1)
 
     def reload(self):
-        """从 TraceStore 重新拉取最近的 Trace 列表并重渲染。"""
+        """从 TraceStore 重新拉取最近的 Trace 列表并增量渲染。"""
+        self._row_timer.stop()
+        self._detail_timer.stop()
+        self._pending_rows = []
+        self._pending_detail = False
         self._list.clear()
         self._detail.clear()
         if self._store is None or not getattr(self._store, "enabled", False):
@@ -120,33 +139,91 @@ class TracePage(QWidget):
             return
         self._traces = self._store.list_traces(limit=_MAX_TURNS)
         self._set_empty(not self._traces)
+        if not self._traces:
+            return
         for trace in self._traces:
-            self._add_row(trace)
-        if self._traces:
-            self._list.setCurrentRow(0)
+            item = QListWidgetItem()
+            item.setSizeHint(QSize(0, self._row_height))
+            self._list.addItem(item)
+            self._pending_rows.append((item, trace))
+        self._add_next_rows(initial=True)
+        self._list.setCurrentRow(0)
+
+    def _add_next_rows(self, *, initial: bool = False) -> None:
+        if not self._pending_rows:
+            self._row_timer.stop()
+            return
+        limit = self._INITIAL_ROWS if initial else self._ROW_BATCH_SIZE
+        elapsed = QElapsedTimer()
+        elapsed.start()
+        added = 0
+        while self._pending_rows and added < limit:
+            item, trace = self._pending_rows.pop(0)
+            self._add_row(trace, item)
+            added += 1
+            if not initial and elapsed.elapsed() >= self._ROW_TIME_BUDGET_MS:
+                break
+        if self._pending_rows and self.isVisible():
+            self._row_timer.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._pending_rows and not self._row_timer.isActive():
+            self._row_timer.start()
+        if self._pending_detail and not self._detail_timer.isActive():
+            self._detail_timer.start()
+
+    def hideEvent(self, event):
+        self._row_timer.stop()
+        self._detail_timer.stop()
+        super().hideEvent(event)
 
     def _set_empty(self, is_empty: bool, message: str = ""):
         self._empty.setText(message or t("settings.trace.empty"))
         self._empty.setVisible(is_empty)
         self._body_container.setVisible(not is_empty)
 
-    def _add_row(self, trace: dict):
-        item = QListWidgetItem()
+    def _add_row(self, trace: dict, item: QListWidgetItem | None = None):
+        if item is None:
+            item = QListWidgetItem()
+            self._list.addItem(item)
         widget = _make_trace_row(trace, self)
-        item.setSizeHint(widget.sizeHint())
-        self._list.addItem(item)
+        height = widget.sizeHint().height()
+        if height > 0:
+            self._row_height = height
+        item.setSizeHint(QSize(0, height))
         self._list.setItemWidget(item, widget)
 
     def _on_select(self, index: int):
         if index < 0 or index >= len(self._traces):
+            self._detail_timer.stop()
+            self._pending_detail = False
             self._detail.clear()
             self._export_btn.setEnabled(False)
             return
         self._export_btn.setEnabled(True)
         trace_id = self._traces[index].get("trace_id")
         if not trace_id:
+            self._detail_timer.stop()
+            self._pending_detail = False
+            return
+        self._pending_detail = True
+        if self.isVisible():
+            self._detail_timer.start(0)
+
+    def _load_selected_detail(self) -> None:
+        if not self._pending_detail:
+            return
+        self._pending_detail = False
+        index = self._list.currentRow()
+        if index < 0 or index >= len(self._traces):
+            return
+        trace_id = self._traces[index].get("trace_id")
+        if not trace_id:
             return
         data = self._store.get_trace(trace_id)
+        if index != self._list.currentRow() or index >= len(self._traces):
+            return
         self._detail.set_data(data)
 
     def _on_export(self):

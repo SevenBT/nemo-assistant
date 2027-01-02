@@ -33,14 +33,21 @@ class StickyNoteFeatures:
             editor.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
 
     def _set_pref(self, key, value):
-        self._save_position()
+        was_collapsed = bool(self._settings["collapsed"])
+        was_visible = self.isVisible()
         self._settings[key] = value
         if self._note_mgr:
-            self._settings = self._note_mgr.set_sticky_settings(self._note_id, **{key: value})
+            geo = self._edge_geometry or self.geometry()
+            updates = {key: value, "visible": was_visible, "width": geo.width()}
+            if not was_collapsed:
+                updates["height"] = geo.height()
+            self._settings = self._note_mgr.set_sticky_settings(self._note_id, **updates)
+            pos = geo.topLeft()
+            self._note_mgr.update_pin_position(self._note_id, pos.x(), pos.y())
         self._apply_settings()
         self.settings_changed.emit(self._note_id)
 
-    def _apply_settings(self):
+    def _apply_settings(self, *, theme_only: bool = False):
         from app.ui.sticky_note_window import _TITLE_H, _ink_colors, _note_palette
         self._applying_settings = True
         try:
@@ -50,22 +57,48 @@ class StickyNoteFeatures:
             color = palette[names.index(key)] if key in names else palette[(self._note_id or 1) % len(palette)] if key == "auto" else key
             if not QColor(color).isValid():
                 color = palette[0]
-            self._color = color
             ink, secondary, muted = _ink_colors(color)
-            self._container._color = color
-            self._container.update()
-            self._title_bar.refresh_colors(color)
-            self._content_edit.setStyleSheet(f"QTextEdit{{background:transparent;color:{ink};border:none;padding:8px 10px;font-size:{self._settings['font_size']}px}}")
-            self._content_edit.apply_text_color("#f3f3f3" if QColor(color).lightness() < 128 else "#252525")
-            self._content_edit.setReadOnly(self._settings["locked"])
+            font_size = self._settings["font_size"]
+            style_key = (color, ink, font_size)
+            if getattr(self, "_applied_style_key", None) != style_key:
+                self._applied_style_key = style_key
+                self._color = color
+                self._container._color = color
+                self._container.update()
+                self._title_bar.refresh_colors(color)
+                self._content_edit.setStyleSheet(
+                    f"QTextEdit{{background:transparent;color:{ink};border:none;padding:8px 10px;font-size:{font_size}px}}"
+                )
+                self._content_edit.apply_text_color(
+                    "#f3f3f3" if QColor(color).lightness() < 128 else "#252525"
+                )
+            if theme_only:
+                if not self._settings["collapsed"] and getattr(self, "_reminder_label", None) is not None:
+                    self.refresh_reminder()
+                return
+            locked = bool(self._settings["locked"])
+            if self._content_edit.isReadOnly() != locked:
+                self._content_edit.setReadOnly(locked)
             was_visible = self.isVisible()
-            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self._settings["top"])
-            if was_visible:
-                self.show()
-            self.setWindowOpacity(self._settings["opacity"] / 100)
-            self.setMinimumHeight(_TITLE_H if self._settings["collapsed"] else 120)
-            self._content_edit.setVisible(not self._settings["collapsed"])
-            self.resize(self._settings["width"], _TITLE_H if self._settings["collapsed"] else self._settings["height"])
+            top = bool(self._settings["top"])
+            has_top = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+            if has_top != top:
+                self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, top)
+                if was_visible:
+                    self.show()
+            opacity = self._settings["opacity"] / 100
+            if abs(self.windowOpacity() - opacity) > 1e-6:
+                self.setWindowOpacity(opacity)
+            collapsed = bool(self._settings["collapsed"])
+            min_height = _TITLE_H if collapsed else 120
+            if self.minimumHeight() != min_height:
+                self.setMinimumHeight(min_height)
+            if self._content_edit.isHidden() == (not collapsed):
+                self._content_edit.setVisible(not collapsed)
+            width = self._settings["width"]
+            height = _TITLE_H if collapsed else self._settings["height"]
+            if self.width() != width or self.height() != height:
+                self.resize(width, height)
             if not self._settings["edge"]:
                 self._edge_restore()
             self.refresh_reminder()

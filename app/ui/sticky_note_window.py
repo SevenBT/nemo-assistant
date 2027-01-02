@@ -265,6 +265,7 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
         self._edge_mutating = False
         self._menu_open = False
         self._applying_settings = False
+        self._app_filter_installed = False
         self._color = _next_color()
 
         # Resize state
@@ -375,15 +376,16 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
         if not self._dirty:
             return True
         note = self._note_mgr.get(self._note_id)
+        editor_html = None
         if note:
             # Stickies use rich text; regular notes keep their Markdown source
             # as plain text, just like the app's Markdown editor.
-            content = (
-                self._content_edit.toHtml()
-                if note.note_type == "sticky"
-                else self._content_edit.toPlainText()
-            )
-            if content == note.content or self._content_edit.toHtml() == self._saved_editor_content:
+            if note.note_type == "sticky":
+                editor_html = self._content_edit.toHtml()
+                content = editor_html
+            else:
+                content = self._content_edit.toPlainText()
+            if content == note.content or (editor_html or self._content_edit.toHtml()) == self._saved_editor_content:
                 self._dirty = False
                 self._content_edit.document().setModified(False)
                 return True
@@ -395,7 +397,7 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
                 self._title_bar._label.setText(t("sticky.saveFailed"))
                 return False
             self._last_content = content
-            self._saved_editor_content = self._content_edit.toHtml()
+            self._saved_editor_content = editor_html or self._content_edit.toHtml()
             self._dirty = False
             self._content_edit.document().setModified(False)
             self._title = note.title
@@ -422,6 +424,8 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
         """外部调用：更新浮窗内容（用于同步笔记面板的编辑）。"""
         if self._dirty:
             return
+        if content == self._last_content and title == self._title:
+            return
         if content != self._last_content:
             cursor = self._content_edit.textCursor().position()
             scroll = self._content_edit.verticalScrollBar().value()
@@ -435,8 +439,9 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
             self._content_edit.blockSignals(False)
             self._last_content = content
             self._saved_editor_content = self._content_edit.toHtml()
-        self._title = title
-        self._title_bar.set_title(title)
+        if title != self._title:
+            self._title = title
+            self._title_bar.set_title(title)
 
     def _toggle_always_on_top(self):
         """切换窗口置顶状态。"""
@@ -528,11 +533,22 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
             ny = y + h - nh
         self.setGeometry(nx, ny, nw, nh)
 
+    _FILTERED_EVENT_TYPES = frozenset((
+        QEvent.Type.Enter,
+        QEvent.Type.HoverEnter,
+        QEvent.Type.HoverMove,
+        QEvent.Type.MouseMove,
+        QEvent.Type.MouseButtonPress,
+        QEvent.Type.MouseButtonRelease,
+    ))
+
     def eventFilter(self, obj, event):
+        etype = event.type()
+        if etype not in self._FILTERED_EVENT_TYPES:
+            return False
         if not self.isVisible():
             self._clear_resize_cursor()
             return False
-        etype = event.type()
 
         if (
             etype in (QEvent.Type.Enter, QEvent.Type.HoverEnter, QEvent.Type.HoverMove)
@@ -610,12 +626,33 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
         return super().eventFilter(obj, event)
 
     def _install_resize_filter(self):
-        app = QApplication.instance()
-        if app:
-            app.installEventFilter(self)
         self._title_bar.installEventFilter(self)
         for child in self._title_bar.findChildren(QWidget):
             child.installEventFilter(self)
+
+    def _install_app_filter(self):
+        if self._app_filter_installed:
+            return
+        app = QApplication.instance()
+        if app:
+            app.installEventFilter(self)
+            self._app_filter_installed = True
+
+    def _remove_app_filter(self):
+        if not self._app_filter_installed:
+            return
+        app = QApplication.instance()
+        if app:
+            app.removeEventFilter(self)
+        self._app_filter_installed = False
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._install_app_filter()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._remove_app_filter()
 
     def moveEvent(self, event):
         """窗口移动时触发位置保存（防抖）。"""
@@ -637,9 +674,7 @@ class StickyNoteWindow(StickyNoteFeatures, QWidget):
         self._flush()
         self._save_position()
         self._clear_resize_cursor()
-        app = QApplication.instance()
-        if app:
-            app.removeEventFilter(self)
+        self._remove_app_filter()
         self.closed.emit()
         super().closeEvent(event)
 

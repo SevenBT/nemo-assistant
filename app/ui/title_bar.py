@@ -260,6 +260,8 @@ class TitleBar(QWidget):
         self._notes_assistant_shown = True
         self._canvas_ai_shown = True
         self._canvas_ai_available = False
+        self._resize_signature = None
+        self._module_layout_cache: dict[tuple, tuple] = {}
         self.setObjectName("titleBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedHeight(self._HEIGHT)
@@ -524,8 +526,18 @@ class TitleBar(QWidget):
         font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing)
         return font
 
+    @staticmethod
+    def _resize_if_needed(widget, width: int, height: int) -> None:
+        if widget.width() != width or widget.height() != height:
+            widget.setFixedSize(width, height)
+
     def _resize_navigation(self) -> None:
         width = max(1, self.width())
+        labels = tuple(button.text() for button in self._module_buttons.values())
+        signature = (width, labels)
+        if signature == self._resize_signature:
+            return
+        self._resize_signature = signature
         compact = width < self._COMPACT_WIDTH
         very_narrow = width < 360
         button_size = 24 if very_narrow else (28 if compact else 32)
@@ -537,22 +549,27 @@ class TitleBar(QWidget):
         caption_x = width - captions_total
         caption_y = (self._HEIGHT - caption_height) // 2
         for offset, button in enumerate(captions):
-            button.setFixedSize(caption_width, caption_height)
-            button.move(caption_x + offset * caption_width, caption_y)
+            self._resize_if_needed(button, caption_width, caption_height)
+            target_x = caption_x + offset * caption_width
+            if button.x() != target_x or button.y() != caption_y:
+                button.move(target_x, caption_y)
             button.raise_()
 
         button_y = (self._HEIGHT - button_size) // 2
         leading_x = 6
-        self._leading.setFixedSize(button_size, button_size)
-        self._leading.move(leading_x, button_y)
+        self._resize_if_needed(self._leading, button_size, button_size)
+        if self._leading.x() != leading_x or self._leading.y() != button_y:
+            self._leading.move(leading_x, button_y)
         self._leading.raise_()
 
         tools_width = button_size * 2 + 2
-        self._tools.setFixedSize(tools_width, button_size)
-        self._tools.setVisible(True)
+        self._resize_if_needed(self._tools, tools_width, button_size)
+        if self._tools.isHidden():
+            self._tools.setVisible(True)
         tools_caption_gap = 4 if very_narrow else (0 if width < 720 else 6)
         tools_x = width - captions_total - tools_width - tools_caption_gap
-        self._tools.move(tools_x, button_y)
+        if self._tools.x() != tools_x or self._tools.y() != button_y:
+            self._tools.move(tools_x, button_y)
         self._tools.raise_()
 
         # Reserve the assistant-toggle slot in every view so module tabs and
@@ -569,56 +586,68 @@ class TitleBar(QWidget):
         utility_width = button_size * 2 + 8
         utility_height = button_size + 6
         min_gap = 6 if compact else (8 if width < 720 else 24)
-        chosen_font = None
-        chosen_widths = None
-        budgets = (
-            right_edge - min_gap - utility_width - left_edge,
-            available_module_width,
+        layout_key = (
+            width, button_size, compact, very_narrow, min_width, module_gap,
+            module_padding, available_module_width, right_edge, left_edge,
+            min_gap, utility_width, labels,
         )
-        for budget in budgets:
-            if budget < 60:
-                continue
-            for pixel_size in range(17, 7, -1):
-                candidate = self._module_font_for_width(pixel_size)
-                widths = [
-                    max(min_width, QFontMetrics(candidate).horizontalAdvance(button.text()) + 4)
+        cached = self._module_layout_cache.get(layout_key)
+        if cached is None:
+            chosen_font = None
+            chosen_widths = None
+            budgets = (
+                right_edge - min_gap - utility_width - left_edge,
+                available_module_width,
+            )
+            for budget in budgets:
+                if budget < 60:
+                    continue
+                for pixel_size in range(17, 7, -1):
+                    candidate = self._module_font_for_width(pixel_size)
+                    widths = [
+                        max(min_width, QFontMetrics(candidate).horizontalAdvance(button.text()) + 4)
+                        for button in self._module_buttons.values()
+                    ]
+                    total = (
+                        sum(widths)
+                        + module_gap * max(0, len(widths) - 1)
+                        + module_padding
+                    )
+                    if total <= budget:
+                        chosen_font = candidate
+                        chosen_widths = widths
+                        break
+                if chosen_font is not None:
+                    break
+            if chosen_font is None or chosen_widths is None:
+                chosen_font = self._module_font_for_width(8)
+                chosen_widths = [
+                    max(min_width, QFontMetrics(chosen_font).horizontalAdvance(button.text()) + 4)
                     for button in self._module_buttons.values()
                 ]
-                total = (
-                    sum(widths)
-                    + module_gap * max(0, len(widths) - 1)
-                    + module_padding
-                )
-                if total <= budget:
-                    chosen_font = candidate
-                    chosen_widths = widths
-                    break
-            if chosen_font is not None:
-                break
-        if chosen_font is None or chosen_widths is None:
-            chosen_font = self._module_font_for_width(8)
-            chosen_widths = [
-                max(min_width, QFontMetrics(chosen_font).horizontalAdvance(button.text()) + 4)
-                for button in self._module_buttons.values()
-            ]
+            cached = (chosen_font, chosen_widths)
+            self._module_layout_cache[layout_key] = cached
+        chosen_font, chosen_widths = cached
+        module_height = self._MODULE_NAV_HEIGHT - module_padding
         for button, button_width in zip(self._module_buttons.values(), chosen_widths):
-            button.setFont(chosen_font)
-            button.setFixedSize(button_width, self._MODULE_NAV_HEIGHT - module_padding)
+            if button.font() != chosen_font:
+                button.setFont(chosen_font)
+            self._resize_if_needed(button, button_width, module_height)
         module_width = (
             sum(chosen_widths)
             + module_gap * max(0, len(chosen_widths) - 1)
             + module_padding
         )
-        self._module_nav.setFixedSize(module_width, self._MODULE_NAV_HEIGHT)
+        self._resize_if_needed(self._module_nav, module_width, self._MODULE_NAV_HEIGHT)
 
         for button in (
             self._chat_toggle, self._notes_toggle, self._canvas_toggle,
             self._notes_assistant_button, self._canvas_ai_button,
             self._sticky_button, self._screenshot_btn,
         ):
-            button.setFixedSize(button_size, button_size)
+            self._resize_if_needed(button, button_size, button_size)
 
-        self._utility_tools.setFixedSize(utility_width, utility_height)
+        self._resize_if_needed(self._utility_tools, utility_width, utility_height)
         utility_y = (self._HEIGHT - utility_height) // 2
         ideal_module_x = max(left_edge, (width - module_width) // 2)
         utility_x = right_edge - utility_width
@@ -627,17 +656,22 @@ class TitleBar(QWidget):
         if module_for_tools_x >= left_edge:
             module_x = min(ideal_module_x, module_for_tools_x)
             module_x = max(left_edge, module_x)
-            self._utility_tools.move(int(round(utility_x)), utility_y)
-            self._utility_tools.show()
+            target_utility_x = int(round(utility_x))
+            if (self._utility_tools.x() != target_utility_x
+                    or self._utility_tools.y() != utility_y):
+                self._utility_tools.move(target_utility_x, utility_y)
+            if self._utility_tools.isHidden():
+                self._utility_tools.show()
             self._utility_tools.raise_()
         else:
             module_max_x = right_edge - module_width
             module_x = min(max(ideal_module_x, left_edge), max(left_edge, module_max_x))
-            self._utility_tools.hide()
+            if not self._utility_tools.isHidden():
+                self._utility_tools.hide()
 
-        self._module_nav.move(
-            module_x, (self._HEIGHT - self._MODULE_NAV_HEIGHT) // 2
-        )
+        module_y = (self._HEIGHT - self._MODULE_NAV_HEIGHT) // 2
+        if self._module_nav.x() != module_x or self._module_nav.y() != module_y:
+            self._module_nav.move(module_x, module_y)
         self._module_nav.raise_()
 
     def resizeEvent(self, event):

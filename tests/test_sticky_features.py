@@ -243,6 +243,78 @@ def test_hide_restart_one_window_and_independent_display_settings(desktop, notes
     assert restored._content_edit.isReadOnly()
 
 
+def test_sticky_window_apply_settings_and_pref_writes_are_idempotent(
+    desktop, notes, qtbot, monkeypatch
+):
+    _panel, controller = desktop
+    note = notes.create("Probe", "<p>Hello</p>", "sticky")
+    window = controller.show_note(note.id)
+    qtbot.waitUntil(window.isVisible)
+    flag_calls = []
+    show_calls = []
+    original_flag = window.setWindowFlag
+    original_show = window.show
+    monkeypatch.setattr(
+        window, "setWindowFlag",
+        lambda *args: (flag_calls.append(args), original_flag(*args))[1],
+    )
+    monkeypatch.setattr(
+        window, "show",
+        lambda: (show_calls.append(True), original_show())[1],
+    )
+    window._apply_settings()
+    window._apply_settings()
+    assert flag_calls == []
+    assert show_calls == []
+
+    style_calls = []
+    original_style = window._content_edit.setStyleSheet
+    monkeypatch.setattr(
+        window._content_edit, "setStyleSheet",
+        lambda css: (style_calls.append(css), original_style(css))[1],
+    )
+    window._apply_settings(theme_only=True)
+    assert style_calls == []
+
+    settings_calls = []
+    pin_calls = []
+    real_settings = notes.set_sticky_settings
+    real_pin = notes.update_pin_position
+    monkeypatch.setattr(
+        notes, "set_sticky_settings",
+        lambda note_id, **kwargs: (
+            settings_calls.append(kwargs), real_settings(note_id, **kwargs)
+        )[1],
+    )
+    monkeypatch.setattr(
+        notes, "update_pin_position",
+        lambda *args, **kwargs: (
+            pin_calls.append(args), real_pin(*args, **kwargs)
+        )[1],
+    )
+    window._set_pref("color", "green")
+    assert len(settings_calls) == 1
+    assert settings_calls[0]["color"] == "green"
+    assert len(pin_calls) == 1
+    assert window._settings["color"] == "green"
+
+    settings_calls.clear()
+    pin_calls.clear()
+    flag_calls.clear()
+    show_calls.clear()
+    window._apply_settings(theme_only=True)
+    assert settings_calls == []
+    assert pin_calls == []
+    assert flag_calls == []
+    assert show_calls == []
+
+    assert window._app_filter_installed is True
+    window.hide()
+    assert window._app_filter_installed is False
+    window.show()
+    assert window._app_filter_installed is True
+
+
 def test_title_buttons_have_larger_targets_hand_cursor_and_theme_feedback(desktop, qtbot, monkeypatch):
     from PyQt6.QtWidgets import QApplication, QPushButton
     panel, controller = desktop

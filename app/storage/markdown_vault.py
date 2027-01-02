@@ -69,34 +69,90 @@ class MarkdownVault:
     def __init__(self, root: Path | str):
         self.root = Path(root).expanduser().resolve()
         self._lock = threading.RLock()
+        self._last_scan_failures: list[str] = []
 
     def list_notes(self) -> list[VaultNote]:
         """Recursively read Markdown files, excluding the vault trash."""
         return [self.read(path) for path in self.list_note_paths()]
 
+    @staticmethod
+    def _is_link_like(entry) -> bool:
+        """Treat symlinks and Windows junctions/directory links as links."""
+        if entry.is_symlink():
+            return True
+        is_junction = getattr(entry, "is_junction", None)
+        if is_junction is not None:
+            return bool(is_junction())
+        isjunction = getattr(os.path, "isjunction", None)
+        if isjunction is not None:
+            return bool(isjunction(entry.path))
+        return False
+
     def list_note_paths(self) -> list[Path]:
         """List safe Markdown paths without reading their bodies."""
+        self._last_scan_failures = []
         if not self.root.is_dir():
             return []
 
-        paths: list[Path] = []
-        for candidate in self.root.rglob("*"):
-            if not candidate.is_file() or candidate.suffix.lower() != ".md":
-                continue
+        found: list[tuple[str, Path]] = []
+        stack: list[tuple[Path, tuple[str, ...]]] = [(self.root, ())]
+        while stack:
+            directory, rel_parts = stack.pop()
             try:
-                resolved = self._safe_path(candidate)
-                relative = resolved.relative_to(self.root)
-            except (OSError, VaultPathError, ValueError):
+                with os.scandir(directory) as entries:
+                    scanned = list(entries)
+            except OSError:
+                self._last_scan_failures.append(
+                    PurePosixPath(*rel_parts).as_posix() if rel_parts else ""
+                )
                 continue
-            if self._is_trash_relative(relative):
-                continue
-            if _ASSETS_NAME in relative.parts:
-                continue
-            if any(part.startswith(_TRANSACTION_PREFIX) for part in relative.parts):
-                continue
-            paths.append(resolved)
+            for entry in scanned:
+                name = entry.name
+                parts = (*rel_parts, name)
+                try:
+                    if self._is_link_like(entry):
+                        # Never recurse through directory symlinks/junctions; only
+                        # regular Markdown targets that stay inside the vault.
+                        try:
+                            resolved = self._safe_path(entry.path)
+                        except (OSError, ValueError, RuntimeError):
+                            continue
+                        try:
+                            if resolved.is_dir() or not resolved.is_file():
+                                continue
+                        except OSError:
+                            continue
+                        if resolved.suffix.lower() != ".md":
+                            continue
+                        if self._excluded_note_parts(parts):
+                            continue
+                        found.append((PurePosixPath(*parts).as_posix(), resolved))
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if name == _ASSETS_NAME or name.startswith(_TRANSACTION_PREFIX):
+                            continue
+                        if not rel_parts and name == _TRASH_NAME:
+                            continue
+                        stack.append((Path(entry.path), parts))
+                        continue
+                    if not entry.is_file(follow_symlinks=False) or not name.lower().endswith(".md"):
+                        continue
+                except OSError:
+                    self._last_scan_failures.append(PurePosixPath(*parts).as_posix())
+                    continue
+                if self._excluded_note_parts(parts):
+                    continue
+                found.append((PurePosixPath(*parts).as_posix(), Path(entry.path)))
+        found.sort(key=lambda pair: pair[0].casefold())
+        return [path for _, path in found]
 
-        return sorted(paths, key=lambda path: self.relative_path(path).casefold())
+    @staticmethod
+    def _excluded_note_parts(parts: tuple[str, ...]) -> bool:
+        if parts and parts[0] == _TRASH_NAME:
+            return True
+        if _ASSETS_NAME in parts:
+            return True
+        return any(part.startswith(_TRANSACTION_PREFIX) for part in parts)
 
     def scan(self) -> list[VaultNote]:
         """Compatibility name for recursively scanning the vault."""

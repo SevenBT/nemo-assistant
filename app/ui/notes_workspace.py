@@ -406,6 +406,8 @@ class NotesWorkspace(QWidget):
         self._tree_notes: dict[int, tuple[str, str]] = {}
         self._folder_tree_items: dict[str, QTreeWidgetItem] = {}
         self._note_tree_items: dict[int, QTreeWidgetItem] = {}
+        self._outline_signature: tuple | None = None
+        self._outline_dirty = True
         self._favorite_entries: tuple = ()
         self._note_context_menus = {}
         self._favorite_note_ids: set[int] = set()
@@ -898,42 +900,183 @@ class NotesWorkspace(QWidget):
         expanded = {
             path for path, item in self._folder_tree_items.items() if same_vault and item.isExpanded()
         }
+
+        def folder_chain(path: str) -> list[str]:
+            if not path:
+                return []
+            parts = PurePosixPath(path).parts
+            return [PurePosixPath(*parts[:index]).as_posix() for index in range(1, len(parts) + 1)]
+
+        desired_folders: set[str] = set()
+        folder_parents: dict[str, str] = {}
+        for path in folders:
+            for key in folder_chain(path):
+                desired_folders.add(key)
+        note_parent: dict[int, str] = {}
+        for note in snapshot.visible_notes:
+            if not isinstance(note.id, int):
+                continue
+            parent = PurePosixPath(note.source_path or f"{note.title}.md").parent.as_posix()
+            if parent == ".":
+                parent = ""
+            note_parent[note.id] = parent
+            for key in folder_chain(parent):
+                desired_folders.add(key)
+        for path in desired_folders:
+            parent_path = PurePosixPath(path).parent.as_posix()
+            folder_parents[path] = "" if parent_path == "." else parent_path
+
+        def detach(item: QTreeWidgetItem) -> None:
+            parent = item.parent()
+            if parent is not None:
+                parent.removeChild(item)
+                return
+            index = tree.indexOfTopLevelItem(item)
+            if index >= 0:
+                tree.takeTopLevelItem(index)
+
         tree.setUpdatesEnabled(False)
         tree.blockSignals(True)
+        structure_changed = False
         try:
-            tree.clear()
-            self._folder_tree_items.clear()
-            self._note_tree_items.clear()
+            # 1. Drop notes that are no longer visible.
+            for note_id in [key for key in self._note_tree_items if key not in notes]:
+                detach(self._note_tree_items.pop(note_id))
+                structure_changed = True
 
-            def ensure_folder(path: PurePosixPath) -> QTreeWidgetItem | None:
-                if not path.parts:
+            # 2. Drop stale folders from deepest to shallowest, keeping any
+            # surviving children that will be re-parented below.
+            surviving_folder_ids = {
+                id(item) for path, item in self._folder_tree_items.items() if path in desired_folders
+            }
+            stale_paths = sorted(
+                (path for path in self._folder_tree_items if path not in desired_folders),
+                key=lambda value: value.count("/"),
+                reverse=True,
+            )
+            for path in stale_paths:
+                item = self._folder_tree_items.pop(path)
+                for index in range(item.childCount() - 1, -1, -1):
+                    child = item.child(index)
+                    kind = child.data(0, _ROLE_KIND)
+                    keep = False
+                    if kind == "note":
+                        keep = child.data(0, _ROLE_NOTE_ID) in notes
+                    elif kind == "folder":
+                        keep = id(child) in surviving_folder_ids
+                    if keep:
+                        taken = item.takeChild(index)
+                        tree.addTopLevelItem(taken)
+                    else:
+                        item.takeChild(index)
+                detach(item)
+                structure_changed = True
+
+            # 3. Reuse or create folder items.
+            def ensure_folder(path: str) -> QTreeWidgetItem | None:
+                if not path:
                     return None
-                key = path.as_posix()
-                item = self._folder_tree_items.get(key)
-                if item is None:
-                    parent = ensure_folder(path.parent)
-                    folder_id, name = folders.get(key, (None, path.name))
-                    item = QTreeWidgetItem([name])
-                    item.setData(0, _ROLE_NOTE_ID, folder_id)
-                    item.setData(0, _ROLE_KIND, "folder")
-                    (parent.addChild if parent else tree.addTopLevelItem)(item)
-                    self._folder_tree_items[key] = item
+                item = self._folder_tree_items.get(path)
+                if item is not None:
+                    return item
+                parent_item = ensure_folder(folder_parents.get(path, ""))
+                folder_id, name = folders.get(path, (None, PurePosixPath(path).name))
+                item = QTreeWidgetItem([name])
+                item.setData(0, _ROLE_NOTE_ID, folder_id)
+                item.setData(0, _ROLE_KIND, "folder")
+                if parent_item is not None:
+                    parent_item.addChild(item)
+                else:
+                    tree.addTopLevelItem(item)
+                self._folder_tree_items[path] = item
                 return item
 
-            for path in sorted(folders, key=lambda value: (value.count("/"), value.casefold())):
-                ensure_folder(PurePosixPath(path))
-            for note in sorted(
-                snapshot.visible_notes, key=lambda item: (item.source_path or item.title).casefold(),
-            ):
-                parent = ensure_folder(PurePosixPath(note.source_path or f"{note.title}.md").parent)
-                item = self._make_note_item(note)
-                (parent.addChild if parent else tree.addTopLevelItem)(item)
-                self._note_tree_items[note.id] = item
-            tree.setCurrentItem(self._note_tree_items.get(self._current_note_id))
+            for path in sorted(desired_folders, key=lambda value: (value.count("/"), value.casefold())):
+                ensure_folder(path)
+            for path in sorted(desired_folders, key=lambda value: (value.count("/"), value.casefold())):
+                item = self._folder_tree_items[path]
+                folder_id, name = folders.get(path, (None, PurePosixPath(path).name))
+                if item.text(0) != name:
+                    item.setText(0, name)
+                if item.data(0, _ROLE_NOTE_ID) != folder_id:
+                    item.setData(0, _ROLE_NOTE_ID, folder_id)
+
+            # 4. Reuse or create note items.
+            sorted_notes = sorted(
+                snapshot.visible_notes,
+                key=lambda item: (item.source_path or item.title).casefold(),
+            )
+            for note in sorted_notes:
+                if not isinstance(note.id, int):
+                    continue
+                item = self._note_tree_items.get(note.id)
+                if item is None:
+                    item = self._make_note_item(note)
+                    self._note_tree_items[note.id] = item
+                    parent_item = self._folder_tree_items.get(note_parent[note.id])
+                    if parent_item is not None:
+                        parent_item.addChild(item)
+                    else:
+                        tree.addTopLevelItem(item)
+                    structure_changed = True
+                else:
+                    if item.text(0) != note.title:
+                        item.setText(0, note.title)
+                    tooltip = note.source_path or ""
+                    if item.toolTip(0) != tooltip:
+                        item.setToolTip(0, tooltip)
+
+            # 5. Place every item in its desired parent and sibling order.
+            children: dict[str, list[QTreeWidgetItem]] = {}
+            for path in sorted(desired_folders, key=lambda value: (value.count("/"), value.casefold())):
+                parent_path = folder_parents.get(path, "")
+                children.setdefault(parent_path, []).append(self._folder_tree_items[path])
+            for note in sorted_notes:
+                if not isinstance(note.id, int):
+                    continue
+                children.setdefault(note_parent[note.id], []).append(self._note_tree_items[note.id])
+
+            for parent_path, desired_items in children.items():
+                parent_item = self._folder_tree_items.get(parent_path) if parent_path else None
+                for index, child in enumerate(desired_items):
+                    current_parent = child.parent()
+                    if current_parent is not parent_item:
+                        if current_parent is not None:
+                            current_parent.removeChild(child)
+                        else:
+                            top_index = tree.indexOfTopLevelItem(child)
+                            if top_index >= 0:
+                                tree.takeTopLevelItem(top_index)
+                        if parent_item is not None:
+                            parent_item.insertChild(index, child)
+                        else:
+                            tree.insertTopLevelItem(index, child)
+                        structure_changed = True
+                    else:
+                        current_index = (
+                            parent_item.indexOfChild(child) if parent_item is not None
+                            else tree.indexOfTopLevelItem(child)
+                        )
+                        if current_index != index:
+                            if parent_item is not None:
+                                taken = parent_item.takeChild(current_index)
+                                parent_item.insertChild(index, taken)
+                            else:
+                                taken = tree.takeTopLevelItem(current_index)
+                                tree.insertTopLevelItem(index, taken)
+                            structure_changed = True
+
+            current_item = self._note_tree_items.get(self._current_note_id)
+            if tree.currentItem() is not current_item:
+                tree.setCurrentItem(current_item)
             for path in expanded.intersection(self._folder_tree_items):
-                self._folder_tree_items[path].setExpanded(True)
-            tree.doItemsLayout()
-            scrollbar.setValue(scroll_value)
+                item = self._folder_tree_items[path]
+                if not item.isExpanded():
+                    item.setExpanded(True)
+            if structure_changed:
+                tree.doItemsLayout()
+            if scrollbar.value() != scroll_value or not same_vault:
+                scrollbar.setValue(scroll_value)
         finally:
             tree.blockSignals(False)
             tree.setUpdatesEnabled(True)
@@ -965,14 +1108,26 @@ class NotesWorkspace(QWidget):
         return None
 
     def _refresh_outline(self) -> None:
+        if not self._current_note_id:
+            signature = (None, ())
+        else:
+            from app.content.wiki_links import extract_headings
+
+            signature = (
+                self._current_note_id,
+                tuple(extract_headings(self._draft_content)),
+            )
+        self._outline_dirty = False
+        if signature == self._outline_signature:
+            return
+        self._outline_signature = signature
         self._outline_list.clear()
         if not self._current_note_id:
             return
-        from app.content.wiki_links import extract_headings
 
         parents: list[QTreeWidgetItem] = []
         occurrences: dict[str, int] = {}
-        for level, heading in extract_headings(self._draft_content):
+        for level, heading in signature[1]:
             item = QTreeWidgetItem([heading])
             item.setData(0, _ROLE_KIND, "heading")
             item.setData(0, _ROLE_NOTE_ID, (heading, occurrences.get(heading, 0)))
@@ -1071,7 +1226,7 @@ class NotesWorkspace(QWidget):
         self._schedule_workspace_state_save()
 
     def _on_navigation_changed(self, index: int) -> None:
-        if index == 2:
+        if index == 2 and self._outline_dirty:
             self._refresh_outline()
 
     def _on_outline_activated(self, item: QTreeWidgetItem, _column: int) -> None:

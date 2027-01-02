@@ -299,8 +299,11 @@ class NotesWorkspaceCoordinator:
             note_id = workspace._note_tabs.tabData(tab_index)
             note = note_by_id.get(note_id)
             if note is not None:
-                workspace._note_tabs.setTabText(tab_index, note.title)
-                workspace._note_tabs.setTabToolTip(tab_index, note.source_path or "")
+                if workspace._note_tabs.tabText(tab_index) != note.title:
+                    workspace._note_tabs.setTabText(tab_index, note.title)
+                tooltip = note.source_path or ""
+                if workspace._note_tabs.tabToolTip(tab_index) != tooltip:
+                    workspace._note_tabs.setTabToolTip(tab_index, tooltip)
         removed_tabs = False
         for note_id in list(workspace._open_note_ids):
             if note_id not in note_by_id and note_id != workspace._current_note_id:
@@ -327,8 +330,12 @@ class NotesWorkspaceCoordinator:
             workspace._favorite_entries = favorite_entries
 
         vault_dir = workspace._mgr.vault_dir
-        workspace._vault_label.setText(vault_dir.name or str(vault_dir))
-        workspace._vault_label.setToolTip(str(vault_dir))
+        vault_label = vault_dir.name or str(vault_dir)
+        if workspace._vault_label.text() != vault_label:
+            workspace._vault_label.setText(vault_label)
+        vault_tooltip = str(vault_dir)
+        if workspace._vault_label.toolTip() != vault_tooltip:
+            workspace._vault_label.setToolTip(vault_tooltip)
         if workspace._tabs_restore_pending:
             first_note = min(notes, key=lambda note: (note.source_path or note.title).casefold(), default=None)
             workspace._restore_tabs(
@@ -685,6 +692,9 @@ class NotesWorkspaceCoordinator:
         workspace._assistant.set_prompt(workspace._prompt_by_note.get(note.id, ""))
         workspace._favorite_button.setChecked(note.id in workspace._favorite_note_ids)
         workspace._update_favorite_button()
+        workspace._outline_dirty = True
+        if workspace._navigation.currentIndex() == 2:
+            workspace._refresh_outline()
         workspace._set_note_available(True)
 
     def _clear_note(self) -> None:
@@ -706,6 +716,9 @@ class NotesWorkspaceCoordinator:
         workspace._assistant.set_prompt("")
         workspace._favorite_button.setChecked(False)
         workspace._update_favorite_button()
+        workspace._outline_dirty = True
+        if workspace._navigation.currentIndex() == 2:
+            workspace._refresh_outline()
         workspace._set_note_available(False)
 
     def _on_editor_content_changed(
@@ -739,7 +752,10 @@ class NotesWorkspaceCoordinator:
             workspace._status.setText("未保存")
             if not workspace._note_move_pending:
                 workspace._save_timer.start()
-        workspace._refresh_outline()
+        if workspace._navigation.currentIndex() == 2:
+            workspace._refresh_outline()
+        else:
+            workspace._outline_dirty = True
 
     def _autosave_current(self) -> None:
         workspace = self._workspace

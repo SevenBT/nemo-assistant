@@ -127,3 +127,52 @@ def test_canvas_library_title_menu_renames_and_deletes_selected_canvas(qtbot, tm
         assert check()
 
     assert library._list_empty.text() == t("canvas.library.noDocuments")
+
+
+def test_canvas_library_reuses_items_across_refresh_filter_and_return(
+    qtbot, tmp_path,
+):
+    from PyQt6.QtCore import Qt as QtEnums
+
+    store = CanvasDocumentStore(tmp_path / "documents")
+    first = store.create("First canvas")
+    second = store.create("Second canvas")
+    third = store.create("Third canvas")
+    library = CanvasLibrary(store=store, dist_dir=tmp_path / "missing")
+    qtbot.addWidget(library)
+    library.resize(850, 510)
+    library.show()
+    qtbot.waitUntil(library.isVisible)
+
+    def items_by_id():
+        return {
+            library._documents.item(row).data(QtEnums.ItemDataRole.UserRole):
+                library._documents.item(row)
+            for row in range(library._documents.count())
+        }
+
+    original = items_by_id()
+    assert set(original) == {first.document_id, second.document_id, third.document_id}
+    library._refresh()
+    assert all(items_by_id()[key] is item for key, item in original.items())
+
+    renamed = store.rename(first.document_id, "Renamed canvas")
+    library._refresh()
+    after_rename = items_by_id()
+    assert after_rename[first.document_id] is original[first.document_id]
+    assert after_rename[second.document_id] is original[second.document_id]
+    assert after_rename[third.document_id] is original[third.document_id]
+    assert after_rename[first.document_id].text().startswith("Renamed canvas")
+    assert renamed.title == "Renamed canvas"
+
+    library._search.setText("Second")
+    assert library._documents.count() == 1
+    assert library._selected_id() == second.document_id
+    library._search.setText("")
+    assert library._documents.count() == 3
+    assert all(items_by_id()[key] is item for key, item in original.items())
+
+    library.hide()
+    library.show()
+    qtbot.wait(30)
+    assert all(items_by_id()[key] is item for key, item in original.items())

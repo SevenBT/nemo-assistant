@@ -828,3 +828,80 @@ def test_workspace_state_restores_tabs_favorites_and_recent_notes(qtbot, tmp_pat
     assert reopened._recent_note_ids[:2] == [second.id, first.id]
     reopened.shutdown()
     reopened.close()
+
+
+def test_note_tree_incremental_refresh_handles_rename_delete_and_keeps_state(
+    qtbot, notes,
+):
+    folder = notes.create_folder("Folder")
+    first = notes.create("First", folder_id=folder.id)
+    second = notes.create("Second", folder_id=folder.id)
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._refresh_notes()
+    folder_item = workspace._folder_tree_items["Folder"]
+    folder_item.setExpanded(True)
+    first_item = workspace._note_tree_items[first.id]
+    workspace._note_list.setCurrentItem(first_item)
+
+    notes.update(first.id, "First renamed", "Updated")
+    notes.delete(second.id)
+    added = notes.create("Added", folder_id=folder.id)
+    workspace._refresh_notes()
+
+    assert workspace._folder_tree_items["Folder"] is folder_item
+    assert folder_item.isExpanded()
+    assert workspace._note_tree_items[first.id] is first_item
+    assert first_item.text(0) == "First renamed"
+    assert second.id not in workspace._note_tree_items
+    assert workspace._note_tree_items[added.id].parent() is folder_item
+    assert workspace._note_list.currentItem() is first_item
+    workspace.close()
+
+
+def test_outline_refreshes_lazily_and_skips_rebuild_for_unchanged_headings(
+    qtbot, notes, monkeypatch,
+):
+    from app.content import wiki_links
+
+    note = notes.create("Document", "# One\n## Two\nBody")
+    workspace = NotesWorkspace(None, notes, llm_gateway=None)
+    qtbot.addWidget(workspace)
+    workspace._refresh_notes()
+    workspace._current_note_id = note.id
+    workspace._draft_content = "# One\n## Two\nBody"
+    workspace._navigation.setCurrentIndex(0)
+    calls = []
+    original = wiki_links.extract_headings
+    monkeypatch.setattr(
+        wiki_links, "extract_headings",
+        lambda content: (calls.append(content), original(content))[1],
+    )
+    workspace._outline_signature = None
+    workspace._outline_dirty = True
+
+    workspace._on_editor_content_changed(
+        "# One\n## Two\nBody", workspace._editor_revision + 1,
+    )
+    assert calls == []
+    assert workspace._outline_dirty
+    assert workspace._outline_list.topLevelItemCount() == 0
+
+    workspace._navigation.setCurrentIndex(2)
+    assert len(calls) == 1
+    assert not workspace._outline_dirty
+    top = workspace._outline_list.topLevelItem(0)
+    assert top.text(0) == "One"
+    assert top.child(0).text(0) == "Two"
+
+    calls.clear()
+    workspace._navigation.setCurrentIndex(0)
+    workspace._navigation.setCurrentIndex(2)
+    assert calls == []
+
+    workspace._on_editor_content_changed(
+        "# One\n## Two\nChanged body", workspace._editor_revision + 1,
+    )
+    assert len(calls) == 1
+    assert workspace._outline_list.topLevelItem(0) is top
+    workspace.close()
