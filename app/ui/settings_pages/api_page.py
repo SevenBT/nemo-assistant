@@ -4,6 +4,7 @@
 切换默认模型即切换供应商。
 """
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -37,7 +38,24 @@ class ApiPage(QScrollArea):
         super().__init__(parent)
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._ll_provider_loaded: dict[str, bool] = {}
+        self._ll_provider_dirty: dict[str, bool] = {}
+        self._ll_provider_loaded_text: dict[str, str] = {}
+        self._pending_key_providers: list[str] = []
+        self._key_timer = QTimer(self)
+        self._key_timer.setSingleShot(True)
+        self._key_timer.setInterval(1)
+        self._key_timer.timeout.connect(self._load_next_provider_key)
         self._build()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._pending_key_providers and not self._key_timer.isActive():
+            self._key_timer.start()
+
+    def hideEvent(self, event):
+        self._key_timer.stop()
+        super().hideEvent(event)
 
     def _build(self):
         container = QWidget()
@@ -166,8 +184,10 @@ class ApiPage(QScrollArea):
         return handler
 
     def save(self):
-        """供设置窗口在确定/关闭时统一调用，兜底未失焦的系统提示词编辑框。"""
+        """供设置窗口在确定/关闭时统一调用，兜底未失焦的系统提示词与密钥编辑框。"""
         cfg.set(cfg.systemPrompt, self._system_prompt.toPlainText().strip())
+        for provider in list(self._ll_provider_keys):
+            self._commit_provider_key(provider)
 
     # ── Event handlers ──
 
@@ -212,6 +232,12 @@ class ApiPage(QScrollArea):
             provider: widget.text()
             for provider, widget in self._ll_provider_keys.items()
         }
+        previous_loaded = dict(self._ll_provider_loaded)
+        previous_dirty = dict(self._ll_provider_dirty)
+        previous_loaded_text = dict(self._ll_provider_loaded_text)
+        previous_providers = set(self._ll_provider_keys)
+        self._key_timer.stop()
+        self._pending_key_providers = []
         while self._ll_key_layout.count():
             item = self._ll_key_layout.takeAt(0)
             widget = item.widget()
@@ -219,6 +245,9 @@ class ApiPage(QScrollArea):
                 widget.deleteLater()
 
         self._ll_provider_keys = {}
+        self._ll_provider_loaded = {}
+        self._ll_provider_dirty = {}
+        self._ll_provider_loaded_text = {}
         providers = sorted({
             m.get("provider", "").strip()
             for m in models
@@ -227,14 +256,82 @@ class ApiPage(QScrollArea):
         for provider in providers:
             key_input = QLineEdit()
             key_input.setEchoMode(QLineEdit.EchoMode.Password)
-            key_input.setText(cached_values.get(provider, get_litellm_provider_api_key(provider)))
+            key_input.setText(cached_values.get(provider, ""))
             key_input.setPlaceholderText(t("settings.api.providerKeyPlaceholder", provider=provider.capitalize()))
+            key_input.textEdited.connect(
+                lambda _text, p=provider: self._ll_provider_dirty.__setitem__(p, True)
+            )
             key_input.editingFinished.connect(
-                lambda p=provider, w=key_input: set_litellm_provider_api_key(p, w.text().strip())
+                lambda p=provider: self._commit_provider_key(p)
             )
             self._ll_provider_keys[provider] = key_input
             self._ll_key_layout.addRow(f"{provider.capitalize()}:", key_input)
+            was_loaded = provider in previous_providers and previous_loaded.get(provider, False)
+            was_dirty = provider in previous_providers and previous_dirty.get(provider, False)
+            if not was_loaded and not was_dirty and cached_values.get(provider):
+                # Preserve an uncommitted typed value across a model refresh.
+                was_dirty = True
+            self._ll_provider_loaded[provider] = was_loaded
+            self._ll_provider_dirty[provider] = was_dirty
+            self._ll_provider_loaded_text[provider] = (
+                previous_loaded_text.get(provider, "") if was_loaded else ""
+            )
+            if not was_loaded and not was_dirty:
+                self._pending_key_providers.append(provider)
         self._ll_key_group.setVisible(bool(providers))
+        if self._pending_key_providers and self.isVisible():
+            self._key_timer.start()
+
+    def _commit_provider_key(self, provider: str) -> None:
+        """Persist an explicit edit without turning an unloaded blank field into a delete."""
+        widget = self._ll_provider_keys.get(provider)
+        if widget is None:
+            return
+        text = widget.text().strip()
+        loaded = self._ll_provider_loaded.get(provider, False)
+        dirty = self._ll_provider_dirty.get(provider, False)
+        if loaded:
+            if text == self._ll_provider_loaded_text.get(provider, ""):
+                self._ll_provider_dirty[provider] = False
+                return
+            set_litellm_provider_api_key(provider, text)
+            self._ll_provider_loaded_text[provider] = text
+            self._ll_provider_dirty[provider] = False
+        elif dirty and text:
+            # The user entered a replacement before the lazy read finished.
+            set_litellm_provider_api_key(provider, text)
+            self._ll_provider_loaded[provider] = True
+            self._ll_provider_loaded_text[provider] = text
+            self._ll_provider_dirty[provider] = False
+            self._pending_key_providers = [
+                p for p in self._pending_key_providers if p != provider
+            ]
+        elif dirty:
+            # Cleared while still unloaded: the stored key was never shown, so keep it
+            # and let the deferred read restore the displayed value.
+            self._ll_provider_dirty[provider] = False
+            if provider not in self._pending_key_providers:
+                self._pending_key_providers.append(provider)
+            if self.isVisible() and not self._key_timer.isActive():
+                self._key_timer.start()
+
+    def _load_next_provider_key(self):
+        if not self._pending_key_providers:
+            return
+        provider = self._pending_key_providers.pop(0)
+        widget = self._ll_provider_keys.get(provider)
+        if widget is not None and not self._ll_provider_loaded.get(provider, False):
+            if self._ll_provider_dirty.get(provider, False) or widget.text():
+                # Never overwrite in-progress user input with a delayed keyring read.
+                pass
+            else:
+                value = get_litellm_provider_api_key(provider)
+                if not self._ll_provider_dirty.get(provider, False) and not widget.text():
+                    widget.setText(value)
+                self._ll_provider_loaded[provider] = True
+                self._ll_provider_loaded_text[provider] = value
+        if self._pending_key_providers and self.isVisible():
+            self._key_timer.start()
 
     def _add_ll_model_from_template(self):
         if LiteLLMTemplateDialog(self).exec():

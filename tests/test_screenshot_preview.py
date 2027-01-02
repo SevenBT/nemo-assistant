@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, Qt
-from PyQt6.QtGui import QColor, QMouseEvent, QPainter, QPixmap
+from PyQt6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication
 
 from app.content.ocr_engine import OcrEngineService
@@ -82,3 +82,75 @@ def test_mixed_dpi_preview_preserves_cross_screen_crop(qtbot, monkeypatch):
     with qtbot.waitSignal(overlay.closed):
         overlay._on_action("save")
     assert results == [(original_crop, False, False)]
+
+
+def test_grab_rect_reuses_single_screen_pixmap_without_copy(qtbot, monkeypatch):
+    overlay = ScreenshotOverlay(ocr_engine_service=OcrEngineService())
+    qtbot.addWidget(overlay)
+    rect = QRect(0, 0, 200, 100)
+    calls = []
+    grabbed = QPixmap(300, 150)
+    grabbed.fill(QColor("#00c8ff"))
+    grabbed.setDevicePixelRatio(1.5)
+    screen = SimpleNamespace(
+        geometry=lambda: rect,
+        devicePixelRatio=lambda: 1.5,
+        grabWindow=lambda *args: calls.append(args) or grabbed,
+    )
+    monkeypatch.setattr(QApplication, "screens", lambda: [screen])
+
+    first = overlay._grab_rect(rect)
+    assert calls == [(0, 0, 0, 200, 100)]
+    assert first.cacheKey() == grabbed.cacheKey()
+    assert first.devicePixelRatio() == 1.5
+
+    mismatched = QPixmap(200, 100)
+    mismatched.fill(QColor("#00c8ff"))
+    screen_mismatch = SimpleNamespace(
+        geometry=lambda: rect,
+        devicePixelRatio=lambda: 1.5,
+        grabWindow=lambda *args: calls.append(args) or mismatched,
+    )
+    monkeypatch.setattr(QApplication, "screens", lambda: [screen_mismatch])
+    copied = overlay._grab_rect(rect)
+    assert copied.cacheKey() != mismatched.cacheKey()
+    assert (copied.width(), copied.height()) == (300, 150)
+    assert copied.devicePixelRatio() == 1.5
+    assert calls[-1] == (0, 0, 0, 200, 100)
+    overlay.close()
+
+
+def test_overlay_dimmed_cache_reuses_and_invalidates_and_paints_only_clip(
+    qtbot,
+):
+    overlay = ScreenshotOverlay(ocr_engine_service=OcrEngineService())
+    qtbot.addWidget(overlay)
+    assert overlay._guide_fade.duration() == 160
+    frozen = QPixmap(40, 40)
+    frozen.fill(QColor("#ffffff"))
+    overlay._frozen = frozen
+    assert overlay._ensure_dimmed_cache() is True
+    first_cache = overlay._frozen_dimmed
+    assert not first_cache.isNull()
+    assert overlay._dimmed_source_key == int(frozen.cacheKey())
+    assert overlay._ensure_dimmed_cache() is True
+    assert overlay._frozen_dimmed is first_cache
+
+    replacement = QPixmap(40, 40)
+    replacement.fill(QColor("#ffffff"))
+    overlay._frozen = replacement
+    assert overlay._ensure_dimmed_cache() is True
+    assert overlay._dimmed_source_key == int(replacement.cacheKey())
+    assert overlay._frozen_dimmed.cacheKey() != first_cache.cacheKey()
+
+    canvas = QImage(40, 40, QImage.Format.Format_ARGB32_Premultiplied)
+    canvas.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(canvas)
+    overlay._paint_preview(painter, QRect(0, 0, 40, 40), QRect(0, 0, 20, 40))
+    painter.end()
+    assert canvas.pixelColor(5, 20).alpha() > 0
+    assert canvas.pixelColor(35, 20).alpha() == 0
+    overlay._frozen = QPixmap()
+    overlay._frozen_dimmed = QPixmap()
+    overlay._dimmed_source_key = None
+    overlay.close()

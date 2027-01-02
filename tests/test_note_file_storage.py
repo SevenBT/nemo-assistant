@@ -1,4 +1,6 @@
+import os
 import sqlite3
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -566,3 +568,109 @@ def test_switching_vault_rebuilds_the_markdown_index_from_the_target(tmp_path):
     assert imported.title == "Imported"
     assert imported.content == "Loaded from the target vault"
     assert notes.get_notes() == [imported]
+
+
+def _make_dir_link(link: Path, target: Path) -> None:
+    if os.name == "nt":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            pytest.skip("Directory junction creation is unavailable")
+        return
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Directory symlink creation is unavailable")
+
+
+def _remove_dir_link(path: Path) -> None:
+    if os.name == "nt":
+        os.rmdir(path)
+    else:
+        path.unlink()
+
+
+def test_vault_scan_skips_outside_links_junctions_and_loops(tmp_path):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"), vault_dir=tmp_path / "vault")
+    folder = notes.create_folder("Inside")
+    note = notes.create("Inside note", "Body", folder_id=folder.id)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.md").write_text("private", encoding="utf-8")
+    external_link = notes.vault_dir / "external"
+    loop_link = notes.vault_dir / "loop"
+    created: list[Path] = []
+    try:
+        _make_dir_link(external_link, outside)
+        created.append(external_link)
+        _make_dir_link(loop_link, notes.vault_dir)
+        created.append(loop_link)
+
+        listed = [path.relative_to(notes.vault_dir).as_posix() for path in notes.vault.list_note_paths()]
+        assert listed == [note.source_path]
+
+        notes.sync_vault()
+        assert {item.id for item in notes.get_notes()} == {note.id}
+        assert [item.title for item in notes.get_notes()] == ["Inside note"]
+        assert {folder.path for folder in notes.get_folders()} == {"Inside"}
+    finally:
+        for link in reversed(created):
+            _remove_dir_link(link)
+
+
+def test_sync_preserves_folders_and_notes_when_part_scan_fails(tmp_path, monkeypatch):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"), vault_dir=tmp_path / "vault")
+    parent = notes.create_folder("Work")
+    child = notes.create_folder("Sub", parent.id)
+    note = notes.create("Entry", "Body", folder_id=child.id)
+    failing_dir = notes.vault_dir / "Work" / "Sub"
+
+    original_scandir = os.scandir
+
+    def failing_scandir(path):
+        try:
+            candidate = Path(path)
+            if candidate.resolve() == failing_dir.resolve():
+                raise PermissionError("simulated unreadable directory")
+        except OSError:
+            raise
+        return original_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", failing_scandir)
+    notes.sync_vault()
+
+    assert {folder.id for folder in notes.get_folders()} == {parent.id, child.id}
+    assert {folder.path for folder in notes.get_folders()} == {"Work", "Work/Sub"}
+    refreshed = notes.get(note.id)
+    assert refreshed is not None and refreshed.source_path == "Work/Sub/Entry.md"
+    assert [item.id for item in notes.get_notes()] == [note.id]
+
+
+def test_sync_preserves_everything_when_root_scan_fails(tmp_path, monkeypatch):
+    notes = NoteManager(DatabaseManager(tmp_path / "notes.db"), vault_dir=tmp_path / "vault")
+    folder = notes.create_folder("Work")
+    note = notes.create("Entry", "Body", folder_id=folder.id)
+    root = notes.vault_dir
+
+    original_scandir = os.scandir
+
+    def failing_root_scandir(path):
+        try:
+            candidate = Path(path)
+            if candidate.resolve() == root.resolve():
+                raise PermissionError("simulated unreadable vault root")
+        except OSError:
+            raise
+        return original_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", failing_root_scandir)
+    notes.sync_vault()
+
+    assert {item.id for item in notes.get_folders()} == {folder.id}
+    assert {item.path for item in notes.get_folders()} == {"Work"}
+    refreshed = notes.get(note.id)
+    assert refreshed is not None and refreshed.source_path == "Work/Entry.md"
+    assert [item.id for item in notes.get_notes()] == [note.id]
+    assert (notes.vault_dir / "Work" / "Entry.md").is_file()

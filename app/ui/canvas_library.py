@@ -140,6 +140,11 @@ class CanvasLibrary(QWidget):
         self._records: dict[str, CanvasDocument] = {}
         self._preview_document: CanvasDocument | None = None
         self._updated_date = ""
+        self._items_by_id: dict[str, QListWidgetItem] = {}
+        self._item_signatures: dict[str, tuple[str, str, str]] = {}
+        self._date_cache: dict[tuple[str, str], str] = {}
+        self._metadata_key = None
+        self._theme_signature = None
         self._saved_sidebar_width = LIST_SIDEBAR_DEFAULT_WIDTH
         self._sidebar_collapsed = False
         self._sidebar_dragging = False
@@ -284,6 +289,18 @@ class CanvasLibrary(QWidget):
         theme = get_current_theme()
         text = theme_text_color("text", theme, background=theme["bg_solid"])
         secondary = theme_text_color("text_secondary", theme, background=theme["bg_solid"])
+        signature = (
+            theme.get("name"),
+            text,
+            secondary,
+            theme["surface_raised"],
+            theme["surface_solid"],
+            theme["border_solid"],
+            theme.get("accent"),
+        )
+        if signature == self._theme_signature:
+            return
+        self._theme_signature = signature
         sidebar = theme["surface_raised"]
         self._sidebar.setStyleSheet(f"QWidget#canvasLibrarySidebar {{ background: {sidebar}; }}")
         self._detail_title.setStyleSheet(f"color: {text}; background: transparent;")
@@ -405,29 +422,81 @@ class CanvasLibrary(QWidget):
         if selected_id is None:
             selected_id = self._selected_id()
         query = query.strip().casefold()
-        selected_row = 0
+        language = current_language()
+        date_cache = self._date_cache
+        visible_ids: list[str] = []
         with QSignalBlocker(self._documents):
-            self._documents.clear()
             for document in self._records.values():
                 if query and query not in document.title.casefold():
                     continue
-                item = QListWidgetItem(f"{document.title}    {document.updated_at}")
-                item.setData(Qt.ItemDataRole.UserRole, document.document_id)
-                item.setData(_CANVAS_TITLE_ROLE, document.title)
-                date = self._format_date(document.updated_at)
-                item.setData(_CANVAS_DATE_ROLE, date)
-                item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{document.title}, {date}")
-                item.setToolTip(escape(document.title))
-                self._documents.addItem(item)
-                if document.document_id == selected_id:
-                    selected_row = self._documents.count() - 1
-            self._documents.setCurrentRow(selected_row)
-        has_results = self._documents.count() > 0
+                date_key = (document.updated_at, language)
+                date = date_cache.get(date_key)
+                if date is None:
+                    date = self._format_date(document.updated_at)
+                    date_cache[date_key] = date
+                item = self._items_by_id.get(document.document_id)
+                if item is None:
+                    item = QListWidgetItem(f"{document.title}    {document.updated_at}")
+                    item.setData(Qt.ItemDataRole.UserRole, document.document_id)
+                    self._items_by_id[document.document_id] = item
+                    signature = None
+                else:
+                    signature = self._item_signatures.get(document.document_id)
+                new_signature = (document.title, document.updated_at, date)
+                if signature != new_signature:
+                    if signature is not None:
+                        item.setText(f"{document.title}    {document.updated_at}")
+                    item.setData(_CANVAS_TITLE_ROLE, document.title)
+                    item.setData(_CANVAS_DATE_ROLE, date)
+                    item.setData(
+                        Qt.ItemDataRole.AccessibleTextRole, f"{document.title}, {date}"
+                    )
+                    item.setToolTip(escape(document.title))
+                    self._item_signatures[document.document_id] = new_signature
+                visible_ids.append(document.document_id)
+            visible_set = set(visible_ids)
+            row = self._documents.count() - 1
+            while row >= 0:
+                item_id = self._documents.item(row).data(Qt.ItemDataRole.UserRole)
+                if item_id not in visible_set:
+                    self._documents.takeItem(row)
+                row -= 1
+            for index, document_id in enumerate(visible_ids):
+                item = self._items_by_id[document_id]
+                count = self._documents.count()
+                if index < count and self._documents.item(index) is item:
+                    continue
+                current_index = None
+                for row in range(index + 1, count):
+                    if self._documents.item(row) is item:
+                        current_index = row
+                        break
+                if current_index is not None:
+                    self._documents.insertItem(index, self._documents.takeItem(current_index))
+                else:
+                    self._documents.insertItem(index, item)
+            while self._documents.count() > len(visible_ids):
+                self._documents.takeItem(self._documents.count() - 1)
+            for document_id in list(self._items_by_id):
+                if document_id not in self._records:
+                    self._items_by_id.pop(document_id, None)
+                    self._item_signatures.pop(document_id, None)
+            if visible_ids:
+                target_id = selected_id if selected_id in visible_set else visible_ids[0]
+                target_row = visible_ids.index(target_id)
+                if (
+                    self._documents.currentItem() is not self._items_by_id[target_id]
+                    or self._documents.currentRow() != target_row
+                ):
+                    self._documents.setCurrentRow(target_row)
+            elif self._documents.currentRow() != -1:
+                self._documents.setCurrentRow(-1)
+        has_results = bool(visible_ids)
         self._documents.setVisible(has_results)
         self._list_empty.setVisible(not has_results)
-        self._list_empty.setText(
-            t("canvas.library.noMatches" if self._records else "canvas.library.noDocuments")
-        )
+        empty_text = t("canvas.library.noMatches" if self._records else "canvas.library.noDocuments")
+        if self._list_empty.text() != empty_text:
+            self._list_empty.setText(empty_text)
         self._update_details()
 
     def set_search_text(self, query: str) -> None:
@@ -619,9 +688,12 @@ class CanvasLibrary(QWidget):
     def _update_details(self) -> None:
         self._preview_document = self._records.get(self._selected_id())
         has_document = self._preview_document is not None
-        self._header.setVisible(has_document)
-        self._open_button.setEnabled(has_document)
-        self._more_button.setEnabled(has_document)
+        if self._header.isHidden() == has_document:
+            self._header.setVisible(has_document)
+        if self._open_button.isEnabled() != has_document:
+            self._open_button.setEnabled(has_document)
+        if self._more_button.isEnabled() != has_document:
+            self._more_button.setEnabled(has_document)
         self._position_open_button(self._details.width())
         self._update_metadata_text()
         if self.isVisible():
@@ -629,15 +701,29 @@ class CanvasLibrary(QWidget):
 
     def _update_metadata_text(self) -> None:
         document = self._preview_document
-        self._updated_date = self._format_date(document.updated_at) if document else ""
-        texts = (
-            document.title if document else "",
-            t("canvas.library.updated", date=self._updated_date) if document else "",
-        )
-        for label, text in zip((self._detail_title, self._updated), texts):
-            label.setAccessibleName(text)
-            label.setToolTip(escape(text))
-            self._elide_label(label, label.width())
+        language = current_language()
+        key = (document.document_id, document.title, document.updated_at, language) if document else None
+        if key != self._metadata_key:
+            self._metadata_key = key
+            if document is None:
+                self._updated_date = ""
+                texts = ("", "")
+            else:
+                date_key = (document.updated_at, language)
+                date = self._date_cache.get(date_key)
+                if date is None:
+                    date = self._format_date(document.updated_at)
+                    self._date_cache[date_key] = date
+                self._updated_date = date
+                texts = (
+                    document.title,
+                    t("canvas.library.updated", date=date),
+                )
+            for label, text in zip((self._detail_title, self._updated), texts):
+                label.setAccessibleName(text)
+                label.setToolTip(escape(text))
+        self._elide_label(self._detail_title, self._detail_title.width())
+        self._elide_label(self._updated, self._updated.width())
 
     def _elide_label(self, label: QLabel, width: int) -> None:
         metrics = label.fontMetrics()

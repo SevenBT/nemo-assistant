@@ -1,5 +1,6 @@
 """快捷键设置页 — 包装现有 HotkeySettingsWidget"""
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QVBoxLayout, QScrollArea, QWidget
 
 from app.config.config import cfg
@@ -27,14 +28,44 @@ class HotkeysPage(QScrollArea):
         super().__init__(parent)
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._hotkey_mgr = hotkey_mgr
+        self.__widget: HotkeySettingsWidget | None = None
+        self._build_timer = QTimer(self)
+        self._build_timer.setSingleShot(True)
+        self._build_timer.setInterval(1)
+        self._build_timer.timeout.connect(self._build_widget)
 
+    @property
+    def _widget(self) -> HotkeySettingsWidget:
+        if self.__widget is None:
+            self._build_widget()
+        return self.__widget
+
+    @_widget.setter
+    def _widget(self, value: HotkeySettingsWidget) -> None:
+        self.__widget = value
+
+    def _build_widget(self) -> None:
+        if self.__widget is not None:
+            return
+        self._build_timer.stop()
         adapter = _HotkeyConfigAdapter()
-        self._widget = HotkeySettingsWidget(adapter, hotkey_mgr)
-        self.setWidget(self._widget)
+        widget = HotkeySettingsWidget(adapter, self._hotkey_mgr)
+        self._widget = widget
+        self.setWidget(widget)
 
     def save(self):
+        if self.__widget is None:
+            return
         self._widget.save()
 
     def showEvent(self, event):
-        self._widget.refresh_actions()
         super().showEvent(event)
+        if self.__widget is None:
+            self._build_timer.start()
+        else:
+            self._widget.refresh_actions()
+
+    def hideEvent(self, event):
+        self._build_timer.stop()
+        super().hideEvent(event)

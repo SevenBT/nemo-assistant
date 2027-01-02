@@ -51,6 +51,7 @@ class NoteVaultSync:
 
     def __init__(self, manager: NoteManager):
         self._manager = manager
+        self._disk_scan_incomplete_prefixes: list[str] = []
 
     def __getattr__(self, name):
         # The migrated methods intentionally keep their existing manager-facing
@@ -185,34 +186,118 @@ class NoteVaultSync:
             conn.commit()
         return parent_id
 
-    def _sync_disk_folders(self) -> None:
-        self.vault.root.mkdir(parents=True, exist_ok=True)
-        directories = []
-        for path in self.vault.root.rglob("*"):
-            if not path.is_dir():
-                continue
-            try:
-                resolved = path.resolve()
-                relative = resolved.relative_to(self.vault.root)
-            except (OSError, ValueError):
-                continue
-            if any(part.startswith(".") for part in relative.parts):
-                continue
-            directories.append(relative.as_posix())
-        for relative in sorted(directories, key=lambda value: (value.count("/"), value.casefold())):
-            self._folder_id_for_relative_path(relative)
+    @staticmethod
+    def _is_link_like(entry) -> bool:
+        if entry.is_symlink():
+            return True
+        is_junction = getattr(entry, "is_junction", None)
+        if is_junction is not None:
+            return bool(is_junction())
+        isjunction = getattr(os.path, "isjunction", None)
+        if isjunction is not None:
+            return bool(isjunction(entry.path))
+        return False
 
-    def _prune_missing_folders(self) -> None:
-        directories = set()
-        for path in self.vault.root.rglob("*"):
-            if not path.is_dir():
-                continue
+    def _scan_disk_directories(self, *, skip_hidden: bool = True) -> tuple[set[str], list[str]]:
+        """Collect vault-relative directories and any unreadable/uncertain prefixes."""
+        directories: set[str] = set()
+        incomplete: list[str] = []
+        stack: list[tuple[Path, tuple[str, ...]]] = [(self.vault.root, ())]
+        while stack:
+            directory, rel_parts = stack.pop()
             try:
-                relative = path.resolve().relative_to(self.vault.root).as_posix()
-            except (OSError, ValueError):
+                with os.scandir(directory) as entries:
+                    scanned = list(entries)
+            except OSError:
+                incomplete.append(PurePosixPath(*rel_parts).as_posix() if rel_parts else "")
                 continue
-            if not any(part.startswith(".") for part in PurePosixPath(relative).parts):
-                directories.add(relative)
+            for entry in scanned:
+                name = entry.name
+                parts = (*rel_parts, name)
+                rel = PurePosixPath(*parts).as_posix()
+                try:
+                    if self._is_link_like(entry):
+                        # Never follow directory symlinks/junctions or loops; mark
+                        # the prefix uncertain so pruning will not drop old folders.
+                        incomplete.append(rel)
+                        continue
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    incomplete.append(rel)
+                    continue
+                if skip_hidden and name.startswith("."):
+                    continue
+                directories.add(rel)
+                stack.append((Path(entry.path), parts))
+        return directories, incomplete
+
+    def _disk_directories(self, *, skip_hidden: bool = True) -> set[str]:
+        """Collect vault-relative directories with a single recursive scan."""
+        return self._scan_disk_directories(skip_hidden=skip_hidden)[0]
+
+    def _sync_disk_folders(self) -> set[str]:
+        self.vault.root.mkdir(parents=True, exist_ok=True)
+        directories, incomplete = self._scan_disk_directories()
+        self._disk_scan_incomplete_prefixes = incomplete
+        if not directories:
+            return directories
+        now = datetime.now().isoformat()
+        with self.db.get_connection() as conn:
+            existing = {
+                row["path"]: row["id"]
+                for row in conn.execute("SELECT id,path FROM folders WHERE path IS NOT NULL").fetchall()
+            }
+            changed = False
+            for relative in sorted(directories, key=lambda value: (value.count("/"), value.casefold())):
+                if relative in existing:
+                    continue
+                parent_id = None
+                current = ""
+                for part in PurePosixPath(relative).parts:
+                    current = str(PurePosixPath(current, part)) if current else part
+                    folder_id = existing.get(current)
+                    if folder_id is not None:
+                        parent_id = folder_id
+                        continue
+                    cursor = conn.execute(
+                        "INSERT INTO folders(name,parent_id,sort_order,path,created_at) VALUES(?,?,?,?,?)",
+                        (part, parent_id, 0, current, now),
+                    )
+                    folder_id = cursor.lastrowid
+                    existing[current] = folder_id
+                    parent_id = folder_id
+                    changed = True
+            if changed:
+                conn.commit()
+        return directories
+
+    @staticmethod
+    def _under_any_prefix(path: str, prefixes: list[str] | tuple[str, ...]) -> bool:
+        folded = path.casefold()
+        for prefix in prefixes:
+            folded_prefix = prefix.casefold()
+            if not folded_prefix or folded == folded_prefix or folded.startswith(folded_prefix + "/"):
+                return True
+        return False
+
+    def _prune_missing_folders(
+        self,
+        directories: set[str] | None = None,
+        *,
+        preserve_prefixes: list[str] | tuple[str, ...] = (),
+    ) -> None:
+        if directories is None:
+            directories = set()
+            for path in self.vault.root.rglob("*"):
+                if not path.is_dir():
+                    continue
+                try:
+                    relative = path.resolve().relative_to(self.vault.root).as_posix()
+                except (OSError, ValueError):
+                    continue
+                if not any(part.startswith(".") for part in PurePosixPath(relative).parts):
+                    directories.add(relative)
         with self.db.get_connection() as conn:
             rows = conn.execute("SELECT id,path FROM folders WHERE path IS NOT NULL").fetchall()
             used = {
@@ -233,7 +318,9 @@ class NoteVaultSync:
                     pending.append(parent)
             missing_ids = [
                 row["id"] for row in rows
-                if row["path"] not in directories and row["id"] not in used
+                if row["path"] not in directories
+                and row["id"] not in used
+                and not self._under_any_prefix(row["path"], preserve_prefixes)
             ]
             if missing_ids:
                 placeholders = ",".join("?" for _ in missing_ids)
@@ -446,7 +533,7 @@ class NoteVaultSync:
         try:
             self._prepare_legacy_folders()
             self._migrate_legacy_notes_to_files()
-            self._sync_disk_folders()
+            disk_directories = self._sync_disk_folders()
             with self.db.get_connection() as conn:
                 rows = conn.execute("SELECT * FROM notes").fetchall()
             rows_by_id = {row["id"]: row for row in rows}
@@ -457,7 +544,7 @@ class NoteVaultSync:
             }
             seen: set[int] = set()
             for note_path in self.vault.list_note_paths():
-                current_path = self.vault.relative_path(note_path)
+                current_path = note_path.relative_to(self.vault.root).as_posix()
                 path_row = rows_by_path.get(current_path.casefold())
                 try:
                     stat = note_path.stat()
@@ -536,7 +623,13 @@ class NoteVaultSync:
                     relative = row["source_path"]
                     if not relative or row["id"] in seen:
                         continue
-                    path = self.vault.resolve_path(relative)
+                    scan_failures = getattr(self.vault, "_last_scan_failures", [])
+                    if self._under_any_prefix(relative, scan_failures):
+                        continue
+                    try:
+                        path = self.vault.resolve_path(relative)
+                    except (OSError, ValueError, RuntimeError):
+                        continue
                     if row["is_deleted"] and relative.startswith(".trash/"):
                         if not path.is_file():
                             conn.execute("DELETE FROM notes WHERE id=?", (row["id"],))
@@ -549,7 +642,10 @@ class NoteVaultSync:
                             (datetime.now().isoformat(), row["id"]),
                         )
                 conn.commit()
-            self._prune_missing_folders()
+            self._prune_missing_folders(
+                disk_directories,
+                preserve_prefixes=self._disk_scan_incomplete_prefixes,
+            )
             self._last_vault_sync = monotonic()
         finally:
             self._vault_syncing = False

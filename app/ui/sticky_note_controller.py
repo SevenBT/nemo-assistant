@@ -27,6 +27,7 @@ class StickyNoteController(QObject):
 
     note_updated = pyqtSignal(int, str, str)
     notes_changed = pyqtSignal()
+    note_visibility_changed = pyqtSignal(int)
 
     def __init__(
         self,
@@ -217,6 +218,7 @@ class StickyNoteController(QObject):
         win.activateWindow()
         if is_new_window:
             self._settings_changed(note.id)
+        self.note_visibility_changed.emit(note.id)
         return win
 
     def hide_note(self, note_id):
@@ -225,6 +227,7 @@ class StickyNoteController(QObject):
         else:
             self._notes.set_sticky_settings(note_id, visible=False)
             self._settings_changed(note_id)
+        self.note_visibility_changed.emit(note_id)
 
     def is_note_visible(self, note_id: int) -> bool:
         window = self._by_id.get(note_id)

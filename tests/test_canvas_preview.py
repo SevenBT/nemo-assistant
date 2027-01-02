@@ -123,3 +123,65 @@ def test_editor_saves_full_canvas_thumbnail(qtbot, tmp_path, isolate_canvas_edit
     assert saved is not None and saved != first
     image = QImage.fromData(saved)
     assert image.pixelColor(image.width() // 2, image.height() // 2) == QColor("#558037")
+
+
+def test_canvas_preview_reuses_thumbnail_until_the_file_changes(
+    qtbot, tmp_path, monkeypatch
+):
+    from app.ui.canvas_preview import CanvasPreview
+
+    store = CanvasDocumentStore(tmp_path)
+    document = _save_rectangle(store, "Roadmap", "shape", "#177f98")
+    image = QImage(64, 32, QImage.Format.Format_RGB32)
+    image.fill(QColor("#177f98"))
+    image_path = tmp_path / "first.png"
+    assert image.save(str(image_path))
+    assert store.save_thumbnail(document.document_id, image_path.read_bytes())
+    loads = []
+    original_load = store.load_thumbnail
+    monkeypatch.setattr(
+        store, "load_thumbnail",
+        lambda document_id: (loads.append(document_id), original_load(document_id))[1],
+    )
+    preview = CanvasPreview(store)
+    qtbot.addWidget(preview)
+    preview.resize(200, 120)
+    preview.show()
+
+    preview.set_document(store.get(document.document_id))
+    assert loads == [document.document_id]
+    assert not preview.pixmap().isNull()
+    preview.set_document(store.get(document.document_id))
+    assert loads == [document.document_id]
+
+    replacement = QImage(64, 32, QImage.Format.Format_RGB32)
+    replacement.fill(QColor("#558037"))
+    replacement_path = tmp_path / "second.png"
+    assert replacement.save(str(replacement_path))
+    assert store.save_thumbnail(document.document_id, replacement_path.read_bytes())
+    preview.set_document(store.get(document.document_id))
+    assert len(loads) == 2
+    assert preview.pixmap().toImage().pixelColor(0, 0) == QColor("#558037")
+
+
+def test_thumbnail_cache_detects_replacement_with_unchanged_timestamp(tmp_path):
+    store = CanvasDocumentStore(tmp_path)
+    document = _save_rectangle(store, "Roadmap", "shape", "#177f98")
+    first_image = QImage(64, 32, QImage.Format.Format_RGB32)
+    first_image.fill(QColor("#177f98"))
+    first_path = tmp_path / "first.png"
+    assert first_image.save(str(first_path))
+    assert store.save_thumbnail(document.document_id, first_path.read_bytes())
+    thumbnail_path = tmp_path / f"{document.document_id}.png"
+    before = thumbnail_path.stat()
+    first_signature = store.thumbnail_signature(document.document_id)
+
+    replacement = QImage(64, 32, QImage.Format.Format_RGB32)
+    replacement.fill(QColor("#558037"))
+    replacement_path = tmp_path / "second.png"
+    assert replacement.save(str(replacement_path))
+    assert store.save_thumbnail(document.document_id, replacement_path.read_bytes())
+    os.utime(thumbnail_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = thumbnail_path.stat()
+    assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns, before.st_size)
+    assert store.thumbnail_signature(document.document_id) != first_signature

@@ -48,6 +48,7 @@ class CanvasDocumentStore:
     def __init__(self, data_dir: Path | str | None = None):
         self.directory = Path(data_dir) if data_dir is not None else DATA_DIR / "canvases"
         self._lock = threading.RLock()
+        self._list_cache: dict[Path, tuple[tuple[int, int, int], CanvasDocument]] = {}
 
     def create(
         self, title: str = DEFAULT_CANVAS_TITLE, *,
@@ -68,15 +69,43 @@ class CanvasDocumentStore:
     def list_documents(self) -> list[CanvasDocument]:
         if not self.directory.is_dir():
             return []
+        try:
+            with os.scandir(self.directory) as iterator:
+                entries = sorted(iterator, key=lambda entry: entry.name)
+        except OSError:
+            return []
 
         documents: list[CanvasDocument] = []
-        for path in self.directory.glob("*.json"):
-            try:
-                document = self._read_path(path)
-            except (OSError, ValueError, json.JSONDecodeError) as exc:
-                logger.warning("Skipping invalid canvas document %s: %s", path.name, exc)
-                continue
-            documents.append(document)
+        seen: set[Path] = set()
+        with self._lock:
+            for entry in entries:
+                if not entry.name.endswith(".json"):
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                except OSError:
+                    continue
+                path = Path(entry.path)
+                seen.add(path)
+                try:
+                    stat = entry.stat()
+                    key = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                    cached = self._list_cache.get(path)
+                    if cached is not None and cached[0] == key:
+                        documents.append(cached[1])
+                        continue
+                    document = self._read_path(path)
+                    stat = path.stat()
+                    self._list_cache[path] = ((stat.st_mtime_ns, stat.st_size, stat.st_ino), document)
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    self._list_cache.pop(path, None)
+                    logger.warning("Skipping invalid canvas document %s: %s", path.name, exc)
+                    continue
+                documents.append(document)
+            for path in list(self._list_cache):
+                if path not in seen:
+                    self._list_cache.pop(path, None)
         return sorted(documents, key=lambda item: item.updated_at, reverse=True)
 
     def get(self, document_id: str) -> CanvasDocument | None:
@@ -128,6 +157,15 @@ class CanvasDocumentStore:
                 return False
             self.discard_thumbnail(document_id)
         return True
+
+    def thumbnail_signature(self, document_id: str) -> tuple[int, int, int] | None:
+        try:
+            stat = self._path(document_id).with_suffix(".png").stat()
+        except (OSError, ValueError):
+            return None
+        # Include the file identity: atomic replacement can reuse the same
+        # timestamp tick and byte size for two different thumbnails.
+        return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
 
     def load_thumbnail(self, document_id: str) -> bytes | None:
         path = self._path(document_id).with_suffix(".png")

@@ -222,7 +222,8 @@ class _PreviewCanvas(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        self._owner._paint_preview(painter, self.viewport)
+        # Canvas-local coordinates already match the shared desktop layout.
+        self._owner._paint_preview(painter, self.viewport, event.rect())
 
     def _forward_mouse(self, event: QMouseEvent, handler):
         # Use the event's screen position even while another screen owns the mouse grab.
@@ -294,7 +295,7 @@ class ScreenshotOverlay(QWidget):
         self._state = "IDLE"
         self._guide_opacity = 0.0
         self._guide_fade = QVariantAnimation(self)
-        self._guide_fade.setDuration(240)
+        self._guide_fade.setDuration(160)
         self._guide_fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._guide_fade.valueChanged.connect(self._set_guide_opacity)
         # Frozen full-desktop snapshot. Captured the instant the overlay opens
@@ -302,6 +303,10 @@ class ScreenshotOverlay(QWidget):
         # transient UI (menus/tooltips/video frames) stays exactly as the user
         # framed it instead of changing under a live, see-through overlay.
         self._frozen: QPixmap = QPixmap()
+        # Pre-dimmed copy of the frozen desktop, painted as one blit instead of
+        # blending a full-screen alpha overlay on every frame.
+        self._frozen_dimmed: QPixmap = QPixmap()
+        self._dimmed_source_key: int | None = None
         self._toolbar: QFrame | None = None
         self._property_bar: QFrame | None = None
         self._ocr_panel: QFrame | None = None
@@ -547,6 +552,29 @@ class ScreenshotOverlay(QWidget):
         result always matches what the user framed.
         """
         self._frozen = self._grab_rect(self.geometry())
+        self._ensure_dimmed_cache()
+
+    def _ensure_dimmed_cache(self) -> bool:
+        """Build the pre-dimmed desktop bitmap once per frozen snapshot."""
+        if self._frozen.isNull():
+            self._frozen_dimmed = QPixmap()
+            self._dimmed_source_key = None
+            return False
+        key = int(self._frozen.cacheKey())
+        if not self._frozen_dimmed.isNull() and self._dimmed_source_key == key:
+            return True
+        dpr = self._frozen.devicePixelRatio() or 1.0
+        dimmed = QPixmap(self._frozen.size())
+        dimmed.setDevicePixelRatio(dpr)
+        dimmed.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(dimmed)
+        painter.drawPixmap(0, 0, self._frozen)
+        logical = QRectF(0.0, 0.0, self._frozen.width() / dpr, self._frozen.height() / dpr)
+        painter.fillRect(logical, QColor(0, 0, 0, OVERLAY_ALPHA))
+        painter.end()
+        self._frozen_dimmed = dimmed
+        self._dimmed_source_key = key
+        return True
 
     def _crop_frozen(self, rect: QRect) -> QPixmap:
         """Crop *rect* (global coords) out of the frozen desktop snapshot."""
@@ -585,12 +613,40 @@ class ScreenshotOverlay(QWidget):
         import math
         pw = max(1, math.ceil(rect.width() * dpr))
         ph = max(1, math.ceil(rect.height() * dpr))
+        screens = QApplication.screens()
+        # Fast path: one screen fully covers the requested rect. The grabbed
+        # pixmap already has the right device-pixel size, so return it without
+        # allocating and copying a second full-screen bitmap.
+        intersections = []
+        for screen in screens:
+            sg = screen.geometry()
+            intersection = sg.intersected(rect)
+            if intersection.isValid():
+                intersections.append((screen, sg, intersection))
+        if len(intersections) == 1 and intersections[0][2] == rect:
+            screen, sg, intersection = intersections[0]
+            piece = screen.grabWindow(
+                0,
+                intersection.x() - sg.x(),
+                intersection.y() - sg.y(),
+                intersection.width(),
+                intersection.height(),
+            )
+            if (
+                not piece.isNull()
+                and piece.width() == pw
+                and piece.height() == ph
+            ):
+                if piece.devicePixelRatio() != dpr:
+                    piece.setDevicePixelRatio(dpr)
+                return piece
+
         result = QPixmap(pw, ph)
         result.setDevicePixelRatio(dpr)
         result.fill(Qt.GlobalColor.transparent)
         painter = QPainter(result)
 
-        for screen in QApplication.screens():
+        for screen in screens:
             sg = screen.geometry()
             intersection = sg.intersected(rect)
             if not intersection.isValid():
@@ -1468,9 +1524,11 @@ class ScreenshotOverlay(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        self._paint_preview(p, self.rect())
+        self._paint_preview(p, self.rect(), event.rect())
 
-    def _paint_preview(self, p: QPainter, viewport: QRect):
+    def _paint_preview(self, p: QPainter, viewport: QRect, clip_rect: QRect | None = None):
+        if clip_rect is not None:
+            p.setClipRect(clip_rect)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         # Draw the frozen desktop snapshot as the base layer; the dim overlay
@@ -1492,7 +1550,7 @@ class ScreenshotOverlay(QWidget):
                     cutout.addRect(r_local.toRectF())
                     p.fillPath(full.subtracted(cutout), QColor(0, 0, 0, OVERLAY_ALPHA))
             else:
-                p.fillRect(viewport, QColor(0, 0, 0, OVERLAY_ALPHA))
+                self._paint_dimmed_base(p, viewport)
                 p.setPen(QColor(255, 255, 255, 160))
                 font = QFont()
                 font.setPointSize(14)
@@ -1506,12 +1564,19 @@ class ScreenshotOverlay(QWidget):
 
         overlay = QColor(0, 0, 0, OVERLAY_ALPHA)
         if r_local.isValid():
-            # Mask outside selection
-            full = QPainterPath()
-            full.addRect(viewport.toRectF())
-            cutout = QPainterPath()
-            cutout.addRect(r_local.toRectF())
-            p.fillPath(full.subtracted(cutout), overlay)
+            # Mask outside selection, then reveal the undimmed frozen desktop
+            # inside the selection rect.
+            self._paint_dimmed_base(p, viewport)
+            reveal = r_local if clip_rect is None else r_local.intersected(clip_rect)
+            if not reveal.isEmpty():
+                p.save()
+                p.setClipRect(reveal)
+                if self._frozen.isNull():
+                    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+                    p.fillRect(r_local, Qt.GlobalColor.transparent)
+                else:
+                    p.drawPixmap(QPoint(), self._frozen)
+                p.restore()
 
             if self._state == "OCR_SELECT":
                 self._draw_text_selection(p, r_local)
@@ -1548,7 +1613,18 @@ class ScreenshotOverlay(QWidget):
             # ── Size label ──
             self._draw_size_label(p, r_local, viewport)
         else:
-            p.fillRect(viewport, overlay)
+            self._paint_dimmed_base(p, viewport)
+
+    def _paint_dimmed_base(self, p: QPainter, viewport: QRect) -> None:
+        """Paint the frozen desktop with the dim layer already applied."""
+        if self._frozen.isNull():
+            p.fillRect(viewport, QColor(0, 0, 0, OVERLAY_ALPHA))
+            return
+        if self._ensure_dimmed_cache():
+            p.drawPixmap(QPoint(), self._frozen_dimmed)
+            return
+        p.drawPixmap(QPoint(), self._frozen)
+        p.fillRect(viewport, QColor(0, 0, 0, OVERLAY_ALPHA))
 
     def _set_guide_opacity(self, value: float) -> None:
         self._guide_opacity = float(value)
@@ -1933,5 +2009,16 @@ class ScreenshotOverlay(QWidget):
         for preview in self._previews:
             preview.deleteLater()
         self._previews.clear()
+        # A full-desktop capture can be tens of MiB at a high-DPI setting.
+        # Release it as soon as the overlay closes instead of waiting for the
+        # Python wrapper and Qt's deferred deletion to happen to coincide.
+        self._frozen = QPixmap()
+        self._frozen_dimmed = QPixmap()
+        self._dimmed_source_key = None
+        self._text_boxes.clear()
+        self._text_selection.clear()
+        self._annotations.clear()
+        self._redo_annotations.clear()
+        self._draft_annotation = None
         self.closed.emit()
         super().closeEvent(event)

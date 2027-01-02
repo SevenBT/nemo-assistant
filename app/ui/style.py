@@ -984,6 +984,17 @@ def composer_colors(theme: dict) -> Dict[str, str]:
     }
 
 
+def content_panel_colors(theme: dict) -> tuple[str, str]:
+    """Return the shared content-panel background and hairline border colors."""
+    shell_bg = theme["surface_raised"]
+    if theme["mode"] == Theme.DARK:
+        surface = _blend(shell_bg, theme["text"], 0.05)
+    else:
+        surface = _blend(theme["surface_solid"], shell_bg, 0.55)
+    border = _blend(theme["text"], shell_bg, 0.94)
+    return surface, border
+
+
 def get_text_color() -> str:
     """返回当前主题的文本颜色十六进制字符串。"""
     return _current_text_color

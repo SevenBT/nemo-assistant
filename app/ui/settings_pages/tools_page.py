@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import (
     QComboBox,
     QCheckBox,
@@ -55,7 +56,27 @@ class ToolsPage(QScrollArea):
         self._registry = registry
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._search_key_loaded = False
+        self._search_key_dirty = False
+        self._search_key_loaded_text = ""
+        self._search_key_timer = QTimer(self)
+        self._search_key_timer.setSingleShot(True)
+        self._search_key_timer.setInterval(1)
+        self._search_key_timer.timeout.connect(self._load_search_key)
         self._build()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if (
+            not self._search_key_loaded
+            and not self._search_key_dirty
+            and not self._search_key_timer.isActive()
+        ):
+            self._search_key_timer.start()
+
+    def hideEvent(self, event):
+        self._search_key_timer.stop()
+        super().hideEvent(event)
 
     def _build(self):
         container = QWidget()
@@ -78,8 +99,8 @@ class ToolsPage(QScrollArea):
         # Search API key
         self._search_key = QLineEdit()
         self._search_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._search_key.setText(get_search_api_key())
         self._search_key.editingFinished.connect(self._save_search_key)
+        self._search_key.textEdited.connect(self._mark_search_key_dirty)
         self._on_provider_changed(idx)
         form.addRow(t("settings.tools.searchApiKey"), self._search_key)
 
@@ -206,8 +227,47 @@ class ToolsPage(QScrollArea):
         self._search_key.setPlaceholderText(t(_KEY_HINT_KEYS.get(provider, "settings.tools.keyHintDefault")))
         cfg.set(cfg.searchProvider, provider)
 
+    def _mark_search_key_dirty(self, _text: str = "") -> None:
+        self._search_key_dirty = True
+
+    def _load_search_key(self):
+        self._search_key_timer.stop()
+        if self._search_key_loaded:
+            return
+        if self._search_key_dirty or self._search_key.text():
+            # Never overwrite in-progress user input with a delayed keyring read.
+            return
+        self._search_key_loaded = True
+        value = get_search_api_key()
+        if not self._search_key_dirty and not self._search_key.text():
+            self._search_key.setText(value)
+        self._search_key_loaded_text = value
+
     def _save_search_key(self):
-        set_search_api_key(self._search_key.text().strip())
+        """Persist an explicit edit without turning an unloaded blank field into a delete."""
+        text = self._search_key.text().strip()
+        if self._search_key_loaded:
+            if text == self._search_key_loaded_text:
+                self._search_key_dirty = False
+                return
+            set_search_api_key(text)
+            self._search_key_loaded_text = text
+            self._search_key_dirty = False
+        elif self._search_key_dirty and text:
+            # The user entered a replacement before the lazy read finished.
+            set_search_api_key(text)
+            self._search_key_loaded = True
+            self._search_key_loaded_text = text
+            self._search_key_dirty = False
+        elif self._search_key_dirty:
+            # Cleared while still unloaded: the stored key was never shown, so keep it
+            # and let the deferred read restore the displayed value.
+            self._search_key_dirty = False
+            if self.isVisible() and not self._search_key_timer.isActive():
+                self._search_key_timer.start()
+
+    def save(self):
+        self._save_search_key()
 
     def _save_dir_changed(self):
         cfg.set(cfg.saveDir, self._save_dir.text().strip())

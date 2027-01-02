@@ -82,6 +82,7 @@ class SettingsWindow(ThemedDialog):
         self._on_notes_changed = on_notes_changed
         self._trace_store = trace_store
         self._pages: dict[str, QWidget] = {}
+        self._placeholder: QWidget | None = None
         self.setWindowTitle(t("settings.title"))
         self.setMinimumSize(640, 480)
         self.resize(cfg.get(cfg.settingsWidth), cfg.get(cfg.settingsHeight))
@@ -184,6 +185,16 @@ class SettingsWindow(ThemedDialog):
         if callable(save):
             save()
 
+    def _show_placeholder(self) -> None:
+        if self._placeholder is None:
+            self._placeholder = QWidget(self._stack)
+            self._placeholder.setObjectName("settingsPagePlaceholder")
+            self._placeholder.setStyleSheet("background: transparent;")
+        if self._stack.indexOf(self._placeholder) < 0:
+            self._stack.addWidget(self._placeholder)
+        if self._stack.currentWidget() is not self._placeholder:
+            self._stack.setCurrentWidget(self._placeholder)
+
     def _on_nav_changed(self, index: int) -> None:
         self._page_load_timer.stop()
         if index < 0:
@@ -191,8 +202,11 @@ class SettingsWindow(ThemedDialog):
         if self._PAGES[index][1] in self._pages:
             self._show_page(index)
         else:
-            # Leave the selection handler before building a first-visit page.
-            # A newer selection can supersede it while the load is pending.
+            # Switch to a lightweight frame synchronously so the click has
+            # immediate feedback, then build the first-visit page after the
+            # event loop returns. A newer selection supersedes the pending load.
+            self._save_page(self._stack.currentWidget())
+            self._show_placeholder()
             self._page_load_timer.start(0)
 
     def _show_page(self, index: int) -> None:
@@ -211,9 +225,13 @@ class SettingsWindow(ThemedDialog):
             self._stack.addWidget(page)
             self._pages[page_id] = page
         self._stack.setCurrentWidget(page)
+        if self._placeholder is not None:
+            placeholder_index = self._stack.indexOf(self._placeholder)
+            if placeholder_index >= 0:
+                self._stack.removeWidget(self._placeholder)
 
     def _save_pages(self):
-        for page_id in ("api", "selection", "hotkeys"):
+        for page_id in ("api", "tools", "selection", "hotkeys"):
             self._save_page(self._pages.get(page_id))
 
     def accept(self):
