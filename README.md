@@ -274,7 +274,7 @@ Some implementation trade-offs from building a frameless floating window and cro
 
 ## Credits
 
-The wiki-link parser, find/replace, and Markdown syntax highlighting in the note editor are ported / adapted from [noteration](https://github.com/lilamr/noteration) (MIT). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full third-party license notices.
+The native note editor's wiki-link parser, find/replace dialog, and Markdown syntax highlighting are maintained in Nemo. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled third-party license notices.
 
 ---
 

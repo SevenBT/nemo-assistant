@@ -307,7 +307,7 @@ class CanvasAIPanel(QWidget):
         composer.setContentsMargins(13, 10, 13, 10)
         composer.setSpacing(4)
         self._pending_bar = PendingAttachmentBar(self._composer, compact=True)
-        composer.addWidget(self._pending_bar, 0, Qt.AlignmentFlag.AlignLeft)
+        composer.addWidget(self._pending_bar)
         self._prompt = PromptEdit(self._composer)
         self._prompt.setObjectName("canvasAIPrompt")
         self._prompt.setPlaceholderText(t("canvas.ai.promptPlaceholder"))
@@ -387,7 +387,7 @@ class CanvasAIPanel(QWidget):
         height = self._reset_confirm.preferred_height(width)
         header_bottom = self._header.geometry().bottom() + 1
         top = header_bottom + 8
-        y = min(top, max(top, self.height() - height - 10))
+        y = max(4, min(top, self.height() - height - 10))
         x = max(0, self.width() - 10 - width)
         self._reset_confirm.setGeometry(x, y, width, height)
 

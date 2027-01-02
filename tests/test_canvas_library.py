@@ -1,5 +1,7 @@
+from unittest.mock import Mock
+
 from PyQt6.QtCore import QPoint, Qt
-from PyQt6.QtWidgets import QInputDialog
+from PyQt6.QtWidgets import QInputDialog, QWidget
 
 import app.ui.canvas_library as canvas_library
 from app.i18n import t
@@ -100,6 +102,31 @@ def test_canvas_library_keeps_open_reachable_and_reuses_editor(
 
     library.resize(850, 510)
     qtbot.waitUntil(lambda: button.mapTo(library, QPoint()).y() < preview.mapTo(library, QPoint()).y())
+
+
+def test_canvas_editor_shutdown_starts_when_returning_to_library(qtbot, tmp_path):
+    library = CanvasLibrary(
+        store=CanvasDocumentStore(tmp_path / "documents"),
+        dist_dir=tmp_path / "missing",
+    )
+    qtbot.addWidget(library)
+    editor = QWidget()
+    editor._bridge = Mock()
+    editor._bridge.flush.return_value = True
+    editor.close = Mock(return_value=True)
+    library._editors["document"] = editor
+    library._pages.addWidget(editor)
+
+    library._show_embedded_editor(editor)
+    assert library._editor_shutdown_timers == {}
+
+    library.show_library()
+    assert "document" in library._editor_shutdown_timers
+    library._editor_shutdown_timers["document"].setInterval(1)
+    qtbot.waitUntil(lambda: "document" not in library._editors, timeout=1000)
+
+    editor._bridge.flush.assert_called_once_with()
+    editor.close.assert_called_once_with()
 
 
 def test_canvas_library_title_menu_renames_and_deletes_selected_canvas(qtbot, tmp_path, monkeypatch):

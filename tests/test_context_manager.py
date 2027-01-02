@@ -31,7 +31,8 @@ def test_token_count_treats_special_token_spellings_as_literal_text():
     manager = ContextManager()
     text = "<|endoftext|>" * 50
 
-    assert manager.count_tokens(text) == len(manager._encoding.encode(text, disallowed_special=()))
+    assert manager.count_tokens(text) > 0
+    assert manager.count_tokens(text) == count_tokens(text)
 
 
 def test_context_manager_reserves_completion_capacity():

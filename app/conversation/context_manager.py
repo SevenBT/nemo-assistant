@@ -1,16 +1,18 @@
 """
-ContextManager — 精确的 token 计数和上下文窗口管理。
+ContextManager — 轻量 token 预算估算和上下文窗口管理。
 
-替代 consolidator.py 中的字符启发式估算，使用 tiktoken 进行精确计数。
+使用固定的字符类型权重进行保守估算，不加载本地分词器或词表。
 支持动态上下文窗口管理（从模型 metadata 读取真实窗口大小）。
 """
 from __future__ import annotations
 
 import json
 import logging
+import math
+import re
+import unicodedata
+from functools import lru_cache
 from typing import TYPE_CHECKING
-
-import tiktoken
 
 if TYPE_CHECKING:
     from app.models.message import Message
@@ -19,20 +21,20 @@ logger = logging.getLogger(__name__)
 
 MAX_CONSOLIDATION_RATIO = 0.1
 
-# 模型到 tiktoken encoding 的映射
-_MODEL_ENCODING_MAP = {
-    # OpenAI models
-    "gpt-4": "cl100k_base",
-    "gpt-4-turbo": "cl100k_base",
-    "gpt-4o": "o200k_base",
-    "gpt-3.5-turbo": "cl100k_base",
-    # Anthropic models (use cl100k_base as approximation)
-    "claude-3": "cl100k_base",
-    "claude-3.5": "cl100k_base",
-    "claude-4": "cl100k_base",
-    # Default fallback
-    "default": "cl100k_base",
-}
+# 轻量估算权重（初始参考来自离线拟合；只用于本地预算判断，不代表精确账单计数）。
+_HAN_PER_CHAR = 1.322
+_LATIN_WORD = 0.912
+_DIGIT_PER_CHAR = 0.647
+_SPACE_PER_CHAR = 0.400
+_PUNCT_PER_CHAR = 0.439
+_OTHER_UNICODE_PER_CHAR = 1.186
+# 高密度/长 ASCII 段与未知 Unicode 使用保守的 UTF-8 字节长度估计。
+_BYTE_GUARD_PER_BYTE = 0.8
+_LONG_ASCII_SEGMENT = 24
+_LONG_SPACE_RUN = 8
+_LONG_SPACE_RUN_RATE = 0.1
+_WORD_EXTRA_PER_CHAR = 0.55
+_WORD_TAIL_RATE = 0.75
 
 # 模型到上下文窗口的映射（单位：tokens）
 _MODEL_CONTEXT_WINDOW = {
@@ -60,28 +62,105 @@ _MODEL_CONTEXT_WINDOW = {
 }
 
 
-def get_encoding_for_model(model: str) -> tiktoken.Encoding:
+def _is_han(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3400 <= code <= 0x4DBF
+        or 0xF900 <= code <= 0xFAFF
+        or 0x20000 <= code <= 0x2FA1F
+        or 0x30000 <= code <= 0x323AF
+    )
+
+
+@lru_cache(maxsize=4096)
+def _non_ascii_kind(ch: str) -> int:
+    """0 = Han, 1 = byte-guarded symbol/format/mark, 2 = other Unicode."""
+    if _is_han(ch):
+        return 0
+    code = ord(ch)
+    if (
+        code in (0x200D, 0xFE0E, 0xFE0F, 0x20E3)
+        or 0xFE00 <= code <= 0xFE0F
+    ):
+        return 1
+    category = unicodedata.category(ch)
+    if category[0] in ("S", "C") or category == "Mn":
+        return 1
+    return 2
+
+
+def _latin_run_cost(length: int) -> float:
+    if length <= 4:
+        return _LATIN_WORD
+    if length <= 12:
+        return _LATIN_WORD + _WORD_EXTRA_PER_CHAR * (length - 4)
+    return max(_LATIN_WORD + _WORD_EXTRA_PER_CHAR * (length - 4), _WORD_TAIL_RATE * length)
+
+
+def _punct_run_cost(length: int) -> float:
+    if length <= 4:
+        return _PUNCT_PER_CHAR * length
+    return max(_PUNCT_PER_CHAR * length, _BYTE_GUARD_PER_BYTE * length - 0.5)
+
+
+def _space_run_cost(length: int) -> float:
+    if length <= _LONG_SPACE_RUN:
+        return _SPACE_PER_CHAR * length
+    return _SPACE_PER_CHAR * _LONG_SPACE_RUN + _LONG_SPACE_RUN_RATE * (length - _LONG_SPACE_RUN)
+
+
+# The order matters: non-ASCII runs first, then whitespace, then long dense
+# ASCII guards, then single-class ASCII runs.
+_TOKEN_RE = re.compile(r"[^\x00-\x7f]+|\s+|[!-~]{24,}|[A-Za-z]+|[0-9]+|[^\sA-Za-z0-9]+")
+
+
+def _non_ascii_run_cost(segment: str) -> float:
+    total = 0.0
+    i = 0
+    n = len(segment)
+    while i < n:
+        kind = _non_ascii_kind(segment[i])
+        j = i + 1
+        while j < n and _non_ascii_kind(segment[j]) == kind:
+            j += 1
+        if kind == 0:
+            total += _HAN_PER_CHAR * (j - i)
+        elif kind == 1:
+            total += _BYTE_GUARD_PER_BYTE * len(segment[i:j].encode("utf-8"))
+        else:
+            total += _OTHER_UNICODE_PER_CHAR * (j - i)
+        i = j
+    return total
+
+
+def estimate_tokens(text: str) -> int:
+    """Conservatively estimate token budget for a text string.
+
+    Returns a deterministic, prefix-monotonic estimate suitable for budget
+    decisions. It is intentionally not a provider-exact tokenizer count.
     """
-    获取模型对应的 tiktoken encoding。
-
-    Args:
-        model: 模型名称（如 "gpt-4-turbo", "claude-3.5-sonnet"）
-
-    Returns:
-        tiktoken.Encoding 实例
-    """
-    # 模型名称前缀匹配
-    encoding_name = _MODEL_ENCODING_MAP.get("default")
-    for prefix, enc in _MODEL_ENCODING_MAP.items():
-        if model.startswith(prefix):
-            encoding_name = enc
-            break
-
-    try:
-        return tiktoken.get_encoding(encoding_name)
-    except Exception as e:
-        logger.warning(f"[ContextManager] Failed to load encoding {encoding_name}: {e}, using cl100k_base")
-        return tiktoken.get_encoding("cl100k_base")
+    if not text:
+        return 0
+    total = 0.0
+    for match in _TOKEN_RE.finditer(text):
+        token = match.group()
+        code = ord(token[0])
+        if code >= 128:
+            total += _non_ascii_run_cost(token)
+        elif token[0].isspace():
+            total += _space_run_cost(len(token))
+        elif code >= 33 and code <= 126 and len(token) >= _LONG_ASCII_SEGMENT:
+            total += _BYTE_GUARD_PER_BYTE * len(token)
+        elif 65 <= code <= 90 or 97 <= code <= 122:
+            total += _latin_run_cost(len(token))
+        elif 48 <= code <= 57:
+            total += _DIGIT_PER_CHAR * len(token)
+        else:
+            total += _punct_run_cost(len(token))
+    if total <= 0:
+        return 1
+    return max(1, math.ceil(total - 1e-9))
 
 
 def get_context_window_for_model(model: str) -> int:
@@ -105,27 +184,9 @@ def get_context_window_for_model(model: str) -> int:
 
 
 def count_tokens(text: str, model: str = "default") -> int:
-    """
-    精确计算文本的 token 数量。
-
-    Args:
-        text: 要计数的文本
-        model: 模型名称（用于选择正确的 encoding）
-
-    Returns:
-        token 数量
-    """
-    if not text:
-        return 0
-
-    encoding = get_encoding_for_model(model)
-    try:
-        tokens = encoding.encode(text, disallowed_special=())
-        return len(tokens)
-    except Exception as e:
-        logger.warning(f"[ContextManager] Token counting failed: {e}, fallback to char/4")
-        # Fallback to character-based estimation
-        return len(text) // 4
+    """Estimate the token budget for ``text`` (model is accepted for API compatibility)."""
+    del model
+    return estimate_tokens(text)
 
 
 def content_to_text(content: str | list | None) -> str:
@@ -187,12 +248,22 @@ def count_messages_tokens(messages: list["Message"], model: str = "default") -> 
     return count_tokens(total_text, model)
 
 
+def _strip_incomplete_tail(text: str) -> str:
+    while text:
+        code = ord(text[-1])
+        if 0xD800 <= code <= 0xDFFF:
+            text = text[:-1]
+            continue
+        break
+    return text
+
+
 class ContextManager:
     """
     上下文窗口管理器。
 
     职责：
-    1. 精确计算消息的 token 数量（使用 tiktoken）
+    1. 保守估算消息的 token 数量
     2. 根据模型动态设置上下文窗口阈值
     3. 判断是否需要压缩旧消息
     """
@@ -200,12 +271,11 @@ class ContextManager:
     def __init__(self, model: str = "default", reserve_ratio: float = 0.2):
         """
         Args:
-            model: 模型名称（用于确定 encoding 和窗口大小）
+            model: 模型名称（用于确定窗口大小）
             reserve_ratio: 为 completion 保留的窗口比例（默认 20%）
         """
         self.model = model
         self.reserve_ratio = reserve_ratio
-        self._encoding = get_encoding_for_model(model)
         self._max_context = get_context_window_for_model(model)
 
         # 实际可用窗口 = 总窗口 - 保留给 completion 的部分
@@ -218,7 +288,7 @@ class ContextManager:
         )
 
     def count_tokens(self, text: str) -> int:
-        """计算文本的 token 数量。"""
+        """估算文本的 token 预算。"""
         return count_tokens(text, self.model)
 
     @property
@@ -226,7 +296,7 @@ class ContextManager:
         return self._usable_context
 
     def count_messages_tokens(self, messages: list["Message"]) -> int:
-        """计算一组消息的 token 数量。"""
+        """估算一组消息的 token 预算。"""
         return count_messages_tokens(messages, self.model)
 
     def consolidation_budget(self, target_ratio: float = MAX_CONSOLIDATION_RATIO) -> int:
@@ -237,10 +307,18 @@ class ContextManager:
 
     def truncate_text(self, text: str, max_tokens: int) -> str:
         """按 token 预算截断文本，不保留截断处不完整的 Unicode 字符。"""
-        if max_tokens <= 0:
+        if max_tokens <= 0 or not text:
             return ""
-        tokens = self._encoding.encode(text, disallowed_special=())
-        return self._encoding.decode(tokens[:max_tokens], errors="ignore")
+        if self.count_tokens(text) <= max_tokens:
+            return _strip_incomplete_tail(text)
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if self.count_tokens(text[:mid]) <= max_tokens:
+                low = mid
+            else:
+                high = mid - 1
+        return _strip_incomplete_tail(text[:low])
 
     def should_consolidate(self, messages: list["Message"], threshold_ratio: float = 0.7) -> bool:
         """

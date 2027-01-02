@@ -1,25 +1,18 @@
-"""
-查找替换对话框。
-Adapted from noteration (MIT): noteration/editor/find_replace.py，适配 PyQt6 + qfluentwidgets。
-See THIRD_PARTY_NOTICES.md.
-"""
+"""Find and replace dialog used by the native Markdown editor."""
 
 from __future__ import annotations
 
-from PyQt6.QtWidgets import (
-    QVBoxLayout, QHBoxLayout, QLabel, QGroupBox,
-)
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
-
-from qfluentwidgets import LineEdit, PushButton, CheckBox
+from PyQt6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QVBoxLayout
+from qfluentwidgets import CheckBox, LineEdit, PushButton
 
 from app.i18n import t
 from app.ui.style import ThemedDialog
 
 
 class FindReplaceDialog(ThemedDialog):
-    """查找替换对话框。"""
+    """Collect find and replace options and report them through Qt signals."""
 
     find_next_requested = pyqtSignal(str, bool, bool, bool)
     replace_requested = pyqtSignal(str, str, bool, bool, bool)
@@ -32,104 +25,98 @@ class FindReplaceDialog(ThemedDialog):
         self.setWindowFlags(
             self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint
         )
-        self._setup_ui()
-        self._setup_shortcuts()
+        self._build_form()
+        self._bind_shortcuts()
 
-    def _setup_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setSpacing(10)
+    def _build_form(self) -> None:
+        root_layout = QVBoxLayout(self)
+        root_layout.setSpacing(10)
 
-        # Find row
-        find_layout = QHBoxLayout()
-        find_layout.addWidget(QLabel(t("find.findLabel")))
+        find_row = QHBoxLayout()
+        find_row.addWidget(QLabel(t("find.findLabel")))
         self._find_input = LineEdit()
         self._find_input.setPlaceholderText(t("find.findPlaceholder"))
         self._find_input.setClearButtonEnabled(True)
-        find_layout.addWidget(self._find_input)
-        layout.addLayout(find_layout)
+        find_row.addWidget(self._find_input)
+        root_layout.addLayout(find_row)
 
-        # Replace row
-        replace_layout = QHBoxLayout()
-        replace_layout.addWidget(QLabel(t("find.replaceLabel")))
+        replace_row = QHBoxLayout()
+        replace_row.addWidget(QLabel(t("find.replaceLabel")))
         self._replace_input = LineEdit()
         self._replace_input.setPlaceholderText(t("find.replacePlaceholder"))
         self._replace_input.setClearButtonEnabled(True)
-        replace_layout.addWidget(self._replace_input)
-        layout.addLayout(replace_layout)
+        replace_row.addWidget(self._replace_input)
+        root_layout.addLayout(replace_row)
 
-        # Options
-        options_group = QGroupBox(t("find.options"))
-        options_layout = QHBoxLayout(options_group)
+        options_box = QGroupBox(t("find.options"))
+        options_layout = QHBoxLayout(options_box)
         self._case_cb = CheckBox(t("find.caseSensitive"))
         self._whole_cb = CheckBox(t("find.wholeWord"))
         self._regex_cb = CheckBox(t("find.regex"))
-        options_layout.addWidget(self._case_cb)
-        options_layout.addWidget(self._whole_cb)
-        options_layout.addWidget(self._regex_cb)
-        layout.addWidget(options_group)
+        for checkbox in (self._case_cb, self._whole_cb, self._regex_cb):
+            options_layout.addWidget(checkbox)
+        root_layout.addWidget(options_box)
 
-        # Buttons
-        btn_layout = QHBoxLayout()
+        button_row = QHBoxLayout()
         self._find_btn = PushButton(t("find.findNext"))
-        self._find_btn.clicked.connect(self._on_find_next)
         self._replace_btn = PushButton(t("find.replace"))
-        self._replace_btn.clicked.connect(self._on_replace)
         self._replace_all_btn = PushButton(t("find.replaceAll"))
-        self._replace_all_btn.clicked.connect(self._on_replace_all)
         self._close_btn = PushButton(t("common.close"))
+        self._find_btn.clicked.connect(self._emit_find_next)
+        self._replace_btn.clicked.connect(self._emit_replace)
+        self._replace_all_btn.clicked.connect(self._emit_replace_all)
         self._close_btn.clicked.connect(self.close)
-
-        btn_layout.addWidget(self._find_btn)
-        btn_layout.addWidget(self._replace_btn)
-        btn_layout.addWidget(self._replace_all_btn)
-        btn_layout.addStretch()
-        btn_layout.addWidget(self._close_btn)
-        layout.addLayout(btn_layout)
+        for button in (self._find_btn, self._replace_btn, self._replace_all_btn):
+            button_row.addWidget(button)
+        button_row.addStretch()
+        button_row.addWidget(self._close_btn)
+        root_layout.addLayout(button_row)
 
         self._find_input.setFocus()
 
-    def _setup_shortcuts(self) -> None:
+    def _bind_shortcuts(self) -> None:
         QShortcut(QKeySequence("Escape"), self).activated.connect(self.close)
-        self._find_input.returnPressed.connect(self._on_find_next)
-        self._replace_input.returnPressed.connect(self._on_replace)
+        self._find_input.returnPressed.connect(self._emit_find_next)
+        self._replace_input.returnPressed.connect(self._emit_replace)
 
-    def _on_find_next(self) -> None:
-        query = self._find_input.text()
-        if not query:
-            return
-        self.find_next_requested.emit(
-            query,
+    def _query_options(self) -> tuple[str, bool, bool, bool]:
+        return (
+            self._find_input.text(),
             self._case_cb.isChecked(),
             self._whole_cb.isChecked(),
             self._regex_cb.isChecked(),
         )
 
-    def _on_replace(self) -> None:
-        query = self._find_input.text()
-        if not query:
-            return
-        self.replace_requested.emit(
-            query,
-            self._replace_input.text(),
-            self._case_cb.isChecked(),
-            self._whole_cb.isChecked(),
-            self._regex_cb.isChecked(),
-        )
+    def _emit_find_next(self) -> None:
+        query, case_sensitive, whole_word, use_regex = self._query_options()
+        if query:
+            self.find_next_requested.emit(query, case_sensitive, whole_word, use_regex)
 
-    def _on_replace_all(self) -> None:
-        query = self._find_input.text()
-        if not query:
-            return
-        self.replace_all_requested.emit(
-            query,
-            self._replace_input.text(),
-            self._case_cb.isChecked(),
-            self._whole_cb.isChecked(),
-            self._regex_cb.isChecked(),
-        )
+    def _emit_replace(self) -> None:
+        query, case_sensitive, whole_word, use_regex = self._query_options()
+        if query:
+            self.replace_requested.emit(
+                query,
+                self._replace_input.text(),
+                case_sensitive,
+                whole_word,
+                use_regex,
+            )
+
+    def _emit_replace_all(self) -> None:
+        query, case_sensitive, whole_word, use_regex = self._query_options()
+        if query:
+            self.replace_all_requested.emit(
+                query,
+                self._replace_input.text(),
+                case_sensitive,
+                whole_word,
+                use_regex,
+            )
 
     def set_initial_text(self, text: str) -> None:
-        """设置初始查找文本（如从选区获取）。"""
+        """Fill and select the find field when the editor has a selection."""
+
         if text:
             self._find_input.setText(text)
             self._find_input.selectAll()

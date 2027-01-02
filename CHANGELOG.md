@@ -6,6 +6,10 @@ This project follows a lightweight changelog format inspired by Keep a Changelog
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed narrow-window clipping and overflow across the desktop UI: settings navigation selection rows, long list/card titles, chat bubbles and windowed history, attachment cards and pending-attachment strips, trace records, question anchors, sticky note titles, and toast notifications now fit their containers with pixel-width elision and tooltips where a single line cannot grow.
+
 ## [0.3.0] - 2026-11-15
 
 ### Added
@@ -23,7 +27,7 @@ This project follows a lightweight changelog format inspired by Keep a Changelog
 
 - Replaced LiteLLM and provider SDKs with shared httpx transport and explicit Chat Completions, Responses, Claude Messages, and Cohere Chat v2 protocols, preserving existing model settings and keyring entries.
 - Separated Agent execution, request preparation, desktop integration, and evaluation boundaries.
-- Improved context budgeting with tiktoken, bounded conversation compression, and append-only prompt cache prefixes.
+- Replaced the local tiktoken tokenizer with a lightweight conservative token-budget estimator and bounded, session-scoped calibration from provider-confirmed input usage; bounded conversation compression and append-only prompt cache prefixes remain unchanged.
 - Updated run records to retain provider-reported usage and charges when available; removed local price estimates and user-maintained price tables.
 - Simplified sticky-note editing: legacy checklists become ordinary paragraphs while retaining text, other rich formatting, and images. Checkbox state is no longer retained.
 - Moved evaluation out of desktop settings into the standalone evaluation package.

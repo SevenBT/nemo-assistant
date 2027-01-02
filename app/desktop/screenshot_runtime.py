@@ -48,3 +48,4 @@ class ScreenshotFeatureRuntime:
     def shutdown(self) -> None:
         if self.controller is not None:
             self.controller.shutdown()
+        self.ocr_engine_service.shutdown()

@@ -10,6 +10,37 @@ from app.agent.request_context import (
 )
 from app.conversation.agent_hooks import _api_dicts_to_messages
 from app.conversation.consolidator import Consolidator
+from app.conversation.usage_calibration import TrustedUsage
+
+
+def _token_view(value):
+    """Normalize image payloads and keep opaque provider fields for estimation."""
+    if isinstance(value, dict):
+        return {
+            k: ("[image]" if k == "image_url" else _token_view(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_token_view(v) for v in value]
+    return value
+
+
+def _canonical(value) -> str:
+    return json.dumps(
+        _token_view(value), ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+
+
+def _digest(value) -> str:
+    return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+
+
+def _messages_digest(messages: list[dict]) -> str:
+    return _digest(messages)
+
+
+def _tools_digest(tools: list[dict] | None) -> str:
+    return _digest(tools)
 
 
 class ConsolidatingRequestPreparer:
@@ -18,28 +49,35 @@ class ConsolidatingRequestPreparer:
     Instances belong to one run. System/developer messages, the newest user
     message and the newest complete protocol group are mandatory. All surviving
     messages are copied verbatim, including provider metadata and image blocks.
+    Confirmed provider input usage from the previous request in the same
+    session may calibrate an append-only candidate; any mismatch falls back to
+    a full conservative estimate.
     """
 
-    def __init__(self, consolidator: Consolidator):
+    def __init__(self, consolidator: Consolidator, usage_store=None):
         self._consolidator = consolidator
+        if usage_store is None:
+            usage_store = getattr(consolidator, "usage_store", None)
+        self._usage_store = usage_store
         self._source: list[dict] = []
         self._view: list[dict] | None = None
         self._summaries: dict[str, str] = {}
+        self._pending: dict | None = None
 
     def _cost(self, messages: list[dict], tools: list[dict] | None = None) -> int:
-        # Include opaque provider fields and tool schemas in the text estimate.
+        # Include opaque provider fields and tool schemas in the estimate.
         # Image payloads remain intact; their provider-specific token cost is
-        # not inferable locally (the existing context manager is text based).
-        def token_view(value):
-            if isinstance(value, dict):
-                return {k: ("[image]" if k == "image_url" else token_view(v)) for k, v in value.items()}
-            if isinstance(value, list):
-                return [token_view(v) for v in value]
-            return value
-
+        # not inferable locally (the context manager replaces them with a marker).
         return self._consolidator.context_manager.count_tokens(json.dumps(
-            token_view({"messages": messages, "tools": tools}), ensure_ascii=False,
+            _token_view({"messages": messages, "tools": tools}), ensure_ascii=False,
         ))
+
+    def _messages_estimate(self, messages: list[dict]) -> int:
+        if not messages:
+            return 0
+        return self._consolidator.context_manager.count_tokens(
+            json.dumps(_token_view(messages), ensure_ascii=False)
+        )
 
     @staticmethod
     def _groups(messages: list[dict]) -> list[list[int]]:
@@ -61,6 +99,74 @@ class ConsolidatingRequestPreparer:
         result.insert(position, {"role": "system", "content": "[以下是之前对话的摘要]\n" + summary})
         return result
 
+    def _calibrated_cost(
+        self,
+        view: list[dict],
+        tools: list[dict] | None,
+        record: TrustedUsage | None,
+        identity: str,
+        tools_digest: str,
+        manager,
+    ) -> tuple[int, bool]:
+        if record is not None and identity and record.identity == identity \
+                and record.tools_digest == tools_digest \
+                and len(view) >= record.message_count \
+                and _messages_digest(view[:record.message_count]) == record.prefix_digest:
+            added = view[record.message_count:]
+            estimate = record.prompt_tokens + self._messages_estimate(added)
+            return estimate, True
+        return self._cost(view, tools), False
+
+    def _finalize(
+        self,
+        request: RequestContext,
+        view: list[dict],
+        identity: str,
+        tools_digest: str,
+    ) -> PreparedRequest:
+        check_cancelled(request.cancel_token)
+        self._pending = {
+            "session_id": request.session_id,
+            "request_id": f"{request.trace_id}:{request.seq}",
+            "seq": request.seq,
+            "identity": identity,
+            "message_count": len(view),
+            "prefix_digest": _messages_digest(view),
+            "tools_digest": tools_digest,
+        }
+        return PreparedRequest(view, copy.deepcopy(request.tools))
+
+    def record_usage(self, seq: int | None, usage: dict | None) -> None:
+        """Record provider-confirmed input usage for the last prepared request.
+
+        Only called after a successful done response. Missing/invalid input
+        counts keep the store empty so the next request uses a full estimate.
+        """
+        pending = self._pending
+        if pending is None:
+            return
+        if seq is not None and pending.get("seq") != seq:
+            self._pending = None
+            return
+        self._pending = None
+        if not isinstance(usage, dict):
+            return
+        prompt = usage.get("prompt_tokens")
+        if isinstance(prompt, bool) or not isinstance(prompt, int) or prompt <= 0:
+            return
+        store = self._usage_store
+        if store is None or not pending["session_id"]:
+            return
+        store.set(TrustedUsage(
+            session_id=pending["session_id"],
+            request_id=pending["request_id"],
+            identity=pending["identity"],
+            message_count=pending["message_count"],
+            prefix_digest=pending["prefix_digest"],
+            tools_digest=pending["tools_digest"],
+            prompt_tokens=prompt,
+        ))
+
     def prepare(self, request: RequestContext) -> PreparedRequest:
         check_cancelled(request.cancel_token)
         messages = copy.deepcopy(request.messages)
@@ -70,8 +176,23 @@ class ConsolidatingRequestPreparer:
         view = messages
         if self._view is not None and messages[:len(self._source)] == self._source:
             view = copy.deepcopy(self._view) + messages[len(self._source):]
-        if self._cost(view, request.tools) <= threshold:
-            return PreparedRequest(view, copy.deepcopy(request.tools))
+
+        record = None
+        if self._usage_store is not None and request.session_id:
+            record = self._usage_store.take(request.session_id)
+        identity = request.usage_identity or f"model:{getattr(manager, 'model', 'default')}"
+        tools_digest = _tools_digest(request.tools)
+        cost, calibrated = self._calibrated_cost(
+            view, request.tools, record, identity, tools_digest, manager,
+        )
+        if calibrated:
+            # Near the trigger line, re-check with the full conservative
+            # estimate so estimation error cannot silently skip compression.
+            margin = max(64, threshold // 50)
+            if abs(cost - threshold) <= margin:
+                cost = max(cost, self._cost(view, request.tools))
+        if cost <= threshold:
+            return self._finalize(request, view, identity, tools_digest)
 
         budget = self._consolidator.target_tokens
         groups = self._groups(messages)
@@ -127,4 +248,4 @@ class ConsolidatingRequestPreparer:
             self._summaries[fingerprint] = summary
         self._source = copy.deepcopy(messages)
         self._view = copy.deepcopy(view)
-        return PreparedRequest(view, copy.deepcopy(request.tools))
+        return self._finalize(request, view, identity, tools_digest)

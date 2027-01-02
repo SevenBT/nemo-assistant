@@ -27,6 +27,7 @@ class RequestContext:
     seq: int
     mode: Literal["normal", "wrap_up"]
     cancel_token: CancellationToken
+    usage_identity: str = ""
 
 
 @dataclass(frozen=True)

@@ -38,6 +38,7 @@ from PyQt6.QtWidgets import (
 
 from app.ui import style
 from app.i18n import t
+from app.ui.components.elided_label import ElidedLabel
 from app.ui.components.sticky_editor import StickyEditor
 from app.ui.sticky_note_features import StickyNoteFeatures
 from app.storage.sticky_store import DEFAULT_STICKY_SETTINGS
@@ -141,7 +142,7 @@ class _TitleBar(QWidget):
         layout.setContentsMargins(10, 0, 8, 0)
         layout.setSpacing(4)
 
-        self._label = QLabel(t("sticky.label"))
+        self._label = ElidedLabel(t("sticky.label"))
         self._label.setStyleSheet(
             f"color: {ink_secondary}; font-size: 11px; font-weight: 600;"
             "background: transparent; border: none;"
@@ -149,7 +150,6 @@ class _TitleBar(QWidget):
         self._label.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
-        self._label.setMinimumWidth(0)
         layout.addWidget(self._label)
 
         for text, key, callback in (
@@ -186,8 +186,7 @@ class _TitleBar(QWidget):
         self.update()
 
     def set_title(self, title: str):
-        short = title[:18] + "…" if len(title) > 18 else title
-        self._label.setText(short or t("sticky.label"))
+        self._label.setText(title or t("sticky.label"))
 
     def paintEvent(self, event):
         p = QPainter(self)

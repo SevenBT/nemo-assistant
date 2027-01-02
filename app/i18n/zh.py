@@ -297,6 +297,9 @@ ZH: dict[str, str] = {
     "pin.opacityHint": "💫 Ctrl+滚轮调节透明度",
     "pin.close": "✕ 关闭",
     "pin.saveDialogTitle": "保存截图",
+    "pin.ocrEmpty": "未识别到文字",
+    "pin.ocrError": "文字识别失败: {error}",
+    "pin.ocrPendingSelection": "附近文字仍在识别中，请稍候再复制",
 
     # ── 图片预览 ──
     "preview.cannotPreview": "🖼️ {name}（无法预览）",

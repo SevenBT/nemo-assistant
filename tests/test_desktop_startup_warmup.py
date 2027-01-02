@@ -3,41 +3,45 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QWidget
 from qfluentwidgets import FluentWindow
 
-from app.content.ocr_engine import OcrEngineState
 from app.ui.main_window import MainWindow
 
 
 class _OcrProbe:
     def __init__(self):
-        self.state = OcrEngineState.UNINITIALIZED
-        self.state_on_start = OcrEngineState.LOADING
         self.starts = 0
 
     def warm_async(self):
         self.starts += 1
-        self.state = self.state_on_start
         return True
 
 
 class _NotesProbe(QWidget):
     editor_startup_finished = pyqtSignal(bool)
 
+    mode = "ready"
+
     def __init__(self, parent):
         super().__init__(parent)
         self.starts = 0
-        self.preloads_finished = 0
-        self.result_on_start = None
+        self.preloads = 0
+        self.finishes = 0
 
     def start_editor_loading(self):
-        assert not self.isVisible()
-        assert not self.window().isVisible()
         self.starts += 1
-        if self.result_on_start is not None:
-            self.editor_startup_finished.emit(self.result_on_start)
+        if self.mode == "ready":
+            self.editor_startup_finished.emit(True)
+        elif self.mode == "failed":
+            self.editor_startup_finished.emit(False)
+        elif self.mode == "raise":
+            raise RuntimeError("editor startup failed")
 
     def finish_editor_preload(self):
-        assert not self.window().isVisible()
-        self.preloads_finished += 1
+        self.finishes += 1
+
+    def preload(self):
+        self.preloads += 1
+        if self.mode == "preload_raise":
+            raise RuntimeError("vault refresh unavailable")
 
 
 class _StartupWindow(MainWindow):
@@ -72,77 +76,100 @@ def startup_window(qtbot):
     return window
 
 
-@pytest.mark.parametrize("first", ["notes", "ocr"])
-def test_first_show_waits_for_both_preloads(qtbot, startup_window, first):
+def test_first_show_preloads_notes_without_preloading_ocr_or_canvas(qtbot, startup_window):
     window = startup_window
-    window.prepare_first_show()
-    qtbot.waitUntil(lambda: window.notes.starts == 1)
-    assert window._ocr_engine_service.starts == 1
-    assert not window.isVisible()
-
-    with qtbot.assertNotEmitted(window.shown, wait=60):
-        if first == "notes":
-            window.notes.editor_startup_finished.emit(True)
-        else:
-            window._ocr_engine_service.state = OcrEngineState.READY
 
     with qtbot.waitSignal(window.shown, timeout=1000):
-        if first == "notes":
-            window._ocr_engine_service.state = OcrEngineState.READY
-        else:
-            window.notes.editor_startup_finished.emit(True)
+        window.prepare_first_show()
 
     assert window.isVisible()
     assert window.show_count == 1
+    assert window._ocr_engine_service.starts == 0
+    assert window.notes.starts == 1
+    assert window.notes.preloads == 1
+    assert window._notes_workspace is window.notes
     assert window._canvas_library is None
 
 
-def test_warmup_timeout_shows_once_even_if_a_late_engine_finishes(qtbot, startup_window):
+def test_first_show_is_idempotent_and_keeps_legacy_timeout_argument(qtbot, startup_window):
     window = startup_window
+
     with qtbot.waitSignal(window.shown, timeout=1000):
-        window.prepare_first_show(timeout_ms=120)
-        window.prepare_first_show(timeout_ms=120)
+        window.prepare_first_show(timeout_ms=1)
+        window.prepare_first_show(timeout_ms=5000)
 
-    assert window.notes.starts == 1
-    assert window.notes.preloads_finished == 1
-    assert window._ocr_engine_service.starts == 1
-    assert window._ocr_engine_service.state is OcrEngineState.LOADING
-
-    window.hide()
-    with qtbot.assertNotEmitted(window.shown, wait=60):
-        window.notes.editor_startup_finished.emit(True)
-        window._ocr_engine_service.state = OcrEngineState.READY
-        window.prepare_first_show()
+    qtbot.wait(50)
     assert window.show_count == 1
-    assert not window.isVisible()
+    assert window._ocr_engine_service.starts == 0
+    assert window.notes.starts == 1
+    assert window.notes.preloads == 1
 
 
-def test_failed_ocr_and_missing_editor_allow_first_show_immediately(qtbot, startup_window):
+def test_first_show_falls_back_to_timeout_and_ignores_late_signal(qtbot, startup_window):
     window = startup_window
-    window.notes.result_on_start = False
-    window._ocr_engine_service.state_on_start = OcrEngineState.FAILED
+    window.notes.mode = "deferred"
+
+    with qtbot.waitSignal(window.shown, timeout=1000):
+        window.prepare_first_show(timeout_ms=30)
+
+    assert window.show_count == 1
+    assert window.notes.finishes == 1
+
+    window.notes.editor_startup_finished.emit(True)
+    window.notes.editor_startup_finished.emit(True)
+    qtbot.wait(50)
+    assert window.show_count == 1
+    assert window.notes.finishes == 1
+    assert window.notes.starts == 1
+
+
+def test_first_show_treats_editor_failure_signal_as_terminal(qtbot, startup_window):
+    window = startup_window
+    window.notes.mode = "failed"
 
     with qtbot.waitSignal(window.shown, timeout=1000):
         window.prepare_first_show(timeout_ms=5000)
 
-    assert window.isVisible()
-    assert window.notes.starts == 1
-    assert window._ocr_engine_service.starts == 1
+    assert window.show_count == 1
+    assert window.notes.finishes == 1
 
 
-def test_notes_construction_failure_keeps_startup_available(qtbot, startup_window, monkeypatch):
+def test_first_show_displays_once_when_workspace_initialization_fails(qtbot, startup_window, monkeypatch):
     window = startup_window
-
-    def unavailable():
-        raise OSError("Note editor resources unavailable")
-
-    monkeypatch.setattr(window, "_ensure_notes_workspace", unavailable)
-    window.prepare_first_show(timeout_ms=5000)
-    assert window._ocr_engine_service.starts == 1
-    assert not window.isVisible()
+    monkeypatch.setattr(
+        window, "_ensure_notes_workspace",
+        lambda: (_ for _ in ()).throw(RuntimeError("workspace unavailable")),
+    )
 
     with qtbot.waitSignal(window.shown, timeout=1000):
-        window._ocr_engine_service.state = OcrEngineState.READY
+        window.prepare_first_show(timeout_ms=5000)
 
-    assert window.isVisible()
+    assert window.show_count == 1
+    assert window.notes.preloads == 0
     assert window.notes.starts == 0
+
+
+def test_first_show_displays_when_preload_or_editor_start_raises(qtbot, startup_window):
+    window = startup_window
+    window.notes.mode = "preload_raise"
+
+    with qtbot.waitSignal(window.shown, timeout=1000):
+        window.prepare_first_show(timeout_ms=5000)
+
+    assert window.show_count == 1
+    assert window.notes.preloads == 1
+    assert window.notes.starts == 0
+    assert window.notes.finishes == 1
+
+
+def test_first_show_displays_when_editor_start_raises(qtbot, startup_window):
+    window = startup_window
+    window.notes.mode = "raise"
+
+    with qtbot.waitSignal(window.shown, timeout=1000):
+        window.prepare_first_show(timeout_ms=5000)
+
+    assert window.show_count == 1
+    assert window.notes.preloads == 1
+    assert window.notes.starts == 1
+    assert window.notes.finishes == 1

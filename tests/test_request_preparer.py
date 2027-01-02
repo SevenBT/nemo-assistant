@@ -149,9 +149,17 @@ def test_compression_after_tool_feedback_preserves_input_prefix_and_final_metada
     # First request fits, but the completed tool result triggers compression.
     messages = [{"role": "system", "content": "fixed"}, {"role": "user", "content": "old"},
                 {"role": "assistant", "content": ""}, {"role": "user", "content": "current"}]
-    base = preparer._cost(messages, Tools().definitions())
-    messages[2]["content"] = "word " * (5600-base-200)
-    assert preparer._cost(messages, Tools().definitions()) < 5600
+    tools = Tools().definitions()
+    low, high = 0, 5000
+    while low < high:
+        mid = (low + high + 1) // 2
+        messages[2]["content"] = "word " * mid
+        if preparer._cost(messages, tools) < 6800:
+            low = mid
+        else:
+            high = mid - 1
+    messages[2]["content"] = "word " * low
+    assert preparer._cost(messages, tools) < 7000
     class LargeFeedback(Tools):
         def execute(self, *args):
             return {"status": "success", "data": "feedback " * 500}

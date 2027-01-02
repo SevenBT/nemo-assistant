@@ -31,7 +31,6 @@ from PyQt6.QtWidgets import (
 from app.config.config import cfg
 from app.i18n import t
 from app.conversation.conversation_prompt_builder import ConversationPromptBuilder
-from app.content.ocr_engine import OcrEngineState
 from app.desktop.runtime import DesktopRuntime
 from app.models.session import SOURCE_MANUAL
 from app.ui.chat_session_controller import ChatSessionController
@@ -233,7 +232,12 @@ class MainWindow(FluentWindow):
         self._dream_timer.start(3600_000)
 
     def prepare_first_show(self, timeout_ms: int = 2000) -> None:
-        """Let Qt finish local engine startup while the window is hidden."""
+        """Warm the note editor before making the main window interactive.
+
+        The first show happens exactly once: when the editor reports ready,
+        when initialization fails, or when the timeout expires. A late startup
+        signal is ignored so it cannot show, raise or focus the window again.
+        """
         if getattr(self, "_first_show_started", False):
             return
         self._first_show_started = True
@@ -244,50 +248,56 @@ class MainWindow(FluentWindow):
         editor_finished = False
         waiting = True
 
-        def check_startup() -> None:
+        def finish_startup() -> None:
             nonlocal waiting
             if not waiting:
-                return
-            ocr_finished = self._ocr_engine_service.state in (OcrEngineState.READY, OcrEngineState.FAILED)
-            if not (editor_finished and ocr_finished) and not deadline.hasExpired():
                 return
             waiting = False
             check_timer.stop()
             check_timer.deleteLater()
             if workspace is not None:
-                workspace.editor_startup_finished.disconnect(on_editor_finished)
-                workspace.finish_editor_preload()
-            if not (editor_finished and ocr_finished):
-                logger.info("Showing main window at startup timeout (editor=%s, OCR=%s)",
-                            editor_finished, self._ocr_engine_service.state.value)
+                try:
+                    workspace.editor_startup_finished.disconnect(on_editor_finished)
+                except (TypeError, RuntimeError):
+                    pass
+                try:
+                    workspace.finish_editor_preload()
+                except Exception:
+                    logger.exception("Could not finish the note editor warm-up")
+            if not editor_finished:
+                logger.info("Showing main window at note editor warm-up timeout")
             self.show()
+
+        def check_startup() -> None:
+            if not waiting:
+                return
+            if not editor_finished and not deadline.hasExpired():
+                return
+            finish_startup()
 
         def on_editor_finished(_ready: bool) -> None:
             nonlocal editor_finished
+            if not waiting:
+                return
             editor_finished = True
-            check_startup()
+            finish_startup()
 
         check_timer.timeout.connect(check_startup)
-        if self._ocr_engine_service.state is OcrEngineState.UNINITIALIZED:
-            self._ocr_engine_service.warm_async()
         try:
             workspace = self._ensure_notes_workspace()
-        except (ImportError, OSError, RuntimeError, ValueError):
+        except Exception:
             logger.exception("Could not prepare the note editor before showing the window")
             editor_finished = True
         else:
             workspace.editor_startup_finished.connect(on_editor_finished)
-        if getattr(self, "_canvas_feature", None) is not None:
-            try:
-                self._ensure_canvas_library()
-            except (ImportError, OSError, RuntimeError, ValueError):
-                logger.exception("Could not prepare the canvas library before showing the window")
         check_timer.start()
-        if workspace is not None:
+        if workspace is not None and waiting:
             try:
-                workspace.start_editor_loading()
-            except (OSError, RuntimeError):
-                logger.exception("Could not start loading the hidden note editor")
+                workspace.preload()
+                if waiting:
+                    workspace.start_editor_loading()
+            except Exception:
+                logger.exception("Could not preload the hidden note workspace")
                 editor_finished = True
         check_startup()
 
@@ -983,6 +993,7 @@ class MainWindow(FluentWindow):
             on_notes_changed=self._on_note_trash_changed,
             trace_store=self._trace_store,
             parent=self,
+            on_session_deleted=self._chat_session_controller.forget_session_usage,
         )
         self._settings_dialog = dlg
         try:

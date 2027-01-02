@@ -62,9 +62,9 @@ on first launch) and is never committed.
 
 ## Notes
 
-- Third-party code (note editor wiki-links, find/replace, Markdown
-  highlighting) is adapted from [noteration](https://github.com/lilamr/noteration)
-  (MIT). See `THIRD_PARTY_NOTICES.md`.
+- The native note editor wiki-links, find/replace, and Markdown highlighting
+  components are maintained in Nemo. See `THIRD_PARTY_NOTICES.md` for bundled
+  third-party license notices.
 - Reproducible builds and CI use a pinned `uv.lock`; repository consistency
   checks guard metadata, Markdown links, and PyInstaller hidden imports.
 

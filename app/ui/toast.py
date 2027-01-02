@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
 )
 
 from app.ui import style
+from app.ui.components.elided_label import ElidedLabel
 
 _W          = 300
 _H          = 72
@@ -49,9 +50,12 @@ class Toast(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setFixedSize(_W, _H)
+        self._height = _H
 
         self._build(title, body, accent)
+        needed = self.layout().heightForWidth(_W)
+        self._height = max(_H, needed)
+        self.setFixedSize(_W, self._height)
         Toast._stack.append(self)
         self._enter()
 
@@ -72,7 +76,7 @@ class Toast(QWidget):
         )
         row.addWidget(dot)
 
-        lbl = QLabel(title)
+        lbl = ElidedLabel(title)
         lbl.setStyleSheet(
             f"color:{self._text};font-size:13px;font-weight:600;"
             "background:transparent;border:none;"
@@ -92,6 +96,7 @@ class Toast(QWidget):
 
         msg = QLabel(body)
         msg.setWordWrap(True)
+        msg.setToolTip(body)
         msg.setStyleSheet(
             f"color:{self._muted};font-size:12px;background:transparent;"
             "border:none;padding-left:16px;"
@@ -119,7 +124,12 @@ class Toast(QWidget):
     @classmethod
     def _slot_y(cls, idx_from_bottom: int) -> int:
         """Y coordinate for the idx_from_bottom-th slot (0 = lowest / newest)."""
-        return cls._geo().bottom() - _MARGIN - (_H + _GAP) * (idx_from_bottom + 1)
+        y = cls._geo().bottom() - _MARGIN
+        stack = cls._stack
+        for slot in range(min(idx_from_bottom + 1, len(stack))):
+            toast = stack[-1 - slot]
+            y -= toast._height + _GAP
+        return y
 
     @classmethod
     def _final_x(cls) -> int:

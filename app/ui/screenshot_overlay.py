@@ -52,7 +52,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from app.content.ocr_engine import OcrEngineService
+from app.content.ocr_engine import OcrEngineService, format_ocr_error
 from app.desktop.hotkey_actions import get_hotkey_actions, normalize_combo, read_hotkeys
 from app.i18n import t
 from app.ui import style
@@ -1329,7 +1329,7 @@ class ScreenshotOverlay(QWidget):
                 else:
                     text = self._run_ocr_from_array(bgr)
             except Exception as exc:
-                text = t("screenshot.ocr.error", error=exc)
+                text = t("screenshot.ocr.error", error=format_ocr_error(exc))
             if not sip.isdeleted(self):
                 self._ocr_done.emit(request, boxes, text)
 
@@ -2005,6 +2005,7 @@ class ScreenshotOverlay(QWidget):
         self.hide()
         self._guide_fade.stop()
         self._clear_resize_cursor()
+        self._ocr_request += 1
         self._hide_ocr_panel()
         for preview in self._previews:
             preview.deleteLater()

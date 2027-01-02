@@ -94,6 +94,7 @@ from app.ui.style import get_current_theme, menu_stylesheet, set_text_role
 logger = logging.getLogger(__name__)
 _ROLE_NOTE_ID = Qt.ItemDataRole.UserRole
 _ROLE_KIND = Qt.ItemDataRole.UserRole + 1
+_EDITOR_MIN_USABLE_WIDTH = 270
 
 
 @dataclass(frozen=True)
@@ -391,6 +392,7 @@ class NotesWorkspace(QWidget):
         self._sidebar_dragging = False
         self._sidebar_drag_collapsed = False
         self._sidebar_drag_applying = False
+        self._rebalancing_splitter = False
         self._sidebar_drag_start_x = 0.0
         self._sidebar_drag_start_width = 0.0
         self._sidebar_drag_timer = QTimer(self)
@@ -553,6 +555,7 @@ class NotesWorkspace(QWidget):
         self._splitter.addWidget(self._sidebar)
 
         editor_pane = QFrame(self._splitter)
+        self._editor_pane = editor_pane
         editor_pane.setObjectName("notesWorkspaceEditor")
         editor_pane.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         editor_layout = QVBoxLayout(editor_pane)
@@ -664,6 +667,8 @@ class NotesWorkspace(QWidget):
         return button
 
     def _remember_splitter_sizes(self, pos: int = 0, index: int = 0) -> None:
+        if self._rebalancing_splitter:
+            return
         sizes = self._splitter.sizes()
         if not sizes:
             return
@@ -868,6 +873,11 @@ class NotesWorkspace(QWidget):
 
     def start_editor_loading(self) -> None:
         self._editor.pre_render()
+
+    def preload(self) -> None:
+        """Start the initial vault snapshot while the editor is warming up."""
+        self._refresh_on_show = False
+        self._request_workspace_refresh(force_sync=True)
 
     def finish_editor_preload(self) -> None:
         self._editor.finish_pre_render()
@@ -2257,6 +2267,90 @@ class NotesWorkspace(QWidget):
     def is_list_visible(self) -> bool:
         return not self._sidebar.isHidden() and not self._sidebar_drag_collapsed
 
+    def _allocate_side_pane_sizes(
+        self, requests: list[int], floors: list[int], budget: int,
+    ) -> list[int]:
+        if not requests:
+            return []
+        if len(requests) == 1:
+            return [min(max(requests[0], floors[0]), budget)]
+        allocation = [0] * len(requests)
+        remaining = list(range(len(requests)))
+        remaining_budget = budget
+        while remaining:
+            total_request = sum(requests[i] for i in remaining) or len(remaining)
+            clamped = []
+            for i in remaining:
+                share = remaining_budget * requests[i] / total_request
+                if share < floors[i]:
+                    allocation[i] = floors[i]
+                    remaining_budget -= floors[i]
+                    clamped.append(i)
+            if not clamped:
+                for i in remaining:
+                    allocation[i] = int(remaining_budget * requests[i] / total_request)
+                break
+            remaining = [i for i in remaining if i not in clamped]
+        return allocation
+
+    def _rebalance_splitter(self, show_sidebar: bool, show_assistant: bool) -> None:
+        """Share splitter width so side panes cannot starve the editor pane."""
+        if self._sidebar_dragging or self._splitter.width() <= 0:
+            return
+        visible = (bool(show_sidebar), True, bool(show_assistant))
+        visible_count = sum(visible)
+        gaps = max(0, visible_count - 1) * self._splitter.handleWidth()
+        available = max(0, self._splitter.width() - gaps)
+        saved = [int(value) for value in self._saved_splitter_sizes]
+        editor_floor = max(
+            _EDITOR_MIN_USABLE_WIDTH,
+            self._editor_pane.minimumSizeHint().width(),
+        )
+        editor_min_hint = max(0, self._editor_pane.minimumSizeHint().width())
+        sidebar_floor = max(0, self._sidebar.minimumSizeHint().width())
+        assistant_floor = max(210, self._assistant.minimumWidth())
+
+        side_indices = [i for i in (0, 2) if visible[i]]
+        side_requests = [
+            max(saved[i], sidebar_floor if i == 0 else assistant_floor)
+            for i in side_indices
+        ]
+        side_floors = [
+            sidebar_floor if i == 0 else assistant_floor for i in side_indices
+        ]
+        side_saved_total = sum(side_requests)
+
+        sizes = [0, 0, 0]
+        if available >= side_saved_total + editor_floor:
+            for index, request in zip(side_indices, side_requests):
+                sizes[index] = request
+            sizes[1] = available - side_saved_total
+        elif available >= sum(side_floors):
+            if available >= sum(side_floors) + editor_floor:
+                side_budget = available - editor_floor
+            elif available >= sum(side_floors) + editor_min_hint:
+                side_budget = available - editor_min_hint
+            else:
+                side_budget = sum(side_floors)
+            allocation = self._allocate_side_pane_sizes(
+                side_requests, side_floors, side_budget,
+            )
+            for index, width in zip(side_indices, allocation):
+                sizes[index] = width
+            sizes[1] = available - sum(allocation)
+        else:
+            floor_total = sum(side_floors) + editor_floor
+            if floor_total > 0:
+                sizes[0] = int(available * sidebar_floor / floor_total) if visible[0] else 0
+                sizes[2] = int(available * assistant_floor / floor_total) if visible[2] else 0
+                sizes[1] = available - sizes[0] - sizes[2]
+        if self._splitter.sizes() != sizes:
+            self._rebalancing_splitter = True
+            try:
+                self._splitter.setSizes(sizes)
+            finally:
+                self._rebalancing_splitter = False
+
     def _update_panes(self) -> None:
         compact = self.width() < 650
         show_assistant = self._assistant_expanded and (not compact or self._compact_assistant_open)
@@ -2264,8 +2358,7 @@ class NotesWorkspace(QWidget):
         if show_assistant == self._assistant.isHidden() or show_sidebar == self._sidebar.isHidden():
             self._assistant.setVisible(show_assistant)
             self._sidebar.setVisible(show_sidebar)
-            left, center, right = self._saved_splitter_sizes
-            self._splitter.setSizes([left if show_sidebar else 0, center, right if show_assistant else 0])
+        self._rebalance_splitter(show_sidebar, show_assistant)
         self._reopen_agent_button.setVisible(not show_assistant)
         if self._assistant_shown != show_assistant:
             self._assistant_shown = show_assistant

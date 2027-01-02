@@ -1,8 +1,4 @@
-"""
-Wiki-link parser for Markdown text.
-Adapted from noteration (MIT): noteration/editor/wiki_links.py
-See THIRD_PARTY_NOTICES.md.
-"""
+"""Markdown wiki-link parsing and note-path resolution."""
 
 from __future__ import annotations
 
@@ -11,89 +7,91 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-_WIKI_PATTERN = re.compile(r'\[\[([^\]|#]+)(?:#([^\]|]+))?(?:\|([^\]]+))?\]\]')
+_WIKI_LINK_RE = re.compile(
+    r"\[\[([^\]|#]+)(?:#([^\]|]+))?(?:\|([^\]]+))?\]\]"
+)
+_FENCE_RE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})")
+_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.+)")
+_TRAILING_HEADING_MARKS_RE = re.compile(r"\s+#+\s*$")
 
 
 @dataclass
 class WikiLink:
-    target: str          # target note name (without .md)
-    heading: str | None  # anchor heading if present
-    alias: str | None    # display text if present
-    start: int           # character position in text
+    """A wiki link and its character range in the source text."""
+
+    target: str
+    heading: str | None
+    alias: str | None
+    start: int
     end: int
 
 
 def parse_wiki_links(text: str) -> list[WikiLink]:
-    """Extract all [[wiki-link]] tokens from text."""
-    links = []
-    for m in _WIKI_PATTERN.finditer(text):
-        links.append(WikiLink(
-            target=m.group(1).strip(),
-            heading=m.group(2).strip() if m.group(2) else None,
-            alias=m.group(3).strip() if m.group(3) else None,
-            start=m.start(),
-            end=m.end(),
-        ))
+    """Return every wiki-link token in *text*."""
+
+    links: list[WikiLink] = []
+    for match in _WIKI_LINK_RE.finditer(text):
+        links.append(
+            WikiLink(
+                target=match.group(1).strip(),
+                heading=match.group(2).strip() if match.group(2) else None,
+                alias=match.group(3).strip() if match.group(3) else None,
+                start=match.start(),
+                end=match.end(),
+            )
+        )
     return links
 
 
 def extract_headings(text: str) -> list[tuple[int, str]]:
-    """
-    Extract headings from Markdown content.
-    Returns a list of (level, title).
-    """
-    headings = []
-    fence_character = ""
+    """Return Markdown headings outside fenced code blocks."""
+
+    headings: list[tuple[int, str]] = []
+    fence_character: str | None = None
     fence_length = 0
+
     for line in text.splitlines():
-        fence = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
-        if fence_character:
-            marker = fence.group(1) if fence else ""
+        fence_match = _FENCE_RE.match(line)
+        if fence_character is not None:
+            marker = fence_match.group(1) if fence_match else ""
             if marker and marker[0] == fence_character and len(marker) >= fence_length:
-                fence_character = ""
+                fence_character = None
                 fence_length = 0
             continue
-        if fence:
-            marker = fence.group(1)
+
+        if fence_match:
+            marker = fence_match.group(1)
             fence_character = marker[0]
             fence_length = len(marker)
             continue
-        m = re.match(r"^ {0,3}(#{1,6})\s+(.+)", line)
-        if m:
-            level = len(m.group(1))
-            title = re.sub(r"\s+#+\s*$", "", m.group(2)).strip()
-            headings.append((level, title))
+
+        heading_match = _HEADING_RE.match(line)
+        if heading_match:
+            title = _TRAILING_HEADING_MARKS_RE.sub("", heading_match.group(2)).strip()
+            headings.append((len(heading_match.group(1)), title))
+
     return headings
 
 
 def resolve_link(target: str, notes_dir: Path) -> Path | None:
-    """
-    Resolve a wiki-link target to its corresponding note file.
-    Supports:
-    - standard filename: "idea-1" -> notes/idea-1.md
-    - relative path: "drafts/idea-1" -> notes/drafts/idea-1.md
-    - case-insensitive matching
-    """
+    """Resolve a wiki-link target below *notes_dir*."""
+
     if "/" in target:
-        direct = notes_dir / f"{target}.md"
-        if direct.exists():
-            return direct
-        direct = notes_dir / target
-        if direct.exists() and direct.is_file():
-            return direct
+        direct_path = notes_dir / f"{target}.md"
+        if direct_path.exists():
+            return direct_path
 
-    candidates = [
-        notes_dir / f"{target}.md",
-        notes_dir / target,
-    ]
-    for c in candidates:
-        if c.exists():
-            return c
+        direct_path = notes_dir / target
+        if direct_path.exists() and direct_path.is_file():
+            return direct_path
 
-    # Case-insensitive global search
-    target_lower = target.lower()
-    for md_file in notes_dir.rglob("*.md"):
-        if md_file.stem.lower() == target_lower:
-            return md_file
+    for candidate in (notes_dir / f"{target}.md", notes_dir / target):
+        if candidate.exists():
+            return candidate
+
+    wanted = target.lower()
+    for markdown_path in notes_dir.rglob("*.md"):
+        if markdown_path.stem.lower() == wanted:
+            return markdown_path
 
     return None

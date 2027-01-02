@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import json
 import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -11,7 +10,6 @@ from app.agent.contracts import (
     ToolDescriptor, ToolExecutionContext, ToolFailureKind, ToolResult,
 )
 from app.conversation.constants import get_builtin_tools_instruction
-from app.conversation.context_manager import count_tokens
 from app.tools.base import BuiltinTool
 from app.tools.registry import ToolRegistry
 
@@ -154,20 +152,10 @@ class ScopedRegistryToolRuntime(RegistryToolRuntime):
                 },
             })
         if logger.isEnabledFor(logging.DEBUG):
-            try:
-                estimates = {
-                    "initial": count_tokens(json.dumps(initial, ensure_ascii=False)) if initial else 0,
-                    "directory": count_tokens(directory),
-                    "loader_with_directory": count_tokens(json.dumps(loader, ensure_ascii=False)) if loader else 0,
-                    "loaded": count_tokens(json.dumps(loaded, ensure_ascii=False)) if loaded else 0,
-                }
-            except Exception:
-                logger.debug("Scoped tool token estimation unavailable", exc_info=True)
-            else:
-                logger.debug(
-                    "Scoped tools: initial=%d loaded=%d estimated_tokens=%s",
-                    len(initial), len(loaded), estimates,
-                )
+            logger.debug(
+                "Scoped tools: initial=%d loaded=%d",
+                len(initial), len(loaded),
+            )
         return [*initial, *loader, *loaded]
 
     def describe(self, name: str) -> ToolDescriptor | None:

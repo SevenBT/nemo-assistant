@@ -97,6 +97,7 @@ def test_controller_start_does_not_wait_for_blocking_engine_load(
     controller._on_done(QPixmap(), "cancel", "", QPoint())
     release.set()
     qtbot.waitUntil(lambda: service.is_ready, timeout=2000)
+    service.shutdown()
 
 
 def test_controller_waits_for_window_hidden_before_showing_overlay(

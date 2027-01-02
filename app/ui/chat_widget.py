@@ -9,8 +9,10 @@ from app.i18n import t as _t
 
 from PyQt6.QtCore import (
     QAbstractAnimation,
+    QCoreApplication,
     Qt,
     QEvent,
+    QMargins,
     QPoint,
     QSize,
     QTimer,
@@ -89,6 +91,7 @@ class _MessageText(QTextBrowser):
             "p, li { line-height: 155%; } code { font-family: Consolas, monospace; }"
         )
         self._latin_highlighter = LatinTextHighlighter(self.document())
+        self._max_width = 10_000
         self.set_font_size(cfg.get(cfg.contentFontSize))
 
     def set_font_size(self, size: int) -> None:
@@ -97,6 +100,12 @@ class _MessageText(QTextBrowser):
         font.setWeight(QFont.Weight.Normal)
         self.setFont(font)
         self._fit()
+
+    def set_max_width(self, width: int) -> None:
+        """Cap user bubble content width so narrow windows shrink it."""
+        self._max_width = max(60, int(width))
+        if self._is_user:
+            self._fit()
 
     def set_text(self, text: str):
         if text:
@@ -130,7 +139,7 @@ class _MessageText(QTextBrowser):
             # 让文档自由流动以获取理想宽度
             self.document().setTextWidth(-1)
             ideal_w = int(self.document().idealWidth()) + 4
-            use_w = min(ideal_w, self._MAX_USER_WIDTH)
+            use_w = min(ideal_w, self._MAX_USER_WIDTH, self._max_width)
             self.document().setTextWidth(use_w)
             h = self._tight_document_height()
             self.setFixedWidth(use_w)
@@ -382,6 +391,20 @@ class MessageBubble(QFrame):
     def set_content_font_size(self, size: int) -> None:
         self._content.set_font_size(size)
 
+    def _bubble_chrome_width(self) -> int:
+        """Horizontal space used by the frame's layout margins and QSS padding."""
+        self._frame.ensurePolished()
+        layout = self._frame.layout()
+        margins = layout.contentsMargins() if layout is not None else QMargins()
+        box = self._frame.contentsMargins()
+        return (margins.left() + margins.right() + box.left() + box.right())
+
+    def set_available_width(self, width: int) -> None:
+        """Constrain bubble content to the chat column for the current viewport."""
+        if not self._is_user:
+            return
+        self._content.set_max_width(max(60, width - self._bubble_chrome_width()))
+
     def clear_text(self) -> None:
         """清空并隐藏文本区域（工具调用开始时调用）。"""
         if self._is_user:
@@ -452,6 +475,14 @@ class ChatWidget(QWidget):
     _PANEL_CONTENT_GAP = 16   # 锚点面板与对话内容右边缘的最小间隙
     _SESSION_LOAD_BATCH_SIZE = 4
     _SESSION_LOAD_YIELD_MS = 1
+    # Long conversations are windowed: build the newest 80 entries first,
+    # prepend 40 older entries near the top and append 40 newer ones near the
+    # bottom, keeping at most 160 rendered bubbles alive.
+    _INITIAL_SESSION_ENTRIES = 80
+    _OLDER_SESSION_PAGE_SIZE = 40
+    _MAX_LOADED_SESSION_ENTRIES = 160
+    _TOP_LOAD_THRESHOLD_PX = 120
+    _BOTTOM_LOAD_THRESHOLD_PX = 120
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -462,6 +493,16 @@ class ChatWidget(QWidget):
         self._font_resize_timer.timeout.connect(self._apply_content_font_size)
         cfg.contentFontSize.valueChanged.connect(self._schedule_content_font_resize)
         self._session_load_generation = 0
+        self._session_entries: list[tuple[str, Message]] = []
+        self._entry_bubbles: dict[int, MessageBubble] = {}
+        self._loaded_start = 0
+        self._loaded_end = 0
+        self._build_queue: list[int] = []
+        self._build_cursor = 0
+        self._build_operation: str | None = None
+        self._view_operation: str | None = None
+        self._view_anchor_entry: int | None = None
+        self._restore_anchor: tuple[int, int] | None = None
         self._session_load_entries: list[tuple[str, object]] = []
         self._session_load_index = 0
         self._session_load_callback: Callable[[], None] | None = None
@@ -472,6 +513,11 @@ class ChatWidget(QWidget):
         self._session_view_timer.setSingleShot(True)
         self._session_view_timer.timeout.connect(self._finish_session_view_update)
         self._session_view_generation = 0
+        self._suppress_scroll_loading = False
+        self._top_load_armed = True
+        self._bottom_load_armed = True
+        self._last_scroll_value = 0
+        self._available_width = self._MAX_CONTENT_WIDTH
         self._scroll_timer = QTimer(self)
         self._scroll_timer.setSingleShot(True)
         self._scroll_timer.timeout.connect(self._scroll_bottom)
@@ -515,7 +561,7 @@ class ChatWidget(QWidget):
 
         # 问题锚点轨道：覆盖在 viewport 右侧（滚动条内侧）
         self._anchor_rail = AnchorRail(self._scroll.viewport())
-        self._anchor_rail.anchor_clicked.connect(self._scroll_to_bubble)
+        self._anchor_rail.anchor_clicked.connect(self._scroll_to_anchor)
         self._anchor_rail.hide()
         self._scroll.verticalScrollBar().valueChanged.connect(
             self._on_scroll_changed
@@ -611,7 +657,14 @@ class ChatWidget(QWidget):
 
     # -- 锚点面板联动 -----------------------------------------------------
 
-    def _on_scroll_changed(self):
+    def _on_scroll_changed(self, *_args):
+        sb = self._scroll.verticalScrollBar()
+        value = sb.value()
+        maximum = sb.maximum()
+        if not self._suppress_scroll_loading:
+            self._maybe_load_window_near_edges(value, maximum)
+        self._last_scroll_value = value
+        self._refresh_anchor_positions()
         self._anchor_rail.refresh()
         self._anchor_panel.set_active(self._anchor_rail.active_index())
         self._resume_auto_follow_at_bottom()
@@ -642,7 +695,7 @@ class ChatWidget(QWidget):
         anchors = self._anchor_rail.anchors()
         if not anchors:
             return
-        texts = [(t.strip() or _t("chat.emptyMessage")) for _, t in anchors]
+        texts = [str(t).strip() or _t("chat.emptyMessage") for _, t in anchors]
         texts = [" ".join(t.split()) for t in texts]
         # 面板宽度受限于「对话内容右边缘」与轨道之间的空隙，留固定间隙不遮盖对话
         vp = self._scroll.viewport()
@@ -652,8 +705,9 @@ class ChatWidget(QWidget):
             content_right + self._PANEL_CONTENT_GAP
         )
         max_w = max(self._anchor_panel._MIN_W, gap)
+        max_h = max(60, vp.height() - 8)
         self._anchor_panel.set_items(
-            texts, self._anchor_rail.active_index(), max_w
+            texts, self._anchor_rail.active_index(), max_w, max_h
         )
         self._position_anchor_panel()
         self._anchor_panel.show()
@@ -665,7 +719,8 @@ class ChatWidget(QWidget):
         panel = self._anchor_panel
         x = self._anchor_rail.x() - panel.width() - self._PANEL_RAIL_GAP
         y = (vp.height() - panel.height()) // 2
-        panel.move(max(4, x), max(4, y))
+        y = max(4, min(y, vp.height() - panel.height() - 4))
+        panel.move(max(4, x), y)
 
     def _cancel_hide_panel(self):
         self._hide_panel_timer.stop()
@@ -677,13 +732,16 @@ class ChatWidget(QWidget):
     def _on_panel_row_clicked(self, idx: int):
         anchors = self._anchor_rail.anchors()
         if 0 <= idx < len(anchors):
-            self._scroll_to_bubble(anchors[idx][0])
+            self._scroll_to_anchor(idx)
             self._anchor_panel.hide()
 
     def _update_inner_margins(self, viewport_width: int):
         """当视口宽度超过最大内容宽度时，用等距侧边距保持内容居中。"""
         side = max(16, (viewport_width - self._MAX_CONTENT_WIDTH) // 2)
         self._layout.setContentsMargins(side, 20, side, 20)
+        self._available_width = max(120, viewport_width - 2 * side)
+        for bubble in self._bubbles:
+            bubble.set_available_width(self._available_width)
 
     def add_message(
         self, message: Message, *, defer_updates: bool = False
@@ -694,11 +752,21 @@ class ChatWidget(QWidget):
             self._auto_follow_stream = True
         bubble = MessageBubble(message)
         self._register_bubble(bubble)
+        index = len(self._session_entries)
+        at_tail = self._loaded_end == index and self._loaded_start <= index
+        self._session_entries.append(
+            ("user" if bubble.is_user else "assistant", message)
+        )
+        self._entry_bubbles[index] = bubble
+        if at_tail:
+            self._loaded_end = index + 1
         self._bubbles.append(bubble)
         if bubble.is_user:
             self._layout.addWidget(bubble, alignment=Qt.AlignmentFlag.AlignRight)
         else:
             self._layout.addWidget(bubble)
+        # Parented and polished now, so QSS frame padding is included in the width.
+        bubble.set_available_width(self._available_width)
         if not defer_updates:
             self._refresh_action_targets()
             self._scroll_timer.start(30)
@@ -721,13 +789,15 @@ class ChatWidget(QWidget):
         """
         last_user = None
         last_ai = None
-        for b in self._bubbles:
-            if b.is_user:
-                last_user = b
+        for index, (kind, _payload) in enumerate(self._session_entries):
+            if kind == "user":
+                last_user = index
             else:
-                last_ai = b
+                last_ai = index
+        last_user_bubble = self._entry_bubbles.get(last_user)
+        last_ai_bubble = self._entry_bubbles.get(last_ai)
         for b in self._bubbles:
-            b.set_actions_enabled(b is last_user or b is last_ai)
+            b.set_actions_enabled(b is last_user_bubble or b is last_ai_bubble)
 
     def last_bubble(self) -> MessageBubble | None:
         return self._bubbles[-1] if self._bubbles else None
@@ -735,6 +805,18 @@ class ChatWidget(QWidget):
     def remove_bubble(self, bubble: MessageBubble):
         if bubble in self._bubbles:
             self._bubbles.remove(bubble)
+        entry_index = next(
+            (index for index, b in self._entry_bubbles.items() if b is bubble),
+            None,
+        )
+        if entry_index is not None:
+            self._entry_bubbles.pop(entry_index, None)
+            if entry_index == len(self._session_entries) - 1:
+                self._session_entries.pop()
+                if self._loaded_end > entry_index:
+                    self._loaded_end = entry_index
+                if self._loaded_start > self._loaded_end:
+                    self._loaded_start = self._loaded_end
         index = self._layout.indexOf(bubble)
         if index >= 0:
             self._layout.takeAt(index)
@@ -745,7 +827,7 @@ class ChatWidget(QWidget):
         self._refresh_action_targets()
         self._rebuild_anchors()
 
-    def refresh_theme(self) -> None:
+    def refresh_theme(self):
         for bubble in self._bubbles:
             bubble.refresh_theme()
 
@@ -767,10 +849,23 @@ class ChatWidget(QWidget):
         self._session_load_entries.clear()
         self._session_load_index = 0
         self._session_load_callback = None
+        self._build_queue = []
+        self._build_cursor = 0
+        self._build_operation = None
+        self._view_operation = None
+        self._view_anchor_entry = None
+        self._restore_anchor = None
+        self._suppress_scroll_loading = False
+        self._top_load_armed = True
+        self._bottom_load_armed = True
+        self._last_scroll_value = 0
+        self._session_entries = []
+        self._loaded_start = 0
+        self._loaded_end = 0
         self._remove_bubbles()
         self._layout.setEnabled(True)
         self._inner.setUpdatesEnabled(True)
-        self._anchor_rail.set_anchors([])
+        self._anchor_rail.set_anchors([], [])
         self._session_loading_cover.hide()
 
     def _remove_bubbles(self) -> None:
@@ -785,6 +880,53 @@ class ChatWidget(QWidget):
                 widget.hide()
                 widget.deleteLater()
         self._bubbles.clear()
+        self._entry_bubbles.clear()
+
+    @staticmethod
+    def _combined_assistant_message(group: list[Message]) -> Message | None:
+        if not group:
+            return None
+        all_tool_calls = []
+        for msg in group:
+            all_tool_calls.extend(msg.tool_calls)
+        final_content = ""
+        for msg in reversed(group):
+            if msg.content:
+                final_content = msg.content
+                break
+        # 跳过完全空的组
+        if not final_content and not all_tool_calls:
+            return None
+        return Message(
+            id=group[-1].id,
+            role=MessageRole.ASSISTANT,
+            content=final_content,
+            timestamp=group[-1].timestamp,
+            tool_calls=all_tool_calls,
+        )
+
+    @classmethod
+    def _build_session_entries(cls, messages: list[Message]) -> list[tuple[str, Message]]:
+        entries: list[tuple[str, Message]] = []
+        i = 0
+        count = len(messages)
+        while i < count:
+            msg = messages[i]
+            if msg.role in (MessageRole.TOOL, MessageRole.SYSTEM):
+                i += 1
+                continue
+            if msg.role == MessageRole.USER:
+                entries.append(("user", msg))
+                i += 1
+            else:  # ASSISTANT
+                group: list[Message] = []
+                while i < count and messages[i].role == MessageRole.ASSISTANT:
+                    group.append(messages[i])
+                    i += 1
+                combined = cls._combined_assistant_message(group)
+                if combined is not None:
+                    entries.append(("assistant", combined))
+        return entries
 
     def load_session(
         self,
@@ -798,6 +940,9 @@ class ChatWidget(QWidget):
         连续的 assistant 消息（多轮工具循环产生）合并为一个气泡：
           - 链中所有消息的工具调用 → 工具卡片
           - 最后一条有文本的消息 → 回复内容
+
+        长会话按窗口分批构建：先建立最新 80 条，滚动到顶部附近再补
+        较早的 40 条，避免一次创建全部历史气泡。
         """
         self._session_load_generation += 1
         generation = self._session_load_generation
@@ -808,6 +953,16 @@ class ChatWidget(QWidget):
         self._session_load_entries = []
         self._session_load_index = 0
         self._session_load_callback = on_complete
+        self._build_queue = []
+        self._build_cursor = 0
+        self._build_operation = None
+        self._view_operation = None
+        self._view_anchor_entry = None
+        self._restore_anchor = None
+        self._suppress_scroll_loading = True
+        self._top_load_armed = False
+        self._bottom_load_armed = False
+        self._last_scroll_value = 0
         self._auto_follow_stream = True
         self._begin_session_view_transition()
         # 批量创建气泡时暂停父布局和内容绘制，避免每个 widget 加入后都
@@ -815,107 +970,395 @@ class ChatWidget(QWidget):
         self._layout.setEnabled(False)
         self._inner.setUpdatesEnabled(False)
         self._remove_bubbles()
-        self._anchor_rail.set_anchors([])
+        self._anchor_rail.set_anchors([], [])
 
-        i = 0
-        while i < len(messages):
-            msg = messages[i]
-            if msg.role in (MessageRole.TOOL, MessageRole.SYSTEM):
-                i += 1
-                continue
-            if msg.role == MessageRole.USER:
-                self._session_load_entries.append(("user", msg))
-                i += 1
-            else:  # ASSISTANT
-                group: list[Message] = []
-                while i < len(messages) and messages[i].role == MessageRole.ASSISTANT:
-                    group.append(messages[i])
-                    i += 1
-                if group:
-                    self._session_load_entries.append(("assistant", group))
-
+        self._session_entries = self._build_session_entries(messages)
+        total = len(self._session_entries)
+        start = max(0, total - self._INITIAL_SESSION_ENTRIES)
+        self._loaded_start = start
+        self._loaded_end = total
+        self._view_operation = "initial"
+        self._build_queue = list(range(start, total))
+        self._build_cursor = 0
+        self._build_operation = "initial"
         # 给鼠标、绘制和窗口事件留出处理机会。零延迟定时器会在多个批次
         # 之间连续占用主线程，快速点击时容易让列表选择事件排在队列后面。
         self._session_load_timer.start(self._SESSION_LOAD_YIELD_MS)
 
+    def _add_entry_bubble(self, index: int, *, prepend: bool = False) -> MessageBubble:
+        _kind, payload = self._session_entries[index]
+        bubble = MessageBubble(payload)
+        self._register_bubble(bubble)
+        self._entry_bubbles[index] = bubble
+        if prepend:
+            self._bubbles.insert(0, bubble)
+            if bubble.is_user:
+                self._layout.insertWidget(
+                    0, bubble, 0, Qt.AlignmentFlag.AlignRight
+                )
+            else:
+                self._layout.insertWidget(0, bubble)
+        else:
+            self._bubbles.append(bubble)
+            if bubble.is_user:
+                self._layout.addWidget(bubble, alignment=Qt.AlignmentFlag.AlignRight)
+            else:
+                self._layout.addWidget(bubble)
+        bubble.set_available_width(self._available_width)
+        # Widgets inserted while the layout is disabled stay hidden until the
+        # next posted show event; show them now so the settle pass can measure
+        # their final heights before we restore the viewport anchor.
+        bubble.show()
+        return bubble
+
     def _load_session_batch(self) -> None:
         generation = self._session_load_generation
-
+        queue = self._build_queue
+        if not queue or self._build_cursor >= len(queue):
+            self._finish_build_operation(generation)
+            return
         end = min(
-            self._session_load_index + self._SESSION_LOAD_BATCH_SIZE,
-            len(self._session_load_entries),
+            self._build_cursor + self._SESSION_LOAD_BATCH_SIZE,
+            len(queue),
         )
-        for kind, value in self._session_load_entries[
-            self._session_load_index:end
-        ]:
-            if kind == "user":
-                self.add_message(value, defer_updates=True)
-            else:
-                self._add_assistant_group(value)
-        self._session_load_index = end
-
-        if end < len(self._session_load_entries):
+        prepend = self._build_operation == "prepend"
+        for index in queue[self._build_cursor:end]:
+            self._add_entry_bubble(index, prepend=prepend)
+        self._build_cursor = end
+        if self._build_cursor < len(queue):
             self._session_load_timer.start(self._SESSION_LOAD_YIELD_MS)
             return
+        self._finish_build_operation(generation)
 
-        self._session_load_entries.clear()
-        self._session_load_index = 0
+    def _finish_build_operation(self, generation: int) -> None:
+        operation = self._build_operation
+        self._build_queue = []
+        self._build_cursor = 0
+        if generation != self._session_load_generation:
+            return
+        if operation in ("initial", "anchor"):
+            self._build_operation = None
+            self._refresh_action_targets()
+            self._session_view_generation = generation
+            self._session_view_timer.start(80)
+            return
+        if operation == "prepend":
+            self._finish_prepend_window()
+        elif operation == "append":
+            self._finish_append_window()
+
+    def _drop_entry_bubble(self, index: int) -> None:
+        bubble = self._entry_bubbles.pop(index, None)
+        if bubble is None:
+            return
+        if bubble in self._bubbles:
+            self._bubbles.remove(bubble)
+        layout_index = self._layout.indexOf(bubble)
+        if layout_index >= 0:
+            self._layout.takeAt(layout_index)
+        bubble.hide()
+        bubble.deleteLater()
+
+    def _flush_layout(self) -> None:
+        """Force the scroll content to adopt the freshly computed bubble heights.
+
+        ``QLayout.activate()`` alone posts the scroll-area widget resize as a
+        LayoutRequest; reading scrollbar ranges or bubble positions before that
+        request runs would use stale geometry.
+        """
+        previous_height = -1
+        for _ in range(6):
+            self._layout.invalidate()
+            self._layout.activate()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            height = self._inner.height()
+            if height == previous_height:
+                break
+            previous_height = height
+
+    def _finalize_window_update(self) -> None:
+        self._layout.setEnabled(True)
+        self._inner.setUpdatesEnabled(True)
+        self._flush_layout()
+        sb = self._scroll.verticalScrollBar()
+        self._suppress_scroll_loading = False
+        self._last_scroll_value = sb.value()
+        self._recompute_load_arming(sb.value(), sb.maximum())
         self._refresh_action_targets()
-        self._session_view_generation = generation
-        self._session_view_timer.start(80)
+        self._rebuild_anchors()
+        self._anchor_rail.refresh()
+
+    def _finish_prepend_window(self) -> None:
+        self._build_operation = None
+        while self._loaded_end - self._loaded_start > self._MAX_LOADED_SESSION_ENTRIES:
+            self._loaded_end -= 1
+            self._drop_entry_bubble(self._loaded_end)
+        anchor = self._restore_anchor
+        self._restore_anchor = None
+        self._layout.setEnabled(True)
+        self._inner.setUpdatesEnabled(True)
+        self._flush_layout()
+        self._restore_viewport_anchor(anchor)
+        self._finalize_window_update()
+
+    def _finish_append_window(self) -> None:
+        self._build_operation = None
+        while self._loaded_end - self._loaded_start > self._MAX_LOADED_SESSION_ENTRIES:
+            old_start = self._loaded_start
+            self._loaded_start += 1
+            self._drop_entry_bubble(old_start)
+        anchor = self._restore_anchor
+        self._restore_anchor = None
+        self._layout.setEnabled(True)
+        self._inner.setUpdatesEnabled(True)
+        self._flush_layout()
+        if anchor is not None and anchor[0] in self._entry_bubbles:
+            self._restore_viewport_anchor(anchor)
+        else:
+            sb = self._scroll.verticalScrollBar()
+            self._set_scroll_value(sb.maximum())
+        self._finalize_window_update()
 
     def _finish_session_view_update(self) -> None:
         generation = self._session_view_generation
-        if generation == self._session_load_generation:
-            # 强制激活一次最终布局，让 QTextBrowser 的高度和滚动范围在
-            # 遮罩隐藏前稳定下来。
-            self._layout.setEnabled(True)
-            self._inner.setUpdatesEnabled(True)
-            self._layout.activate()
+        if generation != self._session_load_generation:
+            return
+        # 强制激活一次最终布局，让 QTextBrowser 的高度和滚动范围在
+        # 遮罩隐藏前稳定下来。
+        self._layout.setEnabled(True)
+        self._inner.setUpdatesEnabled(True)
+        self._flush_layout()
+        operation = self._view_operation or "initial"
+        target_entry = self._view_anchor_entry
+        self._view_operation = None
+        self._view_anchor_entry = None
+        if operation == "anchor" and target_entry is not None:
+            bubble = self._entry_bubbles.get(target_entry)
+            if bubble is not None:
+                self._pause_auto_follow()
+                y = bubble.mapTo(self._inner, QPoint(0, 0)).y()
+                self._set_scroll_value(y - 12)
+            else:
+                self._scroll_bottom()
+        else:
             self._scroll_bottom()
-            self._rebuild_anchors()
-            self._session_loading_cover.hide()
-            callback = self._session_load_callback
-            self._session_load_callback = None
-            if callback is not None:
-                callback()
+        self._rebuild_anchors()
+        self._session_loading_cover.hide()
+        self._suppress_scroll_loading = False
+        sb = self._scroll.verticalScrollBar()
+        self._last_scroll_value = sb.value()
+        self._recompute_load_arming(sb.value(), sb.maximum())
+        self._anchor_rail.refresh()
+        callback = self._session_load_callback
+        self._session_load_callback = None
+        if callback is not None:
+            callback()
 
-    def _add_assistant_group(self, group: list[Message]):
-        """将连续的 assistant 消息合并为单个气泡，收集所有工具调用。"""
-        if not group:
+    # -- 长会话窗口 / 滚动加载 ----------------------------------------------
+
+    def _capture_viewport_anchor(self) -> tuple[int, int] | None:
+        sb = self._scroll.verticalScrollBar()
+        scroll_top = sb.value()
+        for index in range(self._loaded_start, self._loaded_end):
+            bubble = self._entry_bubbles.get(index)
+            if bubble is None:
+                continue
+            y = bubble.mapTo(self._inner, QPoint(0, 0)).y()
+            height = max(bubble.height(), 1)
+            if y + height > scroll_top:
+                return index, y - scroll_top
+        return None
+
+    def _restore_viewport_anchor(self, anchor: tuple[int, int] | None) -> None:
+        if anchor is None:
             return
-        all_tool_calls = []
-        for msg in group:
-            all_tool_calls.extend(msg.tool_calls)
-        final_content = ""
-        for msg in reversed(group):
-            if msg.content:
-                final_content = msg.content
-                break
-        # 跳过完全空的组
-        if not final_content and not all_tool_calls:
+        entry_index, offset = anchor
+        bubble = self._entry_bubbles.get(entry_index)
+        if bubble is None:
             return
-        combined = Message(
-            id=group[-1].id,
-            role=MessageRole.ASSISTANT,
-            content=final_content,
-            timestamp=group[-1].timestamp,
-            tool_calls=all_tool_calls,
+        y = bubble.mapTo(self._inner, QPoint(0, 0)).y()
+        self._set_scroll_value(y - offset)
+
+    def _set_scroll_value(self, target: float) -> None:
+        sb = self._scroll.verticalScrollBar()
+        value = max(sb.minimum(), min(int(round(target)), sb.maximum()))
+        was_suppressed = self._suppress_scroll_loading
+        self._suppress_scroll_loading = True
+        try:
+            self._stop_smooth_scroll_animation()
+            sb.setValue(value)
+            self._sync_smooth_scroll(value)
+        finally:
+            self._suppress_scroll_loading = was_suppressed
+        self._last_scroll_value = value
+
+    def _recompute_load_arming(self, value: int, maximum: int) -> None:
+        self._top_load_armed = value > self._TOP_LOAD_THRESHOLD_PX * 2
+        self._bottom_load_armed = (
+            maximum - value > self._BOTTOM_LOAD_THRESHOLD_PX * 2
         )
-        bubble = MessageBubble(combined)
-        self._register_bubble(bubble)
-        self._bubbles.append(bubble)
-        self._layout.addWidget(bubble)
+
+    def _maybe_load_window_near_edges(self, value: int, maximum: int) -> None:
+        if (
+            self._session_load_timer.isActive()
+            or self._session_view_timer.isActive()
+            or self._build_operation is not None
+        ):
+            return
+        total = len(self._session_entries)
+        if total <= 0:
+            return
+        top_near = value <= self._TOP_LOAD_THRESHOLD_PX
+        bottom_near = maximum - value <= self._BOTTOM_LOAD_THRESHOLD_PX
+        if not top_near and not bottom_near:
+            self._top_load_armed = True
+            self._bottom_load_armed = True
+            return
+        if (
+            top_near
+            and self._loaded_start > 0
+            and self._top_load_armed
+            and value < self._last_scroll_value
+        ):
+            self._top_load_armed = False
+            self._bottom_load_armed = True
+            self._request_older_entries()
+            return
+        if (
+            bottom_near
+            and self._loaded_end < total
+            and self._bottom_load_armed
+            and value >= self._last_scroll_value
+        ):
+            self._bottom_load_armed = False
+            self._top_load_armed = True
+            self._request_newer_entries()
+
+    def _request_older_entries(self) -> None:
+        if (
+            self._build_operation is not None
+            or self._session_load_timer.isActive()
+            or self._session_view_timer.isActive()
+        ):
+            return
+        if self._loaded_start <= 0:
+            return
+        self._restore_anchor = self._capture_viewport_anchor()
+        old_start = self._loaded_start
+        new_start = max(0, old_start - self._OLDER_SESSION_PAGE_SIZE)
+        self._loaded_start = new_start
+        self._build_queue = list(range(old_start - 1, new_start - 1, -1))
+        self._build_cursor = 0
+        self._build_operation = "prepend"
+        self._suppress_scroll_loading = True
+        self._layout.setEnabled(False)
+        self._inner.setUpdatesEnabled(False)
+        self._session_load_timer.start(self._SESSION_LOAD_YIELD_MS)
+
+    def _request_newer_entries(self) -> None:
+        if (
+            self._build_operation is not None
+            or self._session_load_timer.isActive()
+            or self._session_view_timer.isActive()
+        ):
+            return
+        total = len(self._session_entries)
+        if self._loaded_end >= total:
+            return
+        self._restore_anchor = self._capture_viewport_anchor()
+        old_end = self._loaded_end
+        new_end = min(total, old_end + self._OLDER_SESSION_PAGE_SIZE)
+        self._loaded_end = new_end
+        self._build_queue = list(range(old_end, new_end))
+        self._build_cursor = 0
+        self._build_operation = "append"
+        self._suppress_scroll_loading = True
+        self._layout.setEnabled(False)
+        self._inner.setUpdatesEnabled(False)
+        self._session_load_timer.start(self._SESSION_LOAD_YIELD_MS)
+
+    def _scroll_to_anchor(self, anchor_index: int) -> None:
+        anchors = self._anchor_rail.anchors()
+        if not (0 <= anchor_index < len(anchors)):
+            return
+        entry_index = anchors[anchor_index][0]
+        bubble = self._entry_bubbles.get(entry_index)
+        if bubble is not None and bubble in self._bubbles:
+            self._scroll_to_bubble(bubble)
+            return
+        self._load_anchor_range(entry_index)
+
+    def _load_anchor_range(self, entry_index: int) -> None:
+        total = len(self._session_entries)
+        if not (0 <= entry_index < total):
+            return
+        self._session_load_generation += 1
+        generation = self._session_load_generation
+        self._session_load_timer.stop()
+        self._session_view_timer.stop()
+        self._scroll_timer.stop()
+        self._anchor_timer.stop()
+        self._build_queue = []
+        self._build_cursor = 0
+        self._build_operation = None
+        self._view_operation = None
+        self._view_anchor_entry = None
+        self._restore_anchor = None
+        self._session_load_callback = None
+        self._suppress_scroll_loading = True
+        self._top_load_armed = False
+        self._bottom_load_armed = False
+        self._begin_session_view_transition()
+        self._layout.setEnabled(False)
+        self._inner.setUpdatesEnabled(False)
+        self._remove_bubbles()
+        self._anchor_rail.set_anchors([], [])
+        start = entry_index
+        end = min(total, start + self._MAX_LOADED_SESSION_ENTRIES)
+        self._loaded_start = start
+        self._loaded_end = end
+        self._build_queue = list(range(start, end))
+        self._build_cursor = 0
+        self._build_operation = "anchor"
+        self._view_operation = "anchor"
+        self._view_anchor_entry = entry_index
+        self._session_load_timer.start(self._SESSION_LOAD_YIELD_MS)
 
     def scroll_bottom(self):
         """流式输出请求跟随底部；用户已接管滚动时保持其指定位置。"""
         if self._auto_follow_stream:
             self._scroll_timer.start(30)
 
+    def _compute_anchor_positions(
+        self, anchors: list[tuple[object, str]]
+    ) -> list[int | None]:
+        positions: list[int | None] = []
+        for entry_index, _text in anchors:
+            bubble = self._entry_bubbles.get(entry_index)
+            if bubble is None or bubble not in self._bubbles:
+                positions.append(None)
+            else:
+                positions.append(bubble.mapTo(self._inner, QPoint(0, 0)).y())
+        return positions
+
+    def _refresh_anchor_positions(self):
+        anchors = self._anchor_rail.anchors()
+        if not anchors:
+            return
+        self._anchor_rail.set_anchor_positions(
+            self._compute_anchor_positions(anchors)
+        )
+
     def _rebuild_anchors(self):
-        """收集所有用户问题气泡，刷新锚点轨道。"""
-        anchors = [(b, b.text) for b in self._bubbles if b.is_user]
-        self._anchor_rail.set_anchors(anchors)
+        """按会话消息索引刷新所有用户问题的锚点（不持有已卸载气泡引用）。"""
+        anchors = [
+            (entry_index, getattr(message, "content", "") or "")
+            for entry_index, (kind, message) in enumerate(self._session_entries)
+            if kind == "user"
+        ]
+        self._anchor_rail.set_anchors(
+            anchors, self._compute_anchor_positions(anchors)
+        )
         self._reposition_rail()
 
     def _scroll_to_bubble(self, bubble: MessageBubble):

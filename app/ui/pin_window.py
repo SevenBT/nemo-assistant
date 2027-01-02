@@ -15,7 +15,9 @@ Features:
 Follows the frameless window conventions from CLAUDE.md.
 """
 
+import ctypes
 import logging
+import sys
 import threading
 from dataclasses import replace
 
@@ -34,6 +36,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QColor,
+    QCursor,
     QFont,
     QImage,
     QKeyEvent,
@@ -54,7 +57,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from app.content.ocr_engine import OcrEngineService
+from app.content.ocr_engine import (
+    OcrEngineService,
+    OcrRecognitionCancelled,
+    format_ocr_error,
+)
 from app.i18n import t
 from app.ui.screenshot_text_selection import (
     SelectableTextBox,
@@ -77,6 +84,7 @@ _WHEEL_ZOOM_INTERVAL_MS = 16
 _WHEEL_ZOOM_FRAME_FRACTION = 0.45
 _ZOOM_BADGE_MS = 650
 _ZOOM_BADGE_SIZE = QSize(60, 24)
+_OCR_NOTICE_MS = 1800
 
 
 class PinWindow(QWidget):
@@ -84,6 +92,8 @@ class PinWindow(QWidget):
 
     closed = pyqtSignal()
     _ocr_done = pyqtSignal(object)
+    _ocr_partial = pyqtSignal(object)
+    _ocr_failed = pyqtSignal(str)
 
     def __init__(
         self,
@@ -107,6 +117,16 @@ class PinWindow(QWidget):
         self._text_drag_anchor: QPointF | None = None
         self._selected_text = ""
         self._selecting_text = False
+        self._selection_anchor_norm: QPointF | None = None
+        self._selection_focus_norm: QPointF | None = None
+        self._selection_incomplete = False
+        self._ocr_notice = ""
+        self._ocr_generation = 0
+        self._ocr_cancel_event: threading.Event | None = None
+        self._ocr_closed = False
+        self._ocr_image_size = (0, 0)
+        self._ocr_staged_entries: dict[int, list] = {}
+        self._ocr_rows: dict[int, dict] = {}
 
         # Drag state — don't startSystemMove immediately; wait for threshold
         self._drag_pos = QPoint()
@@ -130,11 +150,17 @@ class PinWindow(QWidget):
         self._zoom_badge_timer.setSingleShot(True)
         self._zoom_badge_timer.setInterval(_ZOOM_BADGE_MS)
         self._zoom_badge_timer.timeout.connect(lambda: self.update(self._zoom_badge_area()))
+        self._ocr_notice_timer = QTimer(self)
+        self._ocr_notice_timer.setSingleShot(True)
+        self._ocr_notice_timer.setInterval(_OCR_NOTICE_MS)
+        self._ocr_notice_timer.timeout.connect(self._clear_ocr_notice)
 
         self._build_window()
         self._original_image_size = self._image_rect().size()
         self._install_resize_filter()
         self._ocr_done.connect(self._on_ocr_ready)
+        self._ocr_partial.connect(self._on_ocr_partial)
+        self._ocr_failed.connect(self._on_ocr_failed)
         if self._ocr_engine_service is not None:
             self._recognize_text()
 
@@ -145,6 +171,7 @@ class PinWindow(QWidget):
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.Tool
             | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.NoDropShadowWindowHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -196,6 +223,30 @@ class PinWindow(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRect(QRectF(image_rect).adjusted(-0.5, -0.5, 0.5, 0.5))
         self._draw_zoom_badge(p)
+        self._draw_ocr_notice(p)
+
+    @staticmethod
+    def _remove_native_shadow_border(hwnd: int) -> None:
+        """Suppress the Windows 11 border and rounded DWM shadow around the pin."""
+        if sys.platform != "win32" or not hwnd:
+            return
+        try:
+            dwmapi = ctypes.windll.dwmapi
+            color_none = ctypes.c_uint(0xFFFFFFFE)
+            dwmapi.DwmSetWindowAttribute(
+                hwnd, 34, ctypes.byref(color_none), ctypes.sizeof(color_none)
+            )
+            corner = ctypes.c_int(1)  # DWMWCP_DONOTROUND
+            dwmapi.DwmSetWindowAttribute(
+                hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner)
+            )
+        except Exception:
+            pass
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if sys.platform == "win32":
+            self._remove_native_shadow_border(int(self.winId()))
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -257,6 +308,14 @@ class PinWindow(QWidget):
         if image.isNull():
             return
         width, height = image.width(), image.height()
+        self._ocr_generation += 1
+        generation = self._ocr_generation
+        self._ocr_image_size = (width, height)
+        self._ocr_staged_entries = {}
+        self._ocr_rows = {}
+        cancel_event = threading.Event()
+        self._ocr_cancel_event = cancel_event
+        recognize_staged = getattr(service, "recognize_staged", None)
 
         def recognize():
             try:
@@ -267,13 +326,57 @@ class PinWindow(QWidget):
                 bits.setsize(rgba_image.sizeInBytes())
                 rgba = np.frombuffer(bits, dtype=np.uint8).reshape(height, width, 4)
                 bgr = rgba[:, :, 2::-1].copy()
-                result, _ = service.get_engine()(bgr)
-                payload = (normalize_ocr_entries(result), width, height)
-            except Exception:
+                if callable(recognize_staged):
+                    def on_event(payload):
+                        if (
+                            cancel_event.is_set()
+                            or self._ocr_closed
+                            or self._ocr_generation != generation
+                            or sip.isdeleted(self)
+                        ):
+                            return
+                        try:
+                            self._ocr_partial.emit(payload)
+                        except RuntimeError:
+                            pass
+
+                    result = recognize_staged(
+                        bgr,
+                        on_event=on_event,
+                        cancel_event=cancel_event,
+                    )
+                    entries, _ = result
+                else:
+                    result, _ = service.get_engine()(bgr)
+                    entries = result
+                payload = (normalize_ocr_entries(entries), width, height)
+            except OcrRecognitionCancelled:
+                return
+            except Exception as exc:
                 logger.debug("贴图文字识别失败", exc_info=True)
-                payload = None
-            if not sip.isdeleted(self):
+                if (
+                    cancel_event.is_set()
+                    or self._ocr_closed
+                    or self._ocr_generation != generation
+                ):
+                    return
+                if not sip.isdeleted(self):
+                    try:
+                        self._ocr_failed.emit(format_ocr_error(exc))
+                    except RuntimeError:
+                        pass
+                return
+            if (
+                cancel_event.is_set()
+                or self._ocr_closed
+                or self._ocr_generation != generation
+                or sip.isdeleted(self)
+            ):
+                return
+            try:
                 self._ocr_done.emit(payload)
+            except RuntimeError:
+                pass
 
         threading.Thread(
             target=recognize,
@@ -281,14 +384,111 @@ class PinWindow(QWidget):
             name="pin-screenshot-ocr",
         ).start()
 
+    def _on_ocr_partial(self, payload) -> None:
+        if self._ocr_closed or not isinstance(payload, dict):
+            return
+        kind = payload.get("kind")
+        if kind == "det_done":
+            rows = {}
+            for row in payload.get("rows") or []:
+                try:
+                    row_id = int(row["id"])
+                    bounds = tuple(float(value) for value in row["bounds"])
+                except (TypeError, KeyError, ValueError):
+                    continue
+                if len(bounds) != 4:
+                    continue
+                rows[row_id] = {"bounds": bounds, "resolved": False}
+            self._ocr_rows = rows
+            if self._selection_anchor_norm is not None:
+                self._recompute_selection()
+                self.update()
+            return
+        if kind != "partial":
+            return
+        width, height = self._ocr_image_size
+        if width <= 0 or height <= 0:
+            return
+        for row_id in payload.get("rows") or []:
+            try:
+                row_id = int(row_id)
+            except (TypeError, ValueError):
+                continue
+            row = self._ocr_rows.get(row_id)
+            if row is not None:
+                row["resolved"] = True
+        changed = False
+        for record in payload.get("entries") or []:
+            try:
+                index = int(record["index"])
+                box = record["box"]
+                text = str(record["text"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            normalized = normalize_ocr_entries([[box, text]])
+            if not normalized:
+                continue
+            if self._ocr_staged_entries.get(index) != normalized[0]:
+                self._ocr_staged_entries[index] = normalized[0]
+                changed = True
+        if changed:
+            entries = [
+                self._ocr_staged_entries[index]
+                for index in sorted(self._ocr_staged_entries)
+            ]
+            boxes = map_ocr_boxes(entries, width, height, QRectF(0, 0, 1, 1))
+            self._apply_source_boxes(boxes)
+        elif self._selection_anchor_norm is not None:
+            self._recompute_selection()
+            self.update()
+
+    def _apply_source_boxes(self, boxes: list[SelectableTextBox]) -> None:
+        self._source_text_boxes = boxes
+        self._text_box_target = QRect()
+        if self._selection_anchor_norm is not None:
+            self._recompute_selection()
+        self.update()
+        self._refresh_pointer_cursor()
+
     def _on_ocr_ready(self, payload) -> None:
-        if payload is None:
+        if payload is None or self._ocr_closed:
             return
         entries, width, height = payload
+        self._ocr_rows = {}
         # Keep OCR order and character boundaries stable across resizes.
-        self._source_text_boxes = map_ocr_boxes(entries, width, height, QRectF(0, 0, 1, 1))
-        self._text_box_target = QRect()
-        self.update()
+        self._apply_source_boxes(
+            map_ocr_boxes(entries, width, height, QRectF(0, 0, 1, 1))
+        )
+        if not self._source_text_boxes:
+            self._show_ocr_notice(t("pin.ocrEmpty"))
+
+    def _on_ocr_failed(self, message: str) -> None:
+        if self._ocr_closed:
+            return
+        self._show_ocr_notice(t("pin.ocrError", error=format_ocr_error(message)))
+
+    def _refresh_pointer_cursor(self) -> None:
+        """Refresh the hover cursor at the stationary pointer after OCR."""
+        if (
+            not self.isVisible()
+            or self._drag_started
+            or self._resize_active
+            or self._selecting_text
+            or self._resize_cursor_shape is not None
+            or QApplication.mouseButtons() & Qt.MouseButton.LeftButton
+        ):
+            return
+        local = self.mapFromGlobal(QCursor.pos())
+        if not self.rect().contains(local):
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            return
+        if self._resize_edges_at(local) is not None:
+            return
+        self.setCursor(
+            Qt.CursorShape.IBeamCursor
+            if self._text_box_at(local)
+            else Qt.CursorShape.ArrowCursor
+        )
 
     @staticmethod
     def _text_transform(image: QRect) -> QTransform:
@@ -314,15 +514,92 @@ class PinWindow(QWidget):
             for box in self._text_boxes
         )
 
-    def _update_text_selection(self, focus: QPointF) -> None:
-        if self._text_drag_anchor is None:
-            return
-        result = select_text_between(self._text_boxes, self._text_drag_anchor, focus)
+    def _widget_to_source_norm(self, point: QPointF) -> QPointF | None:
+        image = self._image_rect()
+        if image.width() <= 0 or image.height() <= 0:
+            return None
+        return QPointF(
+            (point.x() - image.x()) / image.width(),
+            (point.y() - image.y()) / image.height(),
+        )
+
+    def _source_norm_to_widget(self, point: QPointF) -> QPointF:
+        image = self._image_rect()
+        return QPointF(
+            image.x() + point.x() * image.width(),
+            image.y() + point.y() * image.height(),
+        )
+
+    def _pending_row_rects(self) -> list[QRectF]:
+        width, height = self._ocr_image_size
+        if width <= 0 or height <= 0 or not self._ocr_rows:
+            return []
+        image = self._image_rect()
+        if image.width() <= 0 or image.height() <= 0:
+            return []
+        rects = []
+        for row in self._ocr_rows.values():
+            if row.get("resolved"):
+                continue
+            bounds = row.get("bounds")
+            if not bounds or len(bounds) != 4:
+                continue
+            left, top, right, bottom = bounds
+            rects.append(QRectF(
+                image.x() + left / width * image.width(),
+                image.y() + top / height * image.height(),
+                max(0.0, (right - left) / width * image.width()),
+                max(0.0, (bottom - top) / height * image.height()),
+            ))
+        return rects
+
+    def _selection_crosses_pending(self, anchor: QPointF, focus: QPointF) -> bool:
+        rects = self._pending_row_rects()
+        if not rects:
+            return False
+        top, bottom = sorted((anchor.y(), focus.y()))
+        return any(
+            rect.bottom() >= top and rect.top() <= bottom
+            for rect in rects
+        )
+
+    def _resolve_selection(self, anchor: QPointF, focus: QPointF) -> None:
+        result = select_text_between(self._text_boxes, anchor, focus)
         if result is None:
             self._selected_text = ""
             self._text_selection = {}
+            self._selection_incomplete = False
+            return
+        self._selected_text, self._text_selection = result
+        self._selection_incomplete = self._selection_crosses_pending(anchor, focus)
+
+    def _clear_text_selection(self) -> None:
+        self._selected_text = ""
+        self._text_selection = {}
+        self._selection_anchor_norm = None
+        self._selection_focus_norm = None
+        self._selection_incomplete = False
+
+    def _recompute_selection(self) -> None:
+        if self._selection_anchor_norm is None or self._selection_focus_norm is None:
+            self._clear_text_selection()
+            return
+        if not self._source_text_boxes:
+            self._clear_text_selection()
+            return
+        anchor = self._source_norm_to_widget(self._selection_anchor_norm)
+        focus = self._source_norm_to_widget(self._selection_focus_norm)
+        self._resolve_selection(anchor, focus)
+
+    def _update_text_selection(self, focus: QPointF) -> None:
+        if self._text_drag_anchor is None:
+            return
+        self._selection_focus_norm = self._widget_to_source_norm(focus)
+        if self._selection_anchor_norm is not None:
+            anchor = self._source_norm_to_widget(self._selection_anchor_norm)
         else:
-            self._selected_text, self._text_selection = result
+            anchor = self._text_drag_anchor
+        self._resolve_selection(anchor, focus)
         self.update()
 
     def _draw_text_selection(self, painter: QPainter, image: QRect) -> None:
@@ -348,6 +625,9 @@ class PinWindow(QWidget):
         painter.restore()
 
     def _copy_selected_text(self) -> None:
+        if self._selection_incomplete:
+            self._show_ocr_notice(t("pin.ocrPendingSelection"))
+            return
         if self._selected_text:
             QApplication.clipboard().setText(self._selected_text)
 
@@ -363,12 +643,15 @@ class PinWindow(QWidget):
             self._selecting_text = self._text_box_at(pos.toPoint())
             self._text_drag_anchor = pos if self._selecting_text else None
             had_text_selection = bool(self._text_selection)
-            self._text_selection = {}
-            self._selected_text = ""
             if self._selecting_text:
+                norm = self._widget_to_source_norm(pos)
+                self._selection_anchor_norm = norm
+                self._selection_focus_norm = norm
                 self._update_text_selection(pos)
-            elif had_text_selection:
-                self.update()
+            else:
+                self._clear_text_selection()
+                if had_text_selection:
+                    self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent):
         if self._selecting_text and event.buttons() & Qt.MouseButton.LeftButton:
@@ -378,7 +661,10 @@ class PinWindow(QWidget):
             delta = (event.globalPosition().toPoint() - self._drag_pos).manhattanLength()
             if delta > 4:
                 self._drag_started = True
-                self.windowHandle().startSystemMove()
+                try:
+                    self.windowHandle().startSystemMove()
+                finally:
+                    self._drag_started = False
         elif not event.buttons() & Qt.MouseButton.LeftButton:
             self.setCursor(
                 Qt.CursorShape.IBeamCursor
@@ -387,11 +673,13 @@ class PinWindow(QWidget):
             )
 
     def mouseReleaseEvent(self, event: QMouseEvent):
-        if event.button() == Qt.MouseButton.LeftButton and self._selecting_text:
-            self._update_text_selection(event.position())
-            self._text_drag_anchor = None
-            self._selecting_text = False
-            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_started = False
+            if self._selecting_text:
+                self._update_text_selection(event.position())
+                self._text_drag_anchor = None
+                self._selecting_text = False
+                return
 
     def keyPressEvent(self, event: QKeyEvent):
         if self._selected_text and event.matches(QKeySequence.StandardKey.Copy):
@@ -441,39 +729,56 @@ class PinWindow(QWidget):
             self._wheel_zoom_timer.stop()
             return
 
-        # Keep a little space around the preview to avoid a native resize on
-        # every animation frame or each closely spaced scroll event.
-        self._zoom_preview_size = current_size
-        required = target_size.toSize().grownBy(_FRAME_MARGINS)
-        if required.width() > self.width() or required.height() > self.height():
-            reserve = QSize(min(96, required.width() // 8), min(96, required.height() // 8))
-            self._resize_around_center((required + reserve).expandedTo(self.size()))
-
         remaining = target_size - current_size
         if max(abs(remaining.width()), abs(remaining.height())) <= 1:
-            size = target_size
-            # Keep the reserved space after the last frame. Shrinking the
-            # translucent native window here can flash even if the image stays put.
-            self._wheel_zoom_timer.stop()
-        else:
-            size = current_size + remaining * _WHEEL_ZOOM_FRAME_FRACTION
+            self._finish_wheel_zoom(target_size)
+            if steps:
+                self._zoom_badge_timer.start()
+                self.update(self._zoom_badge_area())
+            return
+        size = current_size + remaining * _WHEEL_ZOOM_FRAME_FRACTION
 
         old_frame = self._image_rect().marginsAdded(_FRAME_MARGINS)
         self._zoom_preview_size = size
-        new_frame = self._image_rect().marginsAdded(_FRAME_MARGINS)
-        if new_frame != old_frame:
-            self.update(old_frame.united(new_frame))
+        required = target_size.toSize().grownBy(_FRAME_MARGINS)
+        resized = False
+        if required.width() > self.width() or required.height() > self.height():
+            self._resize_around_center(required.expandedTo(self.size()))
+            resized = True
+        if resized:
+            # The native window moved/resized; paint the new preview frame
+            # synchronously so the old surface is not shown at the new origin.
+            self.repaint()
+        else:
+            new_frame = self._image_rect().marginsAdded(_FRAME_MARGINS)
+            if new_frame != old_frame:
+                self.update(old_frame.united(new_frame))
         if steps:
             self._zoom_badge_timer.start()
             self.update(self._zoom_badge_area())
 
-    def _pause_wheel_zoom(self) -> None:
-        if not self._wheel_zoom_timer.isActive():
-            return
+    def _finish_wheel_zoom(self, size: QSizeF | QSize) -> None:
+        """Tighten the native window once after the zoom preview settles."""
+        if isinstance(size, QSizeF):
+            image_size = size.toSize()
+            self._zoom_width = size.width()
+        else:
+            image_size = size
+            self._zoom_width = float(size.width())
         self._wheel_zoom_timer.stop()
         self._wheel_zoom_steps = 0.0
+        self._zoom_preview_size = None
+        self._resize_around_center(image_size.grownBy(_FRAME_MARGINS))
+        # Resize and repaint together so Windows never presents the old
+        # surface translated to the tightened window origin.
+        self.repaint()
+
+    def _pause_wheel_zoom(self) -> None:
+        if self._wheel_zoom_timer.isActive():
+            self._wheel_zoom_timer.stop()
+            self._wheel_zoom_steps = 0.0
         if self._zoom_preview_size is not None:
-            self._zoom_width = self._zoom_preview_size.width()
+            self._finish_wheel_zoom(self._zoom_preview_size)
 
     def _resize_around_center(self, size: QSize) -> None:
         if size == self.size():
@@ -509,6 +814,48 @@ class PinWindow(QWidget):
         painter.drawRoundedRect(rect, 5, 5)
         painter.setPen(Qt.GlobalColor.white)
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
+    def _ocr_notice_text(self) -> str:
+        return self._ocr_notice if self._ocr_notice_timer.isActive() else ""
+
+    def _show_ocr_notice(self, text: str) -> None:
+        self._ocr_notice = text
+        self._ocr_notice_timer.start()
+        self.update()
+
+    def _clear_ocr_notice(self) -> None:
+        if not self._ocr_notice:
+            return
+        self._ocr_notice = ""
+        self.update()
+
+    def _draw_ocr_notice(self, painter: QPainter) -> None:
+        text = self._ocr_notice_text()
+        if not text:
+            return
+        font = QFont(self.font())
+        font.setPixelSize(12)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        image = self._image_rect()
+        max_width = max(80, image.width() - 16)
+        elided = metrics.elidedText(
+            text, Qt.TextElideMode.ElideRight, max(20, max_width - 20)
+        )
+        width = min(max_width, metrics.horizontalAdvance(elided) + 20)
+        height = 24
+        rect = QRectF(
+            image.center().x() - width / 2,
+            image.bottom() - height - 6,
+            width,
+            height,
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(18, 20, 23, 225))
+        painter.drawRoundedRect(rect, 5, 5)
+        painter.setPen(Qt.GlobalColor.white)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, elided)
 
     # ── Context menu ───────────────────────────────────────────────────
 
@@ -615,8 +962,6 @@ class PinWindow(QWidget):
             nh = max(self.minimumHeight(), min(sg.height(), h - dy))
             ny = y + h - nh
         new_geometry = QRect(nx, ny, nw, nh)
-        if new_geometry == geo and self._zoom_preview_size is not None:
-            return  # Pressing the edge alone should keep the reserved space.
         self._zoom_preview_size = None
         self._zoom_width = 0.0
         if new_geometry != self.geometry():
@@ -699,8 +1044,14 @@ class PinWindow(QWidget):
     # ── Cleanup ────────────────────────────────────────────────────────
 
     def closeEvent(self, event):
+        self._ocr_closed = True
+        self._ocr_generation += 1
+        if self._ocr_cancel_event is not None:
+            self._ocr_cancel_event.set()
+            self._ocr_cancel_event = None
         self._wheel_zoom_timer.stop()
         self._zoom_badge_timer.stop()
+        self._ocr_notice_timer.stop()
         self._clear_resize_cursor()
         app = QApplication.instance()
         if app:

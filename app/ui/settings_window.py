@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtCore import QSize, QTimer, Qt
 from PyQt6.QtGui import QColor, QPainter
 
 from app.config.config import cfg
@@ -72,12 +72,14 @@ class SettingsWindow(ThemedDialog):
         on_notes_changed=None,
         trace_store=None,
         parent=None,
+        on_session_deleted=None,
     ):
         super().__init__(parent)
         self._hotkey_mgr = hotkey_mgr
         self._registry = registry
         self._session_mgr = session_mgr
         self._on_sessions_changed = on_sessions_changed
+        self._on_session_deleted = on_session_deleted
         self._note_mgr = note_mgr
         self._on_notes_changed = on_notes_changed
         self._trace_store = trace_store
@@ -99,10 +101,14 @@ class SettingsWindow(ThemedDialog):
         self._nav.setItemDelegate(_SettingsNavigationDelegate(self._nav))
         self._nav.setFont(QApplication.font())
         self._nav.setFixedWidth(140)
+        self._nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._nav.setSpacing(2)
         for label, _ in self._PAGES:
             item = QListWidgetItem(t(label))
-            item.setSizeHint(item.sizeHint().__class__(140, 36))
+            # A zero width lets the view stretch each row to the viewport,
+            # keeping the selected bar and its shadow inset symmetrically
+            # even when the QSS padding or a vertical scrollbar narrows it.
+            item.setSizeHint(QSize(0, 36))
             self._nav.addItem(item)
 
         body.addWidget(self._nav)
@@ -168,7 +174,10 @@ class SettingsWindow(ThemedDialog):
             case "archived":
                 from app.ui.settings_pages.archived_page import ArchivedPage
 
-                return ArchivedPage(self._session_mgr, self._on_sessions_changed, self)
+                return ArchivedPage(
+                    self._session_mgr, self._on_sessions_changed, self,
+                    on_session_deleted=self._on_session_deleted,
+                )
             case "trash":
                 from app.ui.settings_pages.trash_page import TrashPage
 

@@ -1,15 +1,41 @@
 """Pin chrome must glow outside the image without altering capture pixels."""
 
 from math import floor
+import threading
+from types import SimpleNamespace
 
 import pytest
-from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
+from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QSize, Qt
 from PyQt6.QtGui import QColor, QKeyEvent, QMouseEvent, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from app.content.ocr_engine import OcrEngineService
+from app.i18n import t
+from app.ui import pin_window as pin_module
 from app.ui.pin_window import PinWindow
 from app.ui.screenshot_controller import ScreenshotController
+
+
+class _FakeClipboard:
+    def __init__(self):
+        self.text_value = ""
+
+    def setText(self, text):
+        self.text_value = text
+
+    def text(self):
+        return self.text_value
+
+
+@pytest.fixture
+def fake_clipboard(monkeypatch):
+    clipboard = _FakeClipboard()
+    monkeypatch.setattr(
+        pin_module.QApplication,
+        "clipboard",
+        staticmethod(lambda: clipboard),
+    )
+    return clipboard
 
 
 @pytest.fixture
@@ -165,48 +191,236 @@ def test_wheel_consumes_fractional_steps_and_coalesces_bursts(make_pin, qtbot, m
     qtbot.waitUntil(lambda: not window._wheel_zoom_timer.isActive())
     assert geometry_updates == []  # A subpixel step survives integer rounding.
 
+    geometry_updates.clear()
     _send_wheel(window, angle=QPoint(0, 4))
     _send_wheel(window, pixels=QPoint(0, 4))
+    frames = []
+    window._wheel_zoom_timer.timeout.connect(
+        lambda: frames.append(window._image_rect().width())
+    )
     assert geometry_updates == []
-    qtbot.waitUntil(lambda: len(geometry_updates) == 1)
-    assert window._image_rect().width() == 201
+    qtbot.waitUntil(lambda: not window._wheel_zoom_timer.isActive())
+    assert window._image_rect().size() == QSize(201, 120)
+    assert window._zoom_preview_size is None
+    assert window.size() == QSize(221, 140)
+    assert len(frames) >= 1
+    assert len(geometry_updates) <= 2  # Reserve growth and one final tighten.
 
     geometry_updates.clear()
+    frames.clear()
     for _ in range(4):
         _send_wheel(window, angle=QPoint(0, 30))
     assert geometry_updates == []
     qtbot.waitUntil(lambda: not window._wheel_zoom_timer.isActive())
-    assert geometry_updates == []  # The image is still inside the reserved area.
     assert window._image_rect().width() == 209
+    assert window._zoom_preview_size is None
+    assert window.size() == QSize(
+        window._image_rect().width() + 20,
+        window._image_rect().height() + 20,
+    )
+    assert len(frames) >= 1
+    assert 1 <= len(geometry_updates) <= 2
+    updates_at_end = list(geometry_updates)
     assert window._zoom_badge_text()
     qtbot.waitUntil(lambda: not window._zoom_badge_text())
-    assert geometry_updates == []
+    assert geometry_updates == updates_at_end
 
     _send_wheel(window, angle=QPoint(0, -120), modifiers=Qt.KeyboardModifier.ControlModifier)
     assert window._opacity == pytest.approx(0.95)
     assert not window._wheel_zoom_timer.isActive()
-    assert geometry_updates == []
+    assert geometry_updates == updates_at_end
 
 
-def test_wheel_shrink_keeps_window_geometry_after_badge_hides(make_pin, qtbot):
+def test_wheel_shrink_tightens_window_after_animation(make_pin, qtbot, monkeypatch):
     window = make_pin()
     original = window.geometry()
-    frames = []
-    window._wheel_zoom_timer.timeout.connect(
-        lambda: frames.append((window._image_rect(), window.geometry()))
+    original_center = QPoint(
+        original.x() + original.width() // 2,
+        original.y() + original.height() // 2,
     )
+    geometry_updates = []
+    set_geometry = window.setGeometry
+
+    def record_geometry(*args):
+        geometry_updates.append(args)
+        set_geometry(*args)
+
+    monkeypatch.setattr(window, "setGeometry", record_geometry)
 
     _send_wheel(window, angle=QPoint(0, -360))
     qtbot.waitUntil(lambda: not window._wheel_zoom_timer.isActive())
-    assert frames[-1][0].width() == 178
-    assert any(178 < image.width() < 200 for image, _ in frames)
-    assert all(geometry == original for _, geometry in frames)
-    assert window._resize_edges_at(QPoint(0, 0)) is None
+
+    image = window._image_rect()
+    assert image.width() == 178
+    assert window.size() == QSize(198, 127)
+    assert geometry_updates == [(
+        original_center.x() - window.width() // 2,
+        original_center.y() - window.height() // 2,
+        window.width(),
+        window.height(),
+    )]
+    assert window._zoom_preview_size is None
+    assert window._zoom_width == pytest.approx(177.8, abs=0.1)
+    geometry = window.geometry()
+    assert QPoint(
+        geometry.x() + geometry.width() // 2,
+        geometry.y() + geometry.height() // 2,
+    ) == original_center
 
     assert window._zoom_badge_text()
     qtbot.waitUntil(lambda: not window._zoom_badge_text())
-    assert window.geometry() == original
-    assert window._image_rect() == frames[-1][0]
+    assert len(geometry_updates) == 1
+    geometry = window.geometry()
+    assert QPoint(
+        geometry.x() + geometry.width() // 2,
+        geometry.y() + geometry.height() // 2,
+    ) == original_center
+    assert window._image_rect() == image
+
+
+def test_wheel_zoom_reverse_and_repeated_tighten_keep_center(make_pin, qtbot):
+    window = make_pin()
+    original_geometry = window.geometry()
+    original_center = QPoint(
+        original_geometry.x() + original_geometry.width() // 2,
+        original_geometry.y() + original_geometry.height() // 2,
+    )
+    _send_wheel(window, angle=QPoint(0, 360))
+    qtbot.waitUntil(lambda: not window._wheel_zoom_timer.isActive())
+    zoomed = window._image_rect()
+    assert zoomed.width() == 225
+    assert window._zoom_preview_size is None
+    assert window.size() == zoomed.size() + QSize(20, 20)
+    geometry = window.geometry()
+    assert QPoint(
+        geometry.x() + geometry.width() // 2,
+        geometry.y() + geometry.height() // 2,
+    ) == original_center
+
+    _send_wheel(window, angle=QPoint(0, -360))
+    qtbot.waitUntil(lambda: not window._wheel_zoom_timer.isActive())
+    restored = window._image_rect()
+    assert restored.size() == QSize(200, 120)
+    assert window._zoom_preview_size is None
+    assert window.size() == restored.size() + QSize(20, 20)
+    geometry = window.geometry()
+    assert QPoint(
+        geometry.x() + geometry.width() // 2,
+        geometry.y() + geometry.height() // 2,
+    ) == original_center
+
+
+def test_dragging_interrupts_wheel_zoom_and_tightens_frame(make_pin, qtbot, monkeypatch):
+    class WindowHandle:
+        def startSystemMove(self):
+            pass
+
+    window = make_pin()
+    monkeypatch.setattr(window, "windowHandle", lambda: WindowHandle())
+    original_geometry = window.geometry()
+    original_center = QPoint(
+        original_geometry.x() + original_geometry.width() // 2,
+        original_geometry.y() + original_geometry.height() // 2,
+    )
+    _send_wheel(window, angle=QPoint(0, 360))
+    qtbot.waitUntil(
+        lambda: window._zoom_preview_size is not None
+        and 200 < window._zoom_preview_size.width() < 225
+    )
+    window.mousePressEvent(QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        QPointF(window.rect().center()),
+        QPointF(window.mapToGlobal(window.rect().center())),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    ))
+
+    assert not window._wheel_zoom_timer.isActive()
+    assert window._zoom_preview_size is None
+    image = window._image_rect()
+    assert window.size() == image.size() + QSize(20, 20)
+    geometry = window.geometry()
+    assert QPoint(
+        geometry.x() + geometry.width() // 2,
+        geometry.y() + geometry.height() // 2,
+    ) == original_center
+    assert window.width() < 245
+
+
+def test_pin_disables_native_shadow_hint(make_pin):
+    window = make_pin()
+    assert window.windowFlags() & Qt.WindowType.NoDropShadowWindowHint
+
+
+def test_pin_removes_windows_native_border_and_rounding(monkeypatch):
+    calls = []
+
+    def set_attribute(hwnd, attribute, value, size):
+        raw = pin_module.ctypes.cast(
+            value, pin_module.ctypes.POINTER(pin_module.ctypes.c_uint)
+        ).contents.value
+        calls.append((hwnd, attribute, raw, size))
+        return 0
+
+    monkeypatch.setattr(pin_module.sys, "platform", "win32")
+    monkeypatch.setattr(
+        pin_module.ctypes,
+        "windll",
+        SimpleNamespace(
+            dwmapi=SimpleNamespace(DwmSetWindowAttribute=set_attribute)
+        ),
+        raising=False,
+    )
+
+    PinWindow._remove_native_shadow_border(4321)
+
+    assert calls == [
+        (4321, 34, 0xFFFFFFFE, pin_module.ctypes.sizeof(pin_module.ctypes.c_uint)),
+        (4321, 33, 1, pin_module.ctypes.sizeof(pin_module.ctypes.c_uint)),
+    ]
+
+
+def test_pin_ocr_empty_and_error_show_distinct_notices(qtbot):
+    pixmap = QPixmap(200, 120)
+    pixmap.fill(QColor("#F7EFE2"))
+
+    empty_service = OcrEngineService(factory=lambda: (lambda _image: (None, None)))
+    empty_window = PinWindow(pixmap, pos=QPoint(150, 120), ocr_engine_service=empty_service)
+    empty_window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    qtbot.addWidget(empty_window)
+    qtbot.waitUntil(lambda: bool(empty_window._ocr_notice_text()))
+    assert empty_window._ocr_notice_text() == t("pin.ocrEmpty")
+    assert empty_window._source_text_boxes == []
+    empty_window._clear_ocr_notice()
+    assert empty_window._ocr_notice_text() == ""
+
+    def fail():
+        raise RuntimeError("boom")
+
+    failed_service = OcrEngineService(factory=fail)
+    failed_window = PinWindow(pixmap, pos=QPoint(150, 120), ocr_engine_service=failed_service)
+    failed_window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    qtbot.addWidget(failed_window)
+    qtbot.waitUntil(lambda: bool(failed_window._ocr_notice_text()))
+    notice = failed_window._ocr_notice_text()
+    assert notice != t("pin.ocrEmpty")
+    assert "boom" in notice
+    assert len(notice) < 160
+
+
+def test_pin_ocr_success_has_no_notice(qtbot):
+    def recognize(_image):
+        return [[[[10, 10], [100, 10], [100, 40], [10, 40]], "Hello", 0.99]], 0.01
+
+    service = OcrEngineService(factory=lambda: recognize)
+    pixmap = QPixmap(200, 120)
+    pixmap.fill(QColor("#F7EFE2"))
+    window = PinWindow(pixmap, pos=QPoint(150, 120), ocr_engine_service=service)
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    qtbot.addWidget(window)
+    qtbot.waitUntil(lambda: bool(window._text_boxes))
+    assert window._ocr_notice_text() == ""
 
 
 def test_zoom_badge_shows_current_scale_then_hides(make_pin, qtbot):
@@ -231,7 +445,9 @@ def test_zoom_badge_shows_current_scale_then_hides(make_pin, qtbot):
     assert badge_pixel() == original_pixel
 
 
-def test_dragging_recognized_text_selects_without_moving_pin(qtbot, monkeypatch):
+def test_dragging_recognized_text_selects_without_moving_pin(
+    qtbot, monkeypatch, fake_clipboard
+):
     def recognize(_bgr):
         return [[[[20, 20], [120, 20], [120, 50], [20, 50]], "Hello", 0.99]], None
 
@@ -289,7 +505,7 @@ def test_dragging_recognized_text_selects_without_moving_pin(qtbot, monkeypatch)
         Qt.Key.Key_C,
         Qt.KeyboardModifier.ControlModifier,
     ))
-    assert QApplication.clipboard().text() == "Hello"
+    assert fake_clipboard.text() == "Hello"
 
     _send_wheel(window, angle=QPoint(0, 120))
     qtbot.waitUntil(lambda: window._image_rect().width() == 208)
@@ -351,3 +567,210 @@ def test_dragging_blank_pin_area_still_moves_window(make_pin, monkeypatch):
     ))
 
     assert handle.move_started
+
+
+def test_wheel_enlarge_grows_once_to_target_without_reserve_overshoot(
+    make_pin, qtbot, monkeypatch
+):
+    window = make_pin()
+    original = window.geometry()
+    original_center = QPoint(
+        original.x() + original.width() // 2,
+        original.y() + original.height() // 2,
+    )
+    sizes = []
+    set_geometry = window.setGeometry
+
+    def record_geometry(*args):
+        if len(args) == 1:
+            sizes.append(args[0].size())
+        else:
+            sizes.append(QSize(args[2], args[3]))
+        set_geometry(*args)
+
+    monkeypatch.setattr(window, "setGeometry", record_geometry)
+    _send_wheel(window, angle=QPoint(0, 360))
+    qtbot.waitUntil(lambda: not window._wheel_zoom_timer.isActive())
+
+    image = window._image_rect()
+    assert image.size() == QSize(225, 135)
+    assert window.size() == image.size() + QSize(20, 20)
+    assert sizes == [window.size()]
+    geometry = window.geometry()
+    assert QPoint(
+        geometry.x() + geometry.width() // 2,
+        geometry.y() + geometry.height() // 2,
+    ) == original_center
+
+
+def test_continuous_reverse_zoom_keeps_center_and_tightens_without_overshoot(
+    make_pin, qtbot, monkeypatch
+):
+    window = make_pin()
+    original = window.geometry()
+    original_center = QPoint(
+        original.x() + original.width() // 2,
+        original.y() + original.height() // 2,
+    )
+    sizes = []
+    set_geometry = window.setGeometry
+
+    def record_geometry(*args):
+        if len(args) == 1:
+            sizes.append(args[0].size())
+        else:
+            sizes.append(QSize(args[2], args[3]))
+        set_geometry(*args)
+
+    monkeypatch.setattr(window, "setGeometry", record_geometry)
+    _send_wheel(window, angle=QPoint(0, 360))
+    qtbot.waitUntil(
+        lambda: window._zoom_preview_size is not None
+        and 200 < window._zoom_preview_size.width() < 225,
+        timeout=1000,
+    )
+    _send_wheel(window, angle=QPoint(0, -360))
+    qtbot.waitUntil(lambda: not window._wheel_zoom_timer.isActive(), timeout=3000)
+
+    assert window._zoom_preview_size is None
+    assert window._image_rect().size() == QSize(200, 120)
+    assert window.size() == QSize(220, 140)
+    assert sizes
+    assert max(size.width() for size in sizes) <= 245
+    assert sizes[-1] == QSize(220, 140)
+    geometry = window.geometry()
+    assert QPoint(
+        geometry.x() + geometry.width() // 2,
+        geometry.y() + geometry.height() // 2,
+    ) == original_center
+
+
+class _BlockingOcrEngine:
+    def __init__(self, box=(20, 20, 120, 50)):
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.box = box
+
+    def __call__(self, _image):
+        self.started.set()
+        assert self.release.wait(5)
+        left, top, right, bottom = self.box
+        return [[[[left, top], [right, top], [right, bottom], [left, bottom]],
+                 "Hello", 0.99]], 0.01
+
+
+def _pin_with_ocr(qtbot, service, box=(20, 20, 120, 50)):
+    pixmap = QPixmap(200, 120)
+    pixmap.fill(QColor("#F7EFE2"))
+    window = PinWindow(pixmap, pos=QPoint(150, 120), ocr_engine_service=service)
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    qtbot.addWidget(window)
+    window.show()
+    return window
+
+
+@pytest.mark.parametrize("cold", [True, False])
+def test_ocr_ready_refreshes_stationary_hover_cursor(qtbot, monkeypatch, cold):
+    engine = _BlockingOcrEngine()
+    service = OcrEngineService(factory=lambda: engine)
+    if not cold:
+        assert service.warm_async() is True
+        qtbot.waitUntil(lambda: service.is_ready, timeout=2000)
+    window = _pin_with_ocr(qtbot, service)
+    hover = QPoint(60, 40)  # Maps inside the recognized 20..120 x 20..50 box.
+    global_pos = window.mapToGlobal(hover)
+    monkeypatch.setattr(
+        pin_module, "QCursor", SimpleNamespace(pos=lambda: global_pos)
+    )
+    QCoreApplication.sendEvent(window, QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPointF(hover),
+        QPointF(global_pos),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    ))
+    assert window.cursor().shape() == Qt.CursorShape.ArrowCursor
+    assert engine.started.wait(2)
+    engine.release.set()
+    qtbot.waitUntil(lambda: bool(window._text_boxes), timeout=2000)
+    assert window._text_box_at(hover)
+    # No further mouse move was sent; OCR completion must refresh the cursor.
+    assert window.cursor().shape() == Qt.CursorShape.IBeamCursor
+
+
+def test_ocr_ready_cursor_skips_blank_outside_drag_resize_and_selection(
+    qtbot, monkeypatch
+):
+    def recognize(_image):
+        return [[[[20, 20], [120, 20], [120, 50], [20, 50]],
+                 "Hello", 0.99]], 0.01
+
+    service = OcrEngineService(factory=lambda: recognize)
+    window = _pin_with_ocr(qtbot, service)
+    qtbot.waitUntil(lambda: bool(window._text_boxes), timeout=2000)
+    text_point = QPoint(60, 40)
+    blank_point = QPoint(190, 115)
+    outside_point = QPoint(-30, 40)
+
+    def set_pointer(point):
+        global_pos = window.mapToGlobal(point)
+        monkeypatch.setattr(
+            pin_module, "QCursor", SimpleNamespace(pos=lambda: global_pos)
+        )
+
+    set_pointer(blank_point)
+    window.setCursor(Qt.CursorShape.IBeamCursor)
+    window._refresh_pointer_cursor()
+    assert window.cursor().shape() == Qt.CursorShape.ArrowCursor
+
+    set_pointer(outside_point)
+    window.setCursor(Qt.CursorShape.IBeamCursor)
+    window._refresh_pointer_cursor()
+    assert window.cursor().shape() == Qt.CursorShape.ArrowCursor
+
+    set_pointer(text_point)
+    window.setCursor(Qt.CursorShape.ArrowCursor)
+    window._refresh_pointer_cursor()
+    assert window.cursor().shape() == Qt.CursorShape.IBeamCursor
+
+    for flag in ("_drag_started", "_resize_active", "_selecting_text"):
+        setattr(window, flag, True)
+        window.setCursor(Qt.CursorShape.ArrowCursor)
+        window._refresh_pointer_cursor()
+        assert window.cursor().shape() == Qt.CursorShape.ArrowCursor
+        setattr(window, flag, False)
+
+    monkeypatch.setattr(
+        pin_module.QApplication,
+        "mouseButtons",
+        staticmethod(lambda: Qt.MouseButton.LeftButton),
+    )
+    window.setCursor(Qt.CursorShape.ArrowCursor)
+    window._refresh_pointer_cursor()
+    assert window.cursor().shape() == Qt.CursorShape.ArrowCursor
+    monkeypatch.setattr(
+        pin_module.QApplication,
+        "mouseButtons",
+        staticmethod(lambda: Qt.MouseButton.NoButton),
+    )
+
+    edge_engine = _BlockingOcrEngine(box=(0, 20, 120, 50))
+    edge_engine.release.set()
+    edge_service = OcrEngineService(factory=lambda: edge_engine)
+    edge_window = _pin_with_ocr(qtbot, edge_service)
+    qtbot.waitUntil(lambda: bool(edge_window._text_boxes), timeout=2000)
+    edge_point = QPoint(12, 40)  # In the box and within the resize border.
+    assert edge_window._resize_edges_at(edge_point) is not None
+    monkeypatch.setattr(
+        pin_module,
+        "QCursor",
+        SimpleNamespace(pos=lambda: edge_window.mapToGlobal(edge_point)),
+    )
+    edge_window.setCursor(Qt.CursorShape.ArrowCursor)
+    edge_window._refresh_pointer_cursor()
+    assert edge_window.cursor().shape() == Qt.CursorShape.ArrowCursor
+    edge_window._resize_cursor_shape = Qt.CursorShape.SizeHorCursor
+    edge_window.setCursor(Qt.CursorShape.ArrowCursor)
+    edge_window._refresh_pointer_cursor()
+    assert edge_window.cursor().shape() == Qt.CursorShape.ArrowCursor

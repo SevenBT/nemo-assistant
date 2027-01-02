@@ -512,8 +512,18 @@ class _ConversationMessage(QFrame):
         self._fit_content()
 
     def _fit_content(self, container_width: int | None = None) -> None:
-        parent_width = container_width if container_width is not None else self.parentWidget().width()
-        available = max(100, parent_width - 28)
+        if container_width is None:
+            parent = self.parentWidget()
+            parent_width = parent.width() if parent is not None else 0
+            layout = parent.layout() if parent is not None else None
+            if layout is not None:
+                margins = layout.contentsMargins()
+                parent_width -= margins.left() + margins.right()
+            container_width = parent_width
+        # User bubbles inset their content by the 14px bubble padding on both
+        # sides; assistant text blocks use the full column width.
+        inset = 28 if self._is_user else 0
+        available = max(100, container_width - inset)
         for chip in self._chips:
             chip.set_max_width(available)
         if self._is_user:
@@ -756,8 +766,10 @@ class AssistantConversationHistory(QScrollArea):
         self.verticalScrollBar().setRange(0, max(0, height - self.viewport().height()))
 
     def _fit_messages_to_width(self, viewport_width: int) -> None:
+        margins = self._visual_layout.contentsMargins()
+        column_width = max(100, viewport_width - margins.left() - margins.right())
         for message in self._visual_messages:
-            message._fit_content(viewport_width)
+            message._fit_content(column_width)
 
     def _message_column_height(self) -> int:
         layout = self._visual_layout

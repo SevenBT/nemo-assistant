@@ -106,7 +106,6 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
 from app.config.config import cfg
-from app.content.ocr_engine import get_shared_ocr_engine_service
 from app.desktop.runtime import DesktopRuntime
 from app.ui.main_window import MainWindow
 from app.ui.style import apply_theme
@@ -145,7 +144,6 @@ def main():
 
     custom_qss = apply_theme(cfg.get(cfg.theme))
     app.setStyleSheet(custom_qss)
-    get_shared_ocr_engine_service().warm_async()
     runtime = DesktopRuntime.create()
     window = MainWindow(runtime)
     runtime.start()

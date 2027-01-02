@@ -32,7 +32,6 @@
       "inventory": [
         "Python >=3.12",
         "httpx>=0.25.0",
-        "tiktoken>=0.5.0",
         "nemo-assistant",
         "jsonschema>=4.23"
       ],

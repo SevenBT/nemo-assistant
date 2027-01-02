@@ -8,6 +8,7 @@ import queue
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any
 
 from app.agent.agent_context import AgentContext
 from app.agent.agent_hooks import (
@@ -121,10 +122,34 @@ class AgentLoop:
             messages=copy.deepcopy(messages), tools=None if wrap_up else copy.deepcopy(ctx.tools),
             session_id=self._session_id, trace_id=self._trace_id, seq=seq,
             mode="wrap_up" if wrap_up else "normal", cancel_token=self._ctx.cancel_token,
+            usage_identity=self._usage_identity(),
         )
         prepared = self._ctx.request_preparer.prepare(request)
         check_cancelled(self._ctx.cancel_token)
         return encode_for_model(prepared.messages), None if wrap_up else copy.deepcopy(prepared.tools)
+
+    def _usage_identity(self) -> str:
+        resolver = getattr(self._llm, "usage_identity", None)
+        if callable(resolver):
+            try:
+                identity = resolver()
+            except Exception:
+                logger.debug("[AgentLoop] Model usage identity unavailable", exc_info=True)
+            else:
+                if identity:
+                    return str(identity)
+        model = getattr(self._llm, "model", None)
+        name = type(self._llm).__name__
+        return f"{name}:{model}" if model else name
+
+    def _record_usage(self, seq: int, usage: Any) -> None:
+        recorder = getattr(self._ctx.request_preparer, "record_usage", None)
+        if not callable(recorder):
+            return
+        try:
+            recorder(seq, usage)
+        except Exception:
+            logger.debug("[AgentLoop] Could not record provider input usage", exc_info=True)
 
     def _stream_response(self, ctx: TurnContext, *, wrap_up: bool) -> str:
         ctx.reset_turn()
@@ -144,6 +169,7 @@ class AgentLoop:
                 messages, tools, cancel_token=self._ctx.cancel_token,
                 trace_id=self._trace_id, seq=seq,
             )
+            done_usage = None
             for chunk in stream:
                 check_cancelled(self._ctx.cancel_token)
                 if chunk["type"] == "text":
@@ -155,15 +181,18 @@ class AgentLoop:
                     raise RuntimeError(chunk["message"])
                 elif chunk["type"] == "done":
                     ctx.reasoning_content = chunk.get("reasoning_content")
+                    done_usage = chunk.get("usage")
                     self._message_complete(ctx, chunk)
                     break
             check_cancelled(self._ctx.cancel_token)
             if ctx.tool_calls:
+                self._record_usage(seq, done_usage)
                 return "has_tools"
             if not ctx.full_text.strip():
                 if wrap_up:
                     raise RuntimeError(f"已达到最大工具调用轮数（{ctx.max_turns} 轮），任务尚未完成。可继续追问以推进。")
                 raise RuntimeError("模型返回了空响应（无正文、无工具调用），请重试。")
+            self._record_usage(seq, done_usage)
             ctx.messages.append(self._assistant_message(ctx))
             self._fire_after_iteration(ctx, [])
             return "ok" if wrap_up else "no_tools"
