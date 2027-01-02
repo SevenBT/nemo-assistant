@@ -143,6 +143,7 @@ requires-dist = [
     { name = "markdown", marker = "extra == 'desktop'", specifier = ">=3.4.0" },
     { name = "mouse", marker = "extra == 'desktop'", specifier = ">=0.7.1" },
     { name = "numpy", marker = "extra == 'desktop'", specifier = ">=1.24.0" },
+    { name = "onnxruntime", marker = "extra == 'desktop'", specifier = "==1.27.0" },
     { name = "pip-licenses", marker = "extra == 'build'", specifier = ">=4.0.0" },
     { name = "pygments", marker = "extra == 'desktop'", specifier = ">=2.15.0" },
     { name = "pyinstaller", marker = "extra == 'build'", specifier = ">=6.0.0" },
@@ -158,7 +159,7 @@ requires-dist = [
     { name = "pytest-qt", marker = "extra == 'dev'", specifier = ">=4.4.0" },
     { name = "pywin32", marker = "sys_platform == 'win32' and extra == 'desktop'", specifier = ">=306" },
     { name = "pyyaml", marker = "extra == 'desktop'", specifier = ">=6.0.2" },
-    { name = "rapidocr-onnxruntime", marker = "extra == 'desktop'", specifier = ">=1.2.0,<1.5.0" },
+    { name = "rapidocr", marker = "extra == 'desktop'", specifier = "==3.10.1" },
     { name = "tomli", marker = "python_full_version < '3.11' and extra == 'dev'", specifier = ">=2.0.0" },
     { name = "uiautomation", marker = "sys_platform == 'win32' and extra == 'desktop'", specifier = ">=2.0.18" },
 ]
