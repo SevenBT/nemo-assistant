@@ -12,6 +12,7 @@ from PyQt6.QtCore import (
     QCoreApplication,
     Qt,
     QEvent,
+    QMargins,
     QPoint,
     QSize,
     QTimer,
@@ -390,11 +391,19 @@ class MessageBubble(QFrame):
     def set_content_font_size(self, size: int) -> None:
         self._content.set_font_size(size)
 
+    def _bubble_chrome_width(self) -> int:
+        """Horizontal space used by the frame's layout margins and QSS padding."""
+        self._frame.ensurePolished()
+        layout = self._frame.layout()
+        margins = layout.contentsMargins() if layout is not None else QMargins()
+        box = self._frame.contentsMargins()
+        return (margins.left() + margins.right() + box.left() + box.right())
+
     def set_available_width(self, width: int) -> None:
         """Constrain bubble content to the chat column for the current viewport."""
         if not self._is_user:
             return
-        self._content.set_max_width(max(60, width - 20))
+        self._content.set_max_width(max(60, width - self._bubble_chrome_width()))
 
     def clear_text(self) -> None:
         """清空并隐藏文本区域（工具调用开始时调用）。"""
@@ -742,7 +751,6 @@ class ChatWidget(QWidget):
         if message.role == MessageRole.USER:
             self._auto_follow_stream = True
         bubble = MessageBubble(message)
-        bubble.set_available_width(self._available_width)
         self._register_bubble(bubble)
         index = len(self._session_entries)
         at_tail = self._loaded_end == index and self._loaded_start <= index
@@ -757,6 +765,8 @@ class ChatWidget(QWidget):
             self._layout.addWidget(bubble, alignment=Qt.AlignmentFlag.AlignRight)
         else:
             self._layout.addWidget(bubble)
+        # Parented and polished now, so QSS frame padding is included in the width.
+        bubble.set_available_width(self._available_width)
         if not defer_updates:
             self._refresh_action_targets()
             self._scroll_timer.start(30)
@@ -978,7 +988,6 @@ class ChatWidget(QWidget):
     def _add_entry_bubble(self, index: int, *, prepend: bool = False) -> MessageBubble:
         _kind, payload = self._session_entries[index]
         bubble = MessageBubble(payload)
-        bubble.set_available_width(self._available_width)
         self._register_bubble(bubble)
         self._entry_bubbles[index] = bubble
         if prepend:
@@ -995,6 +1004,7 @@ class ChatWidget(QWidget):
                 self._layout.addWidget(bubble, alignment=Qt.AlignmentFlag.AlignRight)
             else:
                 self._layout.addWidget(bubble)
+        bubble.set_available_width(self._available_width)
         # Widgets inserted while the layout is disabled stay hidden until the
         # next posted show event; show them now so the settle pass can measure
         # their final heights before we restore the viewport anchor.

@@ -63,8 +63,10 @@ class FileCardWidget(QFrame):
         size_label.setObjectName("fileSize")
         info_layout.addWidget(size_label)
 
-        layout.addLayout(info_layout)
-        layout.addStretch()
+        # Let the name column take the remaining card width; ElidedLabel then
+        # elides only by the space actually available instead of collapsing to
+        # its own size hint next to a trailing stretch.
+        layout.addLayout(info_layout, 1)
 
     def _create_icon_label(self) -> QLabel:
         """Create icon or thumbnail for the file.

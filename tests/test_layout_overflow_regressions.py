@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from PyQt6.QtCore import QPoint, QPointF, Qt
-from PyQt6.QtGui import QWheelEvent
+from PyQt6.QtGui import QFont, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
@@ -336,3 +336,150 @@ def test_toast_grows_for_wrapped_body_and_elides_title(qapp, qtbot):
             Toast._stack.remove(toast)
         toast.deleteLater()
         QTest.qWait(1)
+
+
+def _file_card_on_host(qtbot, name: str, width: int):
+    host = QWidget()
+    qtbot.addWidget(host)
+    layout = QVBoxLayout(host)
+    layout.setContentsMargins(0, 0, 0, 0)
+    attachment = Attachment(
+        file_path=f"C:/tmp/{name}", file_name=name, file_type="text", file_size=2048,
+    )
+    card = FileCardWidget(attachment, host)
+    layout.addWidget(card)
+    host.resize(width, 110)
+    host.show()
+    qtbot.wait(10)
+    return host, card
+
+
+def test_file_card_short_names_stay_full_and_long_names_elide_by_space(qtbot):
+    for name in ("brief.pdf", "季度报告.pdf"):
+        for width in (180, 320, 520):
+            host, card = _file_card_on_host(qtbot, name, width)
+            label = card.findChild(ElidedLabel, "fileName")
+            assert label is not None
+            assert label.text() == name
+            assert label.toolTip() == name
+            assert label.fullText() == name
+            assert label.fontMetrics().horizontalAdvance(label.text()) <= label.contentsRect().width()
+            assert card.width() <= host.width()
+            host.close()
+
+    for name in (
+        "关于第三季度财务分析与产品路线图评审会议的最终修订版附件文件名称非常长需要省略显示.pdf",
+        "a_very_long_attachment_filename_that_keeps_going_" * 4 + ".pdf",
+    ):
+        visible_chars = {}
+        for width in (180, 320, 520):
+            host, card = _file_card_on_host(qtbot, name, width)
+            label = card.findChild(ElidedLabel, "fileName")
+            assert label is not None
+            assert label.fullText() == name
+            assert label.toolTip() == name
+            assert label.text() != name
+            assert label.text().endswith("…")
+            assert label.fontMetrics().horizontalAdvance(label.text()) <= label.contentsRect().width() + 1
+            assert card.width() <= host.width()
+            visible_chars[width] = len(label.text())
+            host.close()
+        assert visible_chars[180] < visible_chars[320] < visible_chars[520]
+
+
+def test_file_card_elision_recovers_after_resize_and_font_scaling(qtbot):
+    host, card = _file_card_on_host(qtbot, "季度报告.pdf", 520)
+    label = card.findChild(ElidedLabel, "fileName")
+    assert label.text() == "季度报告.pdf"
+    host.resize(180, 110)
+    qtbot.wait(10)
+    assert label.text() == "季度报告.pdf"
+    host.resize(520, 110)
+    qtbot.wait(10)
+    assert label.text() == "季度报告.pdf"
+
+    host, card = _file_card_on_host(
+        qtbot,
+        "关于第三季度财务分析与产品路线图评审会议的最终修订版附件文件名称非常长需要省略显示.pdf",
+        520,
+    )
+    label = card.findChild(ElidedLabel, "fileName")
+    wide_text = label.text()
+    wide_width = label.width()
+    host.resize(180, 110)
+    qtbot.wait(10)
+    narrow_text = label.text()
+    assert label.width() < wide_width
+    assert narrow_text.endswith("…")
+    assert len(narrow_text) < len(wide_text)
+    host.resize(520, 110)
+    qtbot.wait(10)
+    assert label.width() == wide_width
+    assert label.text() == wide_text
+
+    base_font = QFont(label.font())
+    scaled_font = QFont(base_font)
+    if scaled_font.pixelSize() > 0:
+        scaled_font.setPixelSize(scaled_font.pixelSize() + 8)
+    else:
+        scaled_font.setPointSizeF(scaled_font.pointSizeF() + 3)
+    label.setFont(scaled_font)
+    qtbot.wait(10)
+    assert label.text().endswith("…")
+    assert label.fontMetrics().horizontalAdvance(label.text()) <= label.contentsRect().width() + 1
+    label.setFont(base_font)
+    qtbot.wait(10)
+    assert label.text() == wide_text
+
+
+def test_themed_chat_has_no_horizontal_overflow_with_or_without_vertical_scroll(qtbot):
+    from app.ui.style import THEMES, _build_custom_qss
+
+    def assert_clean(chat: ChatWidget):
+        viewport_width = chat._scroll.viewport().width()
+        assert chat._scroll.horizontalScrollBar().maximum() == 0
+        assert chat._inner.width() <= viewport_width
+        assert chat._inner.width() == viewport_width
+        side = chat._layout.contentsMargins().left()
+        assert side == chat._layout.contentsMargins().right()
+        for bubble in chat._bubbles:
+            geometry = bubble.geometry()
+            assert geometry.left() >= side
+            assert geometry.left() + geometry.width() <= viewport_width - side
+            content = bubble._content
+            assert content.toPlainText().strip()
+            assert content.width() > 0 and content.height() > 0
+            assert content.geometry().right() < bubble._frame.width()
+
+    chat = ChatWidget()
+    qtbot.addWidget(chat)
+    chat.setStyleSheet(_build_custom_qss(THEMES["pure_white"]))
+    chat.resize(320, 480)
+    chat.show()
+    qtbot.wait(20)
+    chat.add_message(Message(role=MessageRole.USER, content="请总结项目周报"))
+    chat.add_message(Message(role=MessageRole.ASSISTANT, content="已收到，马上处理。"))
+    qtbot.wait(30)
+    assert chat._scroll.verticalScrollBar().maximum() == 0
+    assert not chat._scroll.delegate.vScrollBar.isVisible()
+    assert_clean(chat)
+    for width in (260, 320, 520, 320):
+        chat.resize(width, 480)
+        qtbot.wait(30)
+        assert_clean(chat)
+
+    chat.clear()
+    long_cn = "请帮我总结这份中文项目周报中的关键风险、进度偏差以及下周需要重点跟进的事项，并给出可执行的建议。" * 2
+    for index in range(4):
+        chat.add_message(Message(role=MessageRole.USER, content=f"第{index}轮：" + long_cn))
+        chat.add_message(Message(role=MessageRole.ASSISTANT, content=f"回复{index}：" + long_cn))
+    qtbot.wait(100)
+    assert chat._scroll.verticalScrollBar().maximum() > 0
+    assert chat._scroll.delegate.vScrollBar.isVisible()
+    assert_clean(chat)
+    for width in (260, 320, 520, 320):
+        chat.resize(width, 300)
+        qtbot.wait(40)
+        assert chat._scroll.verticalScrollBar().maximum() > 0
+        assert chat._scroll.delegate.vScrollBar.isVisible()
+        assert_clean(chat)
