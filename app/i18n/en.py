@@ -249,7 +249,7 @@ EN: dict[str, str] = {
     "find.replaceAll": "Replace all",
 
     # ── Input area ──
-    "input.placeholder": "Type a message… (Enter to send, Shift+Enter for newline)",
+    "input.placeholder": "Type a message…",
     "input.send": "Send",
     "input.addFiles": "Add local files",
     "input.supportedFiles": "Supported files ({patterns})",
