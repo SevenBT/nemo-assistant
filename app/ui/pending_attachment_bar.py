@@ -6,13 +6,14 @@ mirroring the preview row in web chat UIs. The strip hugs its content
 width (it is not as wide as the input box) and stays compact so the text
 box does not jump when attachments appear.
 """
-from PyQt6.QtCore import QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, QRect, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QPushButton,
     QSizePolicy,
     QWidget,
@@ -126,12 +127,11 @@ class _CompactPendingChip(QFrame):
         layout.addWidget(self._icon)
 
         name = attachment.file_name or attachment.file_type or "attachment"
+        self._full_name = name
         self._name = QLabel(self)
         self._name.setObjectName("pendingCompactName")
         self._name.setTextFormat(Qt.TextFormat.PlainText)
-        self._name.setText(self.fontMetrics().elidedText(
-            name, Qt.TextElideMode.ElideRight, 118,
-        ))
+        self._apply_name_elide(118)
         layout.addWidget(self._name)
 
         remove = QPushButton("×", self)
@@ -144,11 +144,106 @@ class _CompactPendingChip(QFrame):
         self.setToolTip(f"{attachment.file_name} · {attachment.format_size()}")
         self.apply_theme(style.get_current_theme())
 
+    def set_available_width(self, width: int) -> None:
+        """Shrink the filename so the chip and its remove button stay on screen."""
+        max_name_width = max(24, min(118, int(width) - 47))
+        self._apply_name_elide(max_name_width)
+
+    def _apply_name_elide(self, width: int) -> None:
+        self._name.setMaximumWidth(width)
+        self._name.setText(self.fontMetrics().elidedText(
+            self._full_name, Qt.TextElideMode.ElideRight, width,
+        ))
+
     def apply_theme(self, theme: dict) -> None:
         background = theme["surface_raised"]
         ink = style.theme_text_color("text_secondary", theme, background=background)
         icon = FluentIcon.PHOTO if self._attachment.is_image() else FluentIcon.DOCUMENT
         self._icon.setPixmap(icon.icon(color=QColor(ink)).pixmap(QSize(12, 12)))
+
+
+class _FlowLayout(QLayout):
+    """Left-aligned wrapping layout that keeps pending items reachable when narrow."""
+
+    def __init__(self, parent=None, spacing: int = 6):
+        super().__init__(parent)
+        self._items: list = []
+        self._spacing = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        return self._wrap_size()
+
+    def minimumSize(self) -> QSize:
+        height = max((item.sizeHint().height() for item in self._items), default=0)
+        return QSize(0, height)
+
+    def _wrap_size(self) -> QSize:
+        width = sum(item.sizeHint().width() for item in self._items)
+        if len(self._items) > 1:
+            width += self._spacing * (len(self._items) - 1)
+        height = max((item.sizeHint().height() for item in self._items), default=0)
+        margins = self.contentsMargins()
+        return QSize(
+            width + margins.left() + margins.right(),
+            height + margins.top() + margins.bottom(),
+        )
+
+    def _do_layout(self, rect: QRect, *, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        left = rect.x() + margins.left()
+        top = rect.y() + margins.top()
+        right = rect.right() - margins.right()
+        available = max(0, right - left + 1)
+        x = left
+        y = top
+        line_height = 0
+        for item in self._items:
+            widget = item.widget()
+            if widget is not None and hasattr(widget, "set_available_width"):
+                widget.set_available_width(available)
+            hint = item.sizeHint()
+            if x > left and x + hint.width() > right + 1:
+                x = left
+                y += line_height + self._spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + self._spacing
+            line_height = max(line_height, hint.height())
+        if not self._items:
+            return margins.top() + margins.bottom()
+        bottom = y + line_height + margins.bottom() - rect.y()
+        return bottom
 
 
 class PendingAttachmentBar(QWidget):
@@ -161,12 +256,11 @@ class PendingAttachmentBar(QWidget):
         self._compact = compact
         self._attachments: list[Attachment] = []
         self.setObjectName("pendingBar")
-        # Hug content: only as wide/tall as the items need, left-aligned.
-        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        # Fill the available row width so the flow layout can wrap onto extra
+        # lines when the window is too narrow; items stay left-aligned.
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
-        self._row = QHBoxLayout(self)
-        self._row.setContentsMargins(0, 0, 0, 0)
-        self._row.setSpacing(4 if compact else 6)
+        self._row = _FlowLayout(self, spacing=4 if compact else 6)
         self.setVisible(False)
         if compact:
             self._apply_compact_style()

@@ -6,6 +6,10 @@ This project follows a lightweight changelog format inspired by Keep a Changelog
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed narrow-window clipping and overflow across the desktop UI: settings navigation selection rows, long list/card titles, chat bubbles and windowed history, attachment cards and pending-attachment strips, trace records, question anchors, sticky note titles, and toast notifications now fit their containers with pixel-width elision and tooltips where a single line cannot grow.
+
 ## [0.3.0] - 2026-11-15
 
 ### Added

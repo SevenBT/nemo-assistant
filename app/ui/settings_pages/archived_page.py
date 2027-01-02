@@ -30,6 +30,7 @@ from qfluentwidgets import (
 
 from app.models.session import SOURCE_READING
 from app.i18n import t
+from app.ui.components.elided_label import ElidedLabel
 from app.ui.message_boxes import ask_confirmation
 
 
@@ -142,7 +143,7 @@ class ArchivedPage(QWidget):
 
         tag = t("settings.archived.tag_reading") if session.source == SOURCE_READING else t("settings.archived.tag_session")
         title = session.title or t("common.untitled")
-        label = BodyLabel(t("settings.archived.row", title=title, tag=tag), row)
+        label = ElidedLabel(t("settings.archived.row", title=title, tag=tag), row)
         label.setToolTip(title)
         layout.addWidget(label, 1)
 

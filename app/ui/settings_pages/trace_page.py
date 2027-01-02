@@ -31,6 +31,7 @@ from qfluentwidgets import (
     HyperlinkButton,
     setFont,
 )
+from app.ui.components.elided_label import ElidedLabel
 from app.ui.message_boxes import show_message
 
 from app.i18n import t
@@ -288,7 +289,12 @@ def _make_trace_row(trace: dict, parent: QWidget) -> QWidget:
         meta_bits.append(f"{trace['total_tokens']} tok")
     if trace.get("duration_ms"):
         meta_bits.append(f"{trace['duration_ms'] / 1000:.1f}s")
-    col.addWidget(CaptionLabel("  ·  ".join(meta_bits), row))
+    meta = ElidedLabel("  ·  ".join(meta_bits), row)
+    setFont(meta, 12)
+    meta.setStyleSheet(
+        f"color: {theme_text_color('text_secondary', get_current_theme())};"
+    )
+    col.addWidget(meta)
     return row
 
 
@@ -539,12 +545,13 @@ def _title_row(col: QVBoxLayout, card: QWidget, *, dot: str | None,
     top.setSpacing(8)
     if dot:
         top.addWidget(_Dot(dot, card))
-    name = BodyLabel(title, card)
+    name = ElidedLabel(title, card)
     setFont(name, 14)
-    top.addWidget(name)
-    top.addStretch()
+    top.addWidget(name, 1)
     if right:
-        top.addWidget(CaptionLabel(right, card))
+        right_label = CaptionLabel(right, card)
+        right_label.setMinimumWidth(right_label.sizeHint().width())
+        top.addWidget(right_label)
     col.addLayout(top)
 
 
@@ -566,9 +573,13 @@ def _llm_card(c: dict, parent: QWidget) -> QWidget:
         text = t("settings.trace.reported_cost", currency=cost["currency"], amount=f"{cost['amount']:.12g}")
     else:
         text = t("settings.trace.unreported_cost")
-    col.addWidget(CaptionLabel(text, card))
+    cost_label = CaptionLabel(text, card)
+    cost_label.setWordWrap(True)
+    col.addWidget(cost_label)
     if c.get("cost_usd") is not None:
-        col.addWidget(CaptionLabel(t("settings.trace.legacy_cost", amount=f"{c['cost_usd']:.12g}"), card))
+        legacy_label = CaptionLabel(t("settings.trace.legacy_cost", amount=f"{c['cost_usd']:.12g}"), card)
+        legacy_label.setWordWrap(True)
+        col.addWidget(legacy_label)
     url = validate_billing_url(c.get("provider"), c.get("billing_url"))
     if url:
         col.addWidget(HyperlinkButton(url, t("settings.trace.billing_console"), card))

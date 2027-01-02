@@ -31,6 +31,7 @@ from qfluentwidgets import (
 
 from app.storage.note_manager import NoteManager
 from app.i18n import t
+from app.ui.components.elided_label import ElidedLabel
 from app.ui.message_boxes import ask_confirmation
 
 
@@ -142,7 +143,7 @@ class TrashPage(QWidget):
 
         tag = t("settings.trash.tag_sticky") if note.note_type == "sticky" else t("settings.trash.tag_note")
         title = note.title or t("common.untitled")
-        label = BodyLabel(t("settings.trash.row", title=title, tag=tag), row)
+        label = ElidedLabel(t("settings.trash.row", title=title, tag=tag), row)
         label.setToolTip(title)
         layout.addWidget(label, 1)
 

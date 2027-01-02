@@ -34,30 +34,50 @@ class _AnchorPanel(QWidget):
         self._texts: list[str] = []
         self._hover_row = -1
         self._active_row = -1
+        self._scroll_top = 0
+        self._content_h = 0
+        self._max_scroll = 0
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.hide()
 
-    def set_items(self, texts: list[str], active: int, max_width: int):
+    def set_items(self, texts: list[str], active: int, max_width: int, max_height: int | None = None):
         self._texts = texts
         self._active_row = active
         self._hover_row = -1
-        self._relayout(max_width)
+        self._scroll_top = 0
+        self._relayout(max_width, max_height)
 
     def set_active(self, active: int):
         if active != self._active_row:
             self._active_row = active
             self.update()
 
-    def _relayout(self, max_width: int):
+    def _relayout(self, max_width: int, max_height: int | None = None):
         fm = self.fontMetrics()
         cap = max(self._MIN_W, min(self._MAX_W, max_width))
         longest = max((fm.horizontalAdvance(t) for t in self._texts), default=0)
         w = min(cap, longest + 2 * self._PAD_H)
         w = max(self._MIN_W, w)
-        h = len(self._texts) * self._ROW_H + 2 * self._PAD_V
+        self._content_h = len(self._texts) * self._ROW_H + 2 * self._PAD_V
+        h = self._content_h
+        if max_height is not None:
+            h = min(h, max(2 * self._PAD_V + self._ROW_H, int(max_height)))
+        self._max_scroll = max(0, self._content_h - h)
+        self._scroll_top = min(self._scroll_top, self._max_scroll)
         self.resize(w, h)
         self.update()
+
+    def wheelEvent(self, event):
+        if self._max_scroll <= 0:
+            event.ignore()
+            return
+        delta = event.angleDelta().y()
+        self._scroll_top = max(
+            0, min(self._max_scroll, self._scroll_top - int(delta / 120) * self._ROW_H * 2)
+        )
+        self.update()
+        event.accept()
 
     # -- 绘制 --------------------------------------------------------------
 
@@ -80,8 +100,13 @@ class _AnchorPanel(QWidget):
 
         fm = painter.fontMetrics()
         avail_w = self.width() - 2 * self._PAD_H
+        painter.save()
+        painter.setClipRect(QRectF(1, self._PAD_V, self.width() - 2,
+                                   self.height() - 2 * self._PAD_V))
         for i, text in enumerate(self._texts):
-            top = self._PAD_V + i * self._ROW_H
+            top = self._PAD_V + i * self._ROW_H - self._scroll_top
+            if top + self._ROW_H <= self._PAD_V or top >= self.height() - self._PAD_V:
+                continue
             row_rect = QRectF(
                 4, top, self.width() - 8, self._ROW_H
             )
@@ -108,11 +133,12 @@ class _AnchorPanel(QWidget):
                 int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
                 elided,
             )
+        painter.restore()
 
     # -- 交互 --------------------------------------------------------------
 
     def _row_at(self, y: int) -> int:
-        idx = (y - self._PAD_V) // self._ROW_H
+        idx = (y + self._scroll_top - self._PAD_V) // self._ROW_H
         return idx if 0 <= idx < len(self._texts) else -1
 
     def mouseMoveEvent(self, event):
@@ -220,9 +246,15 @@ class AnchorRail(QWidget):
         n = len(self._anchors)
         self._dot_ys = []
         if n:
-            total = (n - 1) * self._GAP
-            start = self.height() / 2 - total / 2
-            self._dot_ys = [int(start + i * self._GAP) for i in range(n)]
+            radius = self._DOT_R_ACTIVE
+            top = radius + 2
+            bottom = max(top, self.height() - radius - 2)
+            if n == 1:
+                self._dot_ys = [int((top + bottom) / 2)]
+            else:
+                step = min(self._GAP, (bottom - top) / (n - 1))
+                start = (top + bottom) / 2 - step * (n - 1) / 2
+                self._dot_ys = [int(round(start + i * step)) for i in range(n)]
         self._update_active()
         self.update()
 

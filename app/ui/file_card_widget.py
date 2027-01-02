@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from app.models.attachment import Attachment
+from app.ui.components.elided_label import ElidedLabel
 from app.ui.image_thumbnail import load_thumbnail_pixmap
 
 logger = logging.getLogger(__name__)
@@ -54,9 +55,8 @@ class FileCardWidget(QFrame):
         info_layout = QVBoxLayout()
         info_layout.setSpacing(2)
 
-        name_label = QLabel(self._attachment.file_name)
+        name_label = ElidedLabel(self._attachment.file_name, self)
         name_label.setObjectName("fileName")
-        name_label.setWordWrap(False)
         info_layout.addWidget(name_label)
 
         size_label = QLabel(self._attachment.format_size())

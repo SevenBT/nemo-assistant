@@ -9,13 +9,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from qfluentwidgets import (
-    CaptionLabel,
     TransparentPushButton,
+    setFont,
 )
 
 from app.i18n import t
 from app.canvas.chat_creation import CREATE_CANVAS_FROM_CHAT
 from app.ui import style
+from app.ui.components.elided_label import ElidedLabel
 
 
 class ToolSummaryWidget(QFrame):
@@ -30,7 +31,7 @@ class ToolSummaryWidget(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._tools: list[dict] = []  # [{id, name, status, label}]
-        self._detail_labels: list[CaptionLabel] = []
+        self._detail_labels: list[ElidedLabel] = []
         self._expanded = False
         self.setObjectName("toolSummary")
         self._build()
@@ -138,9 +139,10 @@ class ToolSummaryWidget(QFrame):
             text = f'<span style="color:{theme["success"]}">✓</span> {t("toolcard.called", n=n)}'
         self._summary_label.setText(text)
 
-    def _append_detail(self, tool: dict) -> CaptionLabel:
+    def _append_detail(self, tool: dict) -> ElidedLabel:
         theme = style.get_current_theme()
-        label = CaptionLabel()
+        label = ElidedLabel("", self._detail)
+        setFont(label, 12)
         self._detail_labels.append(label)
         self._detail_layout.addWidget(label)
         tool["label"] = label

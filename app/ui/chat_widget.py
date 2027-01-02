@@ -90,6 +90,7 @@ class _MessageText(QTextBrowser):
             "p, li { line-height: 155%; } code { font-family: Consolas, monospace; }"
         )
         self._latin_highlighter = LatinTextHighlighter(self.document())
+        self._max_width = 10_000
         self.set_font_size(cfg.get(cfg.contentFontSize))
 
     def set_font_size(self, size: int) -> None:
@@ -98,6 +99,12 @@ class _MessageText(QTextBrowser):
         font.setWeight(QFont.Weight.Normal)
         self.setFont(font)
         self._fit()
+
+    def set_max_width(self, width: int) -> None:
+        """Cap user bubble content width so narrow windows shrink it."""
+        self._max_width = max(60, int(width))
+        if self._is_user:
+            self._fit()
 
     def set_text(self, text: str):
         if text:
@@ -131,7 +138,7 @@ class _MessageText(QTextBrowser):
             # 让文档自由流动以获取理想宽度
             self.document().setTextWidth(-1)
             ideal_w = int(self.document().idealWidth()) + 4
-            use_w = min(ideal_w, self._MAX_USER_WIDTH)
+            use_w = min(ideal_w, self._MAX_USER_WIDTH, self._max_width)
             self.document().setTextWidth(use_w)
             h = self._tight_document_height()
             self.setFixedWidth(use_w)
@@ -383,6 +390,12 @@ class MessageBubble(QFrame):
     def set_content_font_size(self, size: int) -> None:
         self._content.set_font_size(size)
 
+    def set_available_width(self, width: int) -> None:
+        """Constrain bubble content to the chat column for the current viewport."""
+        if not self._is_user:
+            return
+        self._content.set_max_width(max(60, width - 20))
+
     def clear_text(self) -> None:
         """清空并隐藏文本区域（工具调用开始时调用）。"""
         if self._is_user:
@@ -495,6 +508,7 @@ class ChatWidget(QWidget):
         self._top_load_armed = True
         self._bottom_load_armed = True
         self._last_scroll_value = 0
+        self._available_width = self._MAX_CONTENT_WIDTH
         self._scroll_timer = QTimer(self)
         self._scroll_timer.setSingleShot(True)
         self._scroll_timer.timeout.connect(self._scroll_bottom)
@@ -682,8 +696,9 @@ class ChatWidget(QWidget):
             content_right + self._PANEL_CONTENT_GAP
         )
         max_w = max(self._anchor_panel._MIN_W, gap)
+        max_h = max(60, vp.height() - 8)
         self._anchor_panel.set_items(
-            texts, self._anchor_rail.active_index(), max_w
+            texts, self._anchor_rail.active_index(), max_w, max_h
         )
         self._position_anchor_panel()
         self._anchor_panel.show()
@@ -695,7 +710,8 @@ class ChatWidget(QWidget):
         panel = self._anchor_panel
         x = self._anchor_rail.x() - panel.width() - self._PANEL_RAIL_GAP
         y = (vp.height() - panel.height()) // 2
-        panel.move(max(4, x), max(4, y))
+        y = max(4, min(y, vp.height() - panel.height() - 4))
+        panel.move(max(4, x), y)
 
     def _cancel_hide_panel(self):
         self._hide_panel_timer.stop()
@@ -714,6 +730,9 @@ class ChatWidget(QWidget):
         """当视口宽度超过最大内容宽度时，用等距侧边距保持内容居中。"""
         side = max(16, (viewport_width - self._MAX_CONTENT_WIDTH) // 2)
         self._layout.setContentsMargins(side, 20, side, 20)
+        self._available_width = max(120, viewport_width - 2 * side)
+        for bubble in self._bubbles:
+            bubble.set_available_width(self._available_width)
 
     def add_message(
         self, message: Message, *, defer_updates: bool = False
@@ -723,6 +742,7 @@ class ChatWidget(QWidget):
         if message.role == MessageRole.USER:
             self._auto_follow_stream = True
         bubble = MessageBubble(message)
+        bubble.set_available_width(self._available_width)
         self._register_bubble(bubble)
         index = len(self._session_entries)
         at_tail = self._loaded_end == index and self._loaded_start <= index
@@ -958,6 +978,7 @@ class ChatWidget(QWidget):
     def _add_entry_bubble(self, index: int, *, prepend: bool = False) -> MessageBubble:
         _kind, payload = self._session_entries[index]
         bubble = MessageBubble(payload)
+        bubble.set_available_width(self._available_width)
         self._register_bubble(bubble)
         self._entry_bubbles[index] = bubble
         if prepend:

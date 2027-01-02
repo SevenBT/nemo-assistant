@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtCore import QSize, QTimer, Qt
 from PyQt6.QtGui import QColor, QPainter
 
 from app.config.config import cfg
@@ -101,10 +101,14 @@ class SettingsWindow(ThemedDialog):
         self._nav.setItemDelegate(_SettingsNavigationDelegate(self._nav))
         self._nav.setFont(QApplication.font())
         self._nav.setFixedWidth(140)
+        self._nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._nav.setSpacing(2)
         for label, _ in self._PAGES:
             item = QListWidgetItem(t(label))
-            item.setSizeHint(item.sizeHint().__class__(140, 36))
+            # A zero width lets the view stretch each row to the viewport,
+            # keeping the selected bar and its shadow inset symmetrically
+            # even when the QSS padding or a vertical scrollbar narrows it.
+            item.setSizeHint(QSize(0, 36))
             self._nav.addItem(item)
 
         body.addWidget(self._nav)
